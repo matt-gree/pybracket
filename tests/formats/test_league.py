@@ -86,9 +86,85 @@ def test_even_best_of_requires_draws() -> None:
     assert all(m.best_of == 2 for m in lg.matches)
 
 
-def test_invalid_schedule_rejected() -> None:
-    with pytest.raises(pb.ValidationError):
-        pb.generate_league(make_participants(4), schedule="zigzag")
+def test_manual_fixtures_are_played_exactly_as_given() -> None:
+    weeks = [[(1, 2), (3, 4)], [(1, 3), (2, 4)], [(4, 1), (3, 2)]]
+    lg = pb.generate_league(make_participants(4), fixtures=weeks)
+    assert [
+        [(f.home_id, f.away_id) for f in mw.fixtures] for mw in pb.league_schedule(lg)
+    ] == weeks
+    # home_id/away_id are the entrants, not just a label beside them.
+    assert [(m.participant1_id, m.participant2_id) for m in lg.matches] == [
+        pair for week in weeks for pair in week
+    ]
+    assert lg.config["manual_schedule"] is True
+
+
+def test_manual_fixtures_need_not_be_a_round_robin() -> None:
+    # The point of a TO-supplied schedule: any shape, including an uneven one.
+    lg = pb.generate_league(make_participants(4), fixtures=[[(1, 2)], [(1, 2)], [(3, 4)]])
+    assert len(lg.matches) == 3
+    assert len(pb.league_schedule(lg)) == 3
+
+
+def test_manual_fixtures_label_divisions_and_cross_division_games() -> None:
+    # 4 teams snake into 2 divisions: [1, 4] and [2, 3].
+    lg = pb.generate_league(
+        make_participants(4), divisions=2, fixtures=[[(1, 4), (2, 3)], [(1, 2)]]
+    )
+    divisions = [m.metadata["division"] for m in lg.matches]
+    assert divisions == [0, 1, None]  # intra, intra, cross
+
+
+@pytest.mark.parametrize(
+    "weeks, message",
+    [
+        ([], "at least one matchweek"),
+        ([[(1, 99)]], "no such participant"),
+        ([[(1, 1)]], "cannot host itself"),
+        ([[(1, 2), (2, 3)]], "plays twice"),
+    ],
+)
+def test_unplayable_manual_fixtures_are_rejected(weeks: list, message: str) -> None:
+    with pytest.raises(pb.ValidationError, match=message):
+        pb.generate_league(make_participants(4), fixtures=weeks)
+
+
+@pytest.mark.parametrize("kwargs", [{"double": True}, {"cross_division": pb.CrossDivision()}])
+def test_manual_fixtures_conflict_with_the_generators(kwargs: dict) -> None:
+    with pytest.raises(pb.ValidationError, match="already fix the schedule"):
+        pb.generate_league(make_participants(4), divisions=2, fixtures=[[(1, 2)]], **kwargs)
+
+
+def test_transforms_preserve_a_manual_schedule() -> None:
+    weeks = [[(1, 2), (3, 4)], [(4, 1), (3, 2)]]
+    lg = pb.generate_league(make_participants(4), fixtures=weeks)
+    rebuilt = pb.with_points(lg, pb.PointsSystem())
+    # with_points changes scoring, not the schedule — the TO's fixtures survive it.
+    assert [
+        [(f.home_id, f.away_id) for f in mw.fixtures] for mw in pb.league_schedule(rebuilt)
+    ] == weeks
+    assert rebuilt.config["manual_schedule"] is True
+    assert pb.with_best_of(lg, 3).config["manual_schedule"] is True
+
+
+@pytest.mark.parametrize("transform", [pb.with_home_away, pb.with_cross_division])
+def test_schedule_generating_transforms_refuse_a_manual_league(transform) -> None:
+    lg = pb.generate_league(make_participants(4), divisions=2, fixtures=[[(1, 2)]])
+    args = () if transform is pb.with_home_away else (pb.CrossDivision(),)
+    with pytest.raises(pb.ValidationError, match="supplies itself"):
+        transform(lg, *args)
+
+
+def test_manual_league_is_playable_end_to_end() -> None:
+    lg = pb.generate_league(make_participants(4), fixtures=[[(1, 2), (3, 4)], [(1, 3), (2, 4)]])
+    done = simulate(lg)
+    assert pb.is_complete(done)
+    assert sum(s.wins for s in pb.get_standings(done)) == 4
+
+
+def test_manual_league_round_trips() -> None:
+    lg = pb.generate_league(make_participants(4), fixtures=[[(1, 2), (3, 4)], [(4, 1), (3, 2)]])
+    assert pb.bracket_from_dict(pb.bracket_to_dict(lg)) == lg
 
 
 def test_reseed_before_play() -> None:

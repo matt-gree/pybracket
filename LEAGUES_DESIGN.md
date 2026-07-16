@@ -63,8 +63,13 @@ Phase(format="league", groups=D, config={
     "best_of": 1,                    # per-match games (BO1/BO3/…); TO can override per round
     "points": None | PointsSystem,   # None = win/loss record; else points + draws
     "cross_division": CrossDivision | None,   # inter-division games (only meaningful if D>1)
-    "schedule": "circle" | "manual", # how matchweeks are generated
 })
+```
+
+Plus a `fixtures` argument to `generate_league` (not config — see §6) for a TO-supplied schedule:
+
+```python
+fixtures: list[list[tuple[Any, Any]]] | None   # None = generate; else matchweeks of (home, away)
 ```
 
 - `groups=D` are the **divisions** (reuses the grouping mechanism: snake assignment, per-group
@@ -134,6 +139,26 @@ Per-match metadata keys the generator writes:
 
 A `league_schedule(bracket) -> list[Matchweek]` view assembles the rounds+metadata into a
 convenient read model (matchweek → list of fixtures) for UIs, without storing a second copy.
+
+### TO-supplied schedules (`fixtures=`)
+
+`generate_league(..., fixtures=[[(home, away), ...], ...])` replaces the generated schedule
+outright: each inner list is a matchweek. The library validates only that it is *playable* —
+every id known, nobody hosting themselves, nobody twice in one matchweek — and otherwise takes
+it as given. Repeat pairings across weeks are legal (that is what a second leg is).
+
+It is **incompatible with `double` / `cross_division`**, which exist to generate fixtures;
+honouring one would mean silently overriding the other, so `generate_league` raises. `divisions`
+still applies: it snake-seeds the rosters that drive per-division tables, and labels each
+supplied fixture with its teams' division (`None` when they differ ⇒ a cross-division game).
+
+This is deliberately the escape hatch for every scheduling constraint the library does not model
+(see §13). It is an argument rather than config because the matches *are* the schedule — storing
+the fixture list in config too would be a second copy that could drift from the board. Config
+carries a `manual_schedule: True` flag instead; `_rebuild_league` reads it and recovers the
+fixtures off the matches, so `with_best_of` / `with_points` preserve a TO's schedule rather than
+silently reverting it to the circle method. `with_home_away` / `with_cross_division` *generate*
+schedules and so refuse a manual league outright.
 
 ## 7. Cross-division play
 
@@ -231,12 +256,21 @@ alternate venues, mirror the two halves; no hard constraint solver). Scoring/ser
 questions (incl. per-game series, now *in*) are tracked in [SCORING_DESIGN.md](SCORING_DESIGN.md)
 §10.
 
+**Resolved 2026-07-16 — home/away hard constraints: won't do.** (No 3 consecutive home games,
+derby spacing, venue availability, broadcast windows…) This is a constraint-satisfaction solver:
+a different kind of software from the rest of the library, with an unbounded appetite for
+constraints nobody can enumerate up front — every league has one more rule. Best-effort venue
+balancing stays, and `fixtures=` (§6) is the answer for anything beyond it: run your own solver,
+hand in the result. That keeps the hard part where the domain knowledge is, and it means the
+library never has to adjudicate an infeasible constraint set.
+
 Still open (league-specific):
 
-1. **Home/away hard constraints** (no 3 consecutive home games, derby spacing) — a later
-   constraint solver, or is best-effort balancing enough indefinitely?
-2. **Two-leg aggregate ties** (sum of home+away scores to decide a single winner) — a *bracket*
-   concept, not a league; track separately if wanted.
+1. **Two-leg aggregate ties** (sum of home+away scores to decide a single winner) — a *bracket*
+   concept, not a league. `set_best_of` gives a series decided by *games won*; an aggregate tie
+   is decided by a *summed caller stat* across two legs, which is different arithmetic and fits
+   the game-agnostic contract cleanly (the stat is the caller's). Currently unreachable; needs
+   its own design.
 
 ## 14. Testing plan (league-specific)
 

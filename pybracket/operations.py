@@ -210,12 +210,38 @@ def _rebuild_league(bracket: Bracket, **overrides: Any) -> Bracket:
             deserialize_tiebreakers(tb_specs, bracket.participants) if tb_specs else None
         ),
     }
+    if cfg.get("manual_schedule"):
+        # A rebuild regenerates from config, which would silently discard a TO-supplied schedule.
+        # Nothing has been played yet (guarded above), so the board still *is* that schedule:
+        # recover it and hand it back, letting the transform change only what it names.
+        params["fixtures"] = _recover_fixtures(bracket)
+        params["double"] = False
+        params["cross_division"] = None
     params.update(overrides)
     return generate_league(bracket.participants, state=bracket.state, **params)
 
 
+def _reject_manual(bracket: Bracket, transform: str) -> None:
+    """Transforms that *generate* fixtures have nothing to say about a TO-supplied schedule."""
+    if bracket.format == "league" and bracket.config.get("manual_schedule"):
+        raise ValidationError(
+            f"{transform}() generates a schedule, which this league supplies itself. "
+            f"Regenerate it with generate_league(..., fixtures=...) instead."
+        )
+
+
+def _recover_fixtures(bracket: Bracket) -> list[list[tuple[Any, Any]]]:
+    """Read a manual league's schedule back off its matches, as generate_league's fixtures shape."""
+    by_week: dict[int, list[tuple[Any, Any]]] = {}
+    for m in bracket.matches:
+        week = int(m.metadata.get("matchweek", m.round_number))
+        by_week.setdefault(week, []).append((m.participant1_id, m.participant2_id))
+    return [by_week[week] for week in sorted(by_week)]
+
+
 def with_home_away(league: Bracket) -> Bracket:
     """Rebuild a league as a home/away double round-robin (before any results)."""
+    _reject_manual(league, "with_home_away")
     return _rebuild_league(league, double=True)
 
 
@@ -231,4 +257,5 @@ def with_points(league: Bracket, points: PointsSystem) -> Bracket:
 
 def with_cross_division(league: Bracket, cross_division: CrossDivision) -> Bracket:
     """Rebuild a league with inter-division play layered on (before any results)."""
+    _reject_manual(league, "with_cross_division")
     return _rebuild_league(league, cross_division=cross_division)
