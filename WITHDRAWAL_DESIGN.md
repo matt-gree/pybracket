@@ -200,34 +200,52 @@ A pure preview, mirroring `swiss_edit_impact`, so the choice is informed before 
 policies against a **shared** bracket, so one probe's mutation poisoned the next. Probe against
 throwaway copies.
 
-## Reinstate
+## Reinstate — deferred to the audit log
 
-TO decisions should be reversible. `reinstate(bracket, participant_id)` clears the flag and undoes
-what the policy did:
+TO decisions should be reversible, so `reinstate(bracket, participant_id)` is wanted. It is **not
+in the first cut**, because it turns out to need something the board does not carry.
 
-- **`VOID_REMAINING`** — un-void the `NOT_NEEDED` matches back to `READY`/`PENDING`. Clean.
-- **`FORFEIT_REMAINING`** — unwind the forfeits. Also clean, but only for forfeits *nobody has
-  played past*; in a league nothing advances, so this is the normal case.
-- **`EXPUNGE`** — needs the erased results back. See below.
+To undo a withdrawal you must know *which matches the withdrawal touched*. Nothing distinguishes
+them:
 
-Reinstate is therefore free for the first two policies and blocked on one open question for the
-third — which is convenient, since `EXPUNGE` is last in the build order anyway.
+- **`FORFEIT_REMAINING`** writes `AdvancementType.FORFEIT`, which is exactly what a team that
+  no-showed one game mid-season also writes. Inferring "unwind their forfeits" would silently
+  discard a real forfeit the TO meant to keep.
+- A marker on the match is not available: the engine never reads `Match` metadata, which is the
+  whole point of that invariant.
+- **`VOID_REMAINING`** is the easy one — `NOT_NEEDED` does not otherwise occur in standings
+  formats, so those matches *are* identifiable. But a policy-dependent reinstate that works for one
+  policy and not the other is worse than none.
 
-## The audit log
+`Participant.withdrawn_after_round: int` was considered and rejected as a fix. It closes the Swiss
+case exactly, since Swiss rounds are strictly sequential and everything after round N involving
+them is withdrawal-created. It does **not** close the league case, which is the headline one: a
+league's fixtures all pre-exist and can be played out of order, so a *postponed* matchweek-2 game
+may still be unplayed when a team withdraws after matchweek 3. `withdraw` forfeits it; a
+"round > 3" rule never finds it again.
 
-**A planned future feature, with its own design doc to come.** It was briefly listed as a non-goal
-in `CLAUDE.md`; that bullet was wrong and has been removed. "The caller records history" only works
-if the library tells them enough to record, and it doesn't — `unwind_result` emits signals, but
-`report_result` emits nothing, so a caller wanting history would have to diff brackets.
+So reinstate waits for the audit log, which is the natural home for "what did this operation
+change" and closes both cases exactly. This is what makes the log load-bearing rather than
+speculative: it is the thing standing between the TO and reversibility — and it is why the log was
+pulled forward ahead of this work. See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md).
 
-Nothing in this design blocks it, and this is deliberate. Withdrawal state is a flag plus
-materialized matches, so it builds no competing history mechanism that a log would later have to
-absorb — and `withdrawn` is a bool partly *because* a log is coming: once one exists it records
-when the withdrawal happened, so a `withdrawn_after_round` field would be a second copy of that.
+Note this also settles `withdrawn` as a **bool**: the log carries the "when", so a round number on
+the participant would be a second copy of it.
 
-The one real coupling: **`EXPUNGE` is the only operation that destroys information the board cannot
-recover**, so reinstating after one needs the erased results back from somewhere. That is why it is
-ordered last, behind the log. Every other step needs nothing from it.
+## The audit log — now a prerequisite
+
+See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md). It was briefly listed as a non-goal in `CLAUDE.md`;
+that bullet was wrong and has been removed.
+
+It started out as a nice-to-have that this design deliberately did not couple to, and it ended up
+sequenced *first*, because two things this design wants turn out to be impossible without it:
+
+- **`reinstate`** cannot identify the matches a withdrawal forfeited (above).
+- **`EXPUNGE`** destroys results that reinstating must put back.
+
+Nothing else here depends on it. `Participant.withdrawn`, `FORFEIT_REMAINING` and
+`VOID_REMAINING` need no log — they are a flag plus materialized matches, building no competing
+history mechanism the log would have to absorb. Every other step needs nothing from it.
 
 ## Multi-stage
 
@@ -297,9 +315,11 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
 
 1. ~~`with_fixtures(..., from_matchweek=)`~~ — **done.** Independent, useful alone, unblocks the
    reshuffle case.
-2. `Participant.withdrawn` + `FORFEIT_REMAINING` + `VOID_REMAINING` + `withdrawal_impact` +
-   `reinstate`, league and Swiss. **This alone fixes the Swiss re-pairing bug** — the highest-value
-   step, and it needs nothing from the open questions.
-3. Tournament-level `withdraw_participant`, skip-and-promote into a draft.
-4. Audit log — its own design doc, then build.
-5. `EXPUNGE`, league and round-robin only, on top of it.
+2. The **audit log** ([AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md)) — pulled ahead of the rest of
+   this work, so withdrawal lands reversible in one piece rather than arriving twice. Pre-release,
+   so there are no users to keep waiting on the Swiss bug fix, and no one-way doors is worth more
+   than shipping it a bit sooner.
+3. `Participant.withdrawn` + `FORFEIT_REMAINING` + `VOID_REMAINING` + `withdrawal_impact`, league
+   and Swiss — **this is what fixes the Swiss re-pairing bug** — plus `reinstate` on the log.
+4. Tournament-level `withdraw_participant`, skip-and-promote into a draft.
+5. `EXPUNGE`, league and round-robin only, with its snapshot.

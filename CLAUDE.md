@@ -77,9 +77,10 @@ for logic, do not modify.
 - **No record carry-over between phases.** Phases are seed-only; sum `phase_results` for a
   tournament total. See MULTISTAGE_DESIGN.md §15.
 
-## Design docs (all implemented)
+## Design docs
 
-Deep specs, kept separate from this file — update their status if behavior changes:
+Deep specs, kept separate from this file — each states its own status; update it if behavior
+changes. The first four are implemented; the last two are **proposed, and not built**:
 
 - [SCORING_DESIGN.md](SCORING_DESIGN.md) — per-game series, stat accumulation, the tiebreaker
   chain, draws + points. Library-wide (every format).
@@ -88,6 +89,13 @@ Deep specs, kept separate from this file — update their status if behavior cha
 - [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md) — `league` format, divisions, cross-division play,
   schedule-in-metadata, TO-supplied `fixtures=`, `with_*` transforms.
 - [MULTISTAGE_DESIGN.md](MULTISTAGE_DESIGN.md) — Tournament/Phase engine, qualification wiring.
+- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *proposed.* Append-only per-bracket history. The
+  library records the *what*; it has no clock and no notion of identity, so the caller joins the
+  who/when on `Event.seq`.
+- [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *proposed.* Participant withdrawal and the
+  caller-owned `WithdrawalPolicy`. Note the live bug it names: `advance_swiss_round` pairs from
+  `bracket.participants` unconditionally, so a withdrawn player is paired into every later round.
+  Depends on the audit log for `reinstate`.
 
 ## Conventions
 
