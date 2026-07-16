@@ -71,8 +71,6 @@ for logic, do not modify.
   the boundary.)
 - **No scheduling.** No wall-clock times, dates, venues, or stations. `matchweek` is an ordinal,
   not a calendar. Times/venues are caller scratch in `Match.metadata`.
-- **No audit log / event history.** Operations return a new `Bracket`; who-changed-what-when is
-  the caller's to record, like the rest of persistence.
 - **No constraint solving.** Home/away balancing is best-effort. Hard constraints (no 3
   consecutive home games, derby spacing, venue availability) are the caller's — hand the result
   to `generate_league(..., fixtures=...)`. See LEAGUES_DESIGN.md §13.

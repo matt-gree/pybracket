@@ -1,0 +1,305 @@
+# Participant withdrawal — design
+
+**Status: proposed.** Nothing below is implemented.
+
+A participant who stops competing part-way through: a team folding mid-season, a player dropping
+out of a Swiss event after round 3, an entrant disqualified between phases. The library currently
+has no concept of this at all.
+
+## The problem
+
+`Participant` is fixed at generation. There is no withdrawal, late-add, or substitution anywhere
+in the library; `FORFEIT` and `WALKOVER` exist only as per-match `AdvancementType` values, which
+say "this one match was conceded", not "this competitor is gone".
+
+Today the caller's only move is to report a forfeit on each remaining match by hand. That works
+for elimination, and breaks for everything else:
+
+**Swiss — a real bug, not a missing convenience.** `advance_swiss_round` pairs from
+
+```python
+ids = [p.id for p in b.participants]              # formats/swiss.py:180
+pairings, bye_id = pair_fn(b.participants, ...)   # formats/swiss.py:195
+```
+
+unconditionally. A withdrawn player is paired into *every* remaining round. The caller forfeits
+each one as it appears, and each forfeit is a real result — `_REAL` in `tiebreakers/base.py:12`
+counts `FORFEIT` — so the withdrawn player keeps accruing a record, and whoever draws them gets a
+free win. Worse, those phantom results distort **Buchholz** for everyone the player ever faced:
+the tiebreaker sums opponents' scores, and this opponent's score is now noise. There is no way to
+express "stop pairing this person", because nothing reads such a thing.
+
+**League — the season never ends.** Fixtures are all pre-generated at `generate_league`, so a
+dropped team's remaining fixtures sit `READY` forever and `is_complete()` never returns `True`.
+
+**Elimination survives it.** A withdrawn entrant occupies exactly one live match; report a forfeit
+and the bracket carries on correctly. Single elim, double elim, and gauntlet need nothing here.
+
+**Multi-stage leaks.** `_source_finishers` (`tournament.py:239`) resolves qualifiers by id out of
+`t.participants`, so a team that withdrew during the season still qualifies for the playoffs and
+gets built into the next phase's bracket.
+
+## Why the library will not just pick
+
+The standings question has no single right answer. A team that played 12 of 18 games sits in the
+table next to teams that played 18. Three real competitions answer this three different ways:
+
+- **Forfeit the rest** — the withdrawn side concedes every remaining fixture. Common in esports
+  and in most Swiss events. Preserves "everyone played N games".
+- **Void the rest** — the fixtures simply do not happen. The table shows a team on 12 played and
+  everyone else on 18, and the reader is trusted to understand.
+- **Expunge the record** — the team is struck from the competition as if it never entered, and
+  results *already played against it* are erased. This is the EFL's rule, applied to Bury FC in
+  2019.
+
+Which is correct depends on the competition's own rulebook, not on anything the library can see.
+So, exactly as with `SwissEditPolicy` (see `SWISS_EDIT_DESIGN.md`) and with stat names and
+tiebreaker order: the caller owns the policy, the library owns the mechanics. What the library
+owes is to never do it silently, and to make each choice's consequences visible.
+
+## A forfeit is a win and a loss, and nothing else
+
+Worth stating because an earlier draft of this document got it wrong, and the mistake is an easy
+one to make twice. That draft said a forfeit gives the opponent "3–0". That is football's rulebook
+speaking, and **the library names no stat** — a forfeit is an `AdvancementType.FORFEIT` win for
+the opponent and a loss for the withdrawn side. That is the entire fact the library holds.
+
+If a competition awards a nominal scoreline, that is caller-supplied: `report_result` already
+takes an optional `stats=` (`engine.py:354`), defaulting to `None`. So `withdraw` takes an
+optional pass-through:
+
+```python
+withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING)                          # just W/L
+withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING, stats={"goals": (0, 3)}) # a rulebook's opinion
+```
+
+Default is no stats. Wins and losses are the whole of it unless the caller says otherwise.
+
+## Where the state lives
+
+This is the load-bearing decision, and the invariants force most of it.
+
+Withdrawal is **forward-looking state**: "do not pair this player in round 5" is a fact about a
+round that does not exist yet, so no `Match` can carry it. It must be persisted somewhere the
+engine reads. Per `CLAUDE.md` the engine never reads `Match`/`Game` metadata — metadata is caller
+scratch. `Participant` has no `metadata` field at all; it has `stats`, which is caller-owned by
+the game-agnostic invariant. Putting withdrawal in `stats` would mean the library naming a stat,
+and is out.
+
+So a withdrawal marker has to be a **new blessed channel**, in the same sense that a draw is a
+real result (`AdvancementType.DRAW`) rather than metadata.
+
+**Decision: a typed field on `Participant`.**
+
+```python
+@dataclass
+class Participant:
+    id: Any
+    seed: int
+    name: str
+    stats: dict[str, Any] = field(default_factory=dict)
+    withdrawn: bool = False   # new
+```
+
+A bool, not `withdrawn_after_round: int`: for `FORFEIT_REMAINING` and `VOID_REMAINING` the round
+is recoverable from the board, and for `EXPUNGE` it lives in the retained results (below). The
+field defaults, so every existing call site keeps working.
+
+The alternative is `bracket.config["withdrawn"] = {id, ...}`. `config` is already an engine-read
+channel (`rounds`, `pairing_method`, `points_system`, `manual_schedule`), so it would not break
+the invariant. It is rejected because it is untyped, invisible to mypy, and puts participant state
+somewhere `Participant` isn't — a caller reading a standings row has no way to see it.
+
+### Two traps this creates
+
+1. **`_reseed` drops unknown fields.** `tournament.py:334` rebuilds participants field-by-field
+   (`Participant(id=..., seed=n, name=..., stats=dict(p.stats))`). A new field is silently lost
+   crossing a phase boundary. It must be carried explicitly, and pinned by a test — this is the
+   kind of thing that passes review and fails in a season.
+2. **`_participant_from_dict` defaults it.** `utils/serialization.py:61` uses `d.get(...)`, so old
+   payloads load fine.
+
+### The marker is not the mechanism
+
+The flag only stops *future* pairings. Everything else is materialized into the matches at
+withdrawal time, so standings keep re-deriving from the board — the property `StandingsContext`
+already relies on ("Everything is re-derived from the matches, so edits self-correct"). No
+standings code learns a new input; it just sees different matches.
+
+## The surface
+
+```python
+class WithdrawalPolicy(Enum):
+    FORFEIT_REMAINING  # unplayed matches become FORFEIT wins for the opponent
+    VOID_REMAINING     # unplayed matches become NOT_NEEDED; nobody is credited
+    EXPUNGE            # erase the record entirely, including results already played
+
+withdrawal_impact(bracket, participant_id, policy) -> WithdrawalImpact
+withdraw(bracket, participant_id, policy, *, stats=None) -> (Bracket, [UnwindSignal])
+reinstate(bracket, participant_id)                       -> Bracket
+
+withdraw_participant(tournament, participant_id, policy, ...) -> (Tournament, [UnwindSignal])
+```
+
+`withdraw` returns a new `Bracket` and signals, matching `unwind_result`. Voided and expunged
+results come back as `UnwindSignal`s carrying the match's own metadata, so the caller can scrub
+game records — the existing convention.
+
+### The policies
+
+**FORFEIT_REMAINING** — every unplayed match involving them becomes `AdvancementType.FORFEIT` for
+the opponent. Played results stand. `is_complete()` starts working again because the matches are
+`COMPLETED`. The withdrawn team finishes with a full record. This is the sane default and the one
+most callers want.
+
+**VOID_REMAINING** — every unplayed match involving them becomes `NOT_NEEDED`. Nobody is credited.
+`is_complete()` works: verified at `engine.py:827`, which blocks only on `READY`/`PENDING`/
+`PENDING_CHOICE`, so `NOT_NEEDED` already means "existed in the structure, never needed to be
+played". The table now has uneven games-played, which is the caller's to render — and is precisely
+why they'd choose this policy.
+
+**EXPUNGE** — erases results *already played*, which retroactively changes **other** participants'
+records. A team that beat the withdrawn side loses that win. So it cannot just mark matches: it
+has to run through the existing unwind machinery, or it will corrupt anything downstream that was
+resolved from those results.
+
+**Scope: league and round-robin only. Swiss and elimination raise.**
+
+- **League / round robin** — coherent, and where the real-world precedent is. Unwind each played
+  match against them, then void the rest; what remains is a smaller, valid round-robin. Nothing
+  advances from these matches, so the cascade is shallow.
+- **Elimination** — incoherent. You cannot un-play a bracket somebody advanced through: the slots
+  the expunged entrant vacated were filled by real people who then played real matches. Raise, and
+  name `FORFEIT_REMAINING` in the error rather than doing something creative.
+- **Swiss** — raise, for now. Expunging removes whole *rounds* from the players who faced them, so
+  the field ends on genuinely different round counts, and the score groups every later pairing was
+  derived from stop reconciling with the standings.
+
+  This is worth separating from byes, because they look similar and aren't. A bye is uneven
+  *opponents* but not uneven *rounds* — the player still holds a round-N slot and normally scores
+  for it. Expunge removes the round outright.
+
+  If Swiss `EXPUNGE` is ever wanted it must take a `swiss_policy=` and raise without one, exactly
+  as `edit_phase_result` does: expunging a played result moves the standings later rounds were
+  paired from, and no pointer links back. That is the `SwissEditPolicy` problem again, not a new
+  one. But making it *mean* anything also needs virtual-opponent handling for Buchholz, which is a
+  substantial piece of chess-specific machinery. Not without a concrete reason to.
+
+### `withdrawal_impact`
+
+A pure preview, mirroring `swiss_edit_impact`, so the choice is informed before it is made:
+
+| field | meaning |
+| --- | --- |
+| `unplayed` | match ids the policy would forfeit or void |
+| `played` | match ids already played against them (non-empty ⇒ `EXPUNGE` rewrites others' records) |
+| `opponents_affected` | ids whose record `EXPUNGE` would change, and by how much |
+| `standings_delta` | before/after positions, for a confirmation screen |
+
+`swiss_edit_impact` has a caught-in-review bug worth not repeating: an early version probed
+policies against a **shared** bracket, so one probe's mutation poisoned the next. Probe against
+throwaway copies.
+
+## Reinstate
+
+TO decisions should be reversible. `reinstate(bracket, participant_id)` clears the flag and undoes
+what the policy did:
+
+- **`VOID_REMAINING`** — un-void the `NOT_NEEDED` matches back to `READY`/`PENDING`. Clean.
+- **`FORFEIT_REMAINING`** — unwind the forfeits. Also clean, but only for forfeits *nobody has
+  played past*; in a league nothing advances, so this is the normal case.
+- **`EXPUNGE`** — needs the erased results back. See below.
+
+Reinstate is therefore free for the first two policies and blocked on one open question for the
+third — which is convenient, since `EXPUNGE` is last in the build order anyway.
+
+## The audit log
+
+**A planned future feature, with its own design doc to come.** It was briefly listed as a non-goal
+in `CLAUDE.md`; that bullet was wrong and has been removed. "The caller records history" only works
+if the library tells them enough to record, and it doesn't — `unwind_result` emits signals, but
+`report_result` emits nothing, so a caller wanting history would have to diff brackets.
+
+Nothing in this design blocks it, and this is deliberate. Withdrawal state is a flag plus
+materialized matches, so it builds no competing history mechanism that a log would later have to
+absorb — and `withdrawn` is a bool partly *because* a log is coming: once one exists it records
+when the withdrawal happened, so a `withdrawn_after_round` field would be a second copy of that.
+
+The one real coupling: **`EXPUNGE` is the only operation that destroys information the board cannot
+recover**, so reinstating after one needs the erased results back from somewhere. That is why it is
+ordered last, behind the log. Every other step needs nothing from it.
+
+## Multi-stage
+
+`withdraw_participant(tournament, ...)` applies the policy to the phase in flight, marks the entry
+in `t.participants`, and stops the qualification leak at `_source_finishers`.
+
+**Backfill: skip-and-promote, into a draft the TO can edit.** A team withdrawing from 2nd place in
+the league had a playoff slot; the next finisher takes it. But the TO gets the final say, and the
+mechanism for that already exists — `draft_phase(t, phase, new_seed_order=[...])` is exactly the
+"organizer reviews before it counts" hook. So promotion produces a **draft**, not a fait accompli,
+and a TO who wants something other than straight promotion reorders or replaces it there. No new
+surface needed.
+
+For a phase already **published**, raise. Silently rebuilding a bracket people are playing in is
+the kind of thing this library exists not to do; the caller re-drafts deliberately.
+
+Note there is no record carry-over between phases (a stated non-goal), so a withdrawal in phase 1
+has no arithmetic effect on phase 0's table. It only changes who is *in* phase 1.
+
+## The unplayed-tail rebuild — **done**
+
+The thing a TO most wants after a team drops — reshuffle the rest of the season — was exactly the
+thing the transforms refused. `_rebuild_league` raises once any result exists, so `with_home_away`
+and friends are start-of-season-only, by design.
+
+`with_fixtures(league, fixtures, from_matchweek=13)` is the missing primitive, and **has landed**
+(step 1 below). Played matchweeks are frozen; matchweek 13 onward is replaced by the supplied
+fixtures. Same idea as `SwissEditPolicy.REGENERATE_UNPLAYED`, and it composes with the `fixtures=`
+escape hatch: the TO solves whatever constraints they have and hands in the tail. It is
+deliberately *not* a regenerate-the-schedule call — the library does no constraint solving (a
+non-goal), and after a withdrawal the remaining schedule is unbalanced in ways only the TO can
+adjudicate. See LEAGUES_DESIGN.md §6.
+
+It was separable from withdrawal, and shipped on its own.
+
+## Schema version
+
+**No bump.** The project is pre-release, and `withdrawn` is an additive key that old payloads load
+correctly by default.
+
+For the record, the argument that *would* force a bump post-release: a v1 reader loading a v2
+payload accepts it (the stamp says 1) and silently drops the flag, and a dropped withdrawal is not
+cosmetic — the Swiss bracket re-pairs the departed player. Pre-release, this is not worth a flag
+day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
+
+## Settled
+
+- **Standings display.** A withdrawn participant must appear under `FORFEIT_REMAINING` (they have
+  a record) and must not under `EXPUNGE` (they don't). Under `VOID_REMAINING` it is a display
+  choice: expose `Standing.withdrawn` and let the caller decide. The library renders nothing.
+- **Multiple withdrawals compose** — meaning they don't interfere. Expunging team A and forfeiting
+  team B in the same league, *including the match they played each other*, gives the same answer in
+  either order. The rule: expunged means the games go, so A's match against B is gone from B's
+  record too. Wants a test; likely falls out.
+- **Placements.** An entrant who forfeits out places where they were eliminated, and the forfeit is
+  recorded on the match (`AdvancementType.FORFEIT`) so the caller can label it.
+
+## Still open
+
+- **Byes and parity.** In an odd-sized Swiss field, a withdrawal flips the parity, so the bye
+  recipient set changes from the round of withdrawal onward. `_bye_recipients` reads history; the
+  interaction with "a player who already had a bye shouldn't get another" needs tracing. This may
+  have teeth.
+- **The audit log** (above) — planned; its own doc, needed before `EXPUNGE` only.
+
+## Proposed order
+
+1. ~~`with_fixtures(..., from_matchweek=)`~~ — **done.** Independent, useful alone, unblocks the
+   reshuffle case.
+2. `Participant.withdrawn` + `FORFEIT_REMAINING` + `VOID_REMAINING` + `withdrawal_impact` +
+   `reinstate`, league and Swiss. **This alone fixes the Swiss re-pairing bug** — the highest-value
+   step, and it needs nothing from the open questions.
+3. Tournament-level `withdraw_participant`, skip-and-promote into a draft.
+4. Audit log — its own design doc, then build.
+5. `EXPUNGE`, league and round-robin only, on top of it.
