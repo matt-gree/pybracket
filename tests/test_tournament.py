@@ -245,6 +245,28 @@ def test_qualifier_bracket_to_final() -> None:
     assert pb.get_winner(t.phases[1].brackets[0]) is not None
 
 
+def test_double_elim_qualifier_phase_honors_survivors_config() -> None:
+    """A double_elim phase must truncate when its config asks for it, rather than silently
+    running to a champion and letting the downstream cut paper over it."""
+    t = generate_tournament(
+        make_participants(8),
+        phases=[
+            PhaseSpec("qual", "double_elim", config={"survivors": 4}),
+            PhaseSpec("final", "single_elim",
+                      entrants=Qualification(sources=top("qual", 4), seeding="rank")),
+        ],
+    )
+    qual = t.phases[0].brackets[0]
+    assert qual.config["truncated_to"] == 4
+    assert not any(m.bracket_side is pb.BracketSide.GRAND_FINAL for m in qual.matches)
+    _play_phase(t, "qual")
+    assert phase_is_complete(t.phases[0])
+    assert pb.get_winner(t.phases[0].brackets[0]) is None
+    survivors = [r.participant_id for r in phase_results(t, "qual")[:4]]
+    t = advance_phase(t, "final")
+    assert {p.id for p in t.phases[1].brackets[0].participants} == set(survivors)
+
+
 # --------------------------------------------------------------------------------------
 # Seeding override, preview, revert
 # --------------------------------------------------------------------------------------

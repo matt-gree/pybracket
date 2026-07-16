@@ -25,7 +25,11 @@ from ..utils.math import log2_int, next_power_of_2
 from ..utils.validation import validate_participants
 from .base import IdGen, build_standard_bracket, make_match
 
-__all__ = ["generate_double_elim", "build_double_elim"]
+__all__ = [
+    "generate_double_elim",
+    "build_double_elim",
+    "double_elim_survivor_options",
+]
 
 # Double elimination supports custom byes only up to a double bye: deeper byes produce
 # winners-bracket shapes whose losers-bracket drop pattern we don't model with confidence.
@@ -68,6 +72,7 @@ def build_double_elim(
     state: BracketState = BracketState.PUBLISHED,
     config: dict[str, Any] | None = None,
     compact: bool = True,
+    survivors: int | None = None,
 ) -> Bracket:
     """Build a double-elimination bracket from a pre-ordered slot list (length = power of 2).
 
@@ -76,8 +81,24 @@ def build_double_elim(
     are contracted into a compact bracket with no phantom matches (see :func:`_collapse_byes`);
     pass ``compact=False`` to keep the raw padded structure (the original, always-correct layout
     that the compact form is verified against).
+
+    ``survivors`` truncates the bracket into a *qualifier bracket*: play only enough rounds to
+    leave exactly that many un-eliminated co-survivors, then stop with no champion crowned (no
+    grand final). The valid cutoffs are the losers-bracket round boundaries — see
+    :func:`double_elim_survivor_options`. Requires a full power-of-two field (no byes).
     """
     size = len(ordered_slots)
+    if survivors is not None:
+        if any(s is None for s in ordered_slots):
+            raise ValidationError(
+                "survivors (truncation) requires a full power-of-two field with no byes."
+            )
+        valid = double_elim_survivor_options(size)
+        if survivors not in valid:
+            raise ValidationError(
+                f"survivors must be one of {valid} for a {size}-team double elimination "
+                f"(the losers-bracket round boundaries); got {survivors}."
+            )
     id_gen = IdGen()
 
     wb_matches, wb_round_ids, wb_final_id = build_standard_bracket(
@@ -202,8 +223,98 @@ def build_double_elim(
         )
     )
 
+    if survivors is not None:
+        matches, rounds = _truncate_double_elim(
+            matches, rounds, by_id, wb_round_ids, lb_round_ids, survivors, size
+        )
+        config = {**(config or {}), "truncated_to": survivors}
+        return _finalize(participants, matches, rounds, grand_final_reset, state, config)
+
     bracket = _finalize(participants, matches, rounds, grand_final_reset, state, config)
     return _collapse_byes(bracket) if compact else bracket
+
+
+def double_elim_survivor_options(field_size: int) -> list[int]:
+    """Clean ``top N`` truncation cutoffs for a double-elimination field of ``field_size``.
+
+    Each losers-bracket match eliminates exactly one player and winners-bracket matches eliminate
+    none, so "N players still alive (at most one loss)" is well-defined only at the losers-bracket
+    round boundaries. Returns those N in descending order (largest = earliest stop). Truncation
+    needs a full power-of-two field, so a non-power-of-two ``field_size`` yields no options.
+    """
+    if field_size < 4 or (field_size & (field_size - 1)) != 0:
+        return []
+    round_pair_count = log2_int(field_size) - 1
+    lb_sizes: list[int] = []
+    for i in range(round_pair_count):
+        match_count = 2 ** (round_pair_count - i - 1)
+        lb_sizes.append(match_count)  # major round
+        lb_sizes.append(match_count)  # minor round
+    out: list[int] = []
+    eliminated = 0
+    for s in lb_sizes:
+        eliminated += s
+        n = field_size - eliminated
+        if 2 <= n < field_size:
+            out.append(n)
+    return out
+
+
+def _truncate_double_elim(
+    matches: list[Match],
+    rounds: list[Round],
+    by_id: dict[int, Match],
+    wb_round_ids: list[list[int]],
+    lb_round_ids: list[list[int]],
+    survivors: int,
+    size: int,
+) -> tuple[list[Match], list[Round]]:
+    """Drop every match past the losers-bracket boundary that leaves ``survivors`` players alive.
+
+    Keep losers rounds ``1..j`` (where alive == survivors) and the winners rounds that feed them
+    (round 1 through ``1 + j // 2`` — the deepest WB round whose losers drop into a kept LB round);
+    drop later WB/LB rounds, the grand final, and the reset. Kept matches that pointed into dropped
+    matches are made terminal: their winners are the co-survivors.
+    """
+    lb_sizes = [len(r) for r in lb_round_ids]
+    eliminated = 0
+    j: int | None = None
+    for k, s in enumerate(lb_sizes, start=1):
+        eliminated += s
+        if size - eliminated == survivors:
+            j = k
+            break
+    if j is None:  # pragma: no cover - guarded by double_elim_survivor_options at build time
+        raise ValidationError(f"survivors={survivors} is not a clean cutoff for size {size}.")
+
+    max_wb = 1 + j // 2  # winners rounds 1..max_wb are kept (1-indexed)
+    kept_ids: set[int] = set()
+    for ids in wb_round_ids[:max_wb]:
+        kept_ids.update(ids)
+    for ids in lb_round_ids[:j]:
+        kept_ids.update(ids)
+
+    # Sever pointers into dropped matches: a kept match's winner/loser that would advance past the
+    # frontier now advances nowhere (the winner becomes a co-survivor).
+    for mid in kept_ids:
+        m = by_id[mid]
+        if m.next_winner_match_id not in kept_ids:
+            m.next_winner_match_id = None
+        if m.next_loser_match_id not in kept_ids:
+            m.next_loser_match_id = None
+
+    kept_matches = [m for m in matches if m.id in kept_ids]
+    kept_rounds = [
+        Round(
+            number=r.number,
+            bracket_side=r.bracket_side,
+            match_ids=[mid for mid in r.match_ids if mid in kept_ids],
+            name=r.name,
+        )
+        for r in rounds
+        if any(mid in kept_ids for mid in r.match_ids)
+    ]
+    return kept_matches, kept_rounds
 
 
 def _finalize(
@@ -328,6 +439,7 @@ def generate_double_elim(
     grand_final_reset: bool = True,
     protected_seeds: int = 0,
     bye_rounds: dict[int, int] | None = None,
+    survivors: int | None = None,
     compact: bool = True,
 ) -> Bracket:
     """Generate a double-elimination bracket with losers bracket and grand final.
@@ -355,7 +467,16 @@ def generate_double_elim(
                 "protected_seeds and bye_rounds cannot be combined; bye_rounds fully "
                 "determines the round structure."
             )
+        if survivors is not None:
+            raise ValidationError(
+                "survivors (truncation) cannot be combined with bye_rounds."
+            )
         return _build_bye_rounds_double_elim(participants, bye_rounds, grand_final_reset, compact)
+
+    if survivors is not None and protected_seeds:
+        raise ValidationError(
+            "survivors (truncation) cannot be combined with protected_seeds."
+        )
 
     ordered = sorted(participants, key=lambda p: p.seed)
     size = next_power_of_2(len(ordered))
@@ -375,6 +496,7 @@ def generate_double_elim(
         grand_final_reset=grand_final_reset,
         config={"protected_seeds": protected_seeds},
         compact=compact,
+        survivors=survivors,
     )
 
 

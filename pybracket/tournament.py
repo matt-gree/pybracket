@@ -361,8 +361,8 @@ def _build_one(
         slots = seed_slots(ordered, next_power_of_2(len(ordered)))
         if ranked_by_source is not None and len(ranked_by_source) > 1:
             repair_first_round(slots, ranked_by_source)
+        survivors = config.get("survivors")
         if fmt == "single_elim":
-            survivors = config.get("survivors")
             return build_single_elim(
                 slots,
                 ordered,
@@ -375,6 +375,7 @@ def _build_one(
             ordered,
             grand_final_reset=bool(config.get("grand_final_reset", True)),
             state=state,
+            survivors=int(survivors) if survivors is not None else None,
         )
     raise ValidationError(f"Unsupported phase format: {fmt!r}")
 

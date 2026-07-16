@@ -26,7 +26,8 @@ Landed (`pybracket/models/tournament.py`, `pybracket/tournament.py`, serializati
 - `tournament_to_dict/from_dict` + json round-trip.
 - **`PoolsBracket` removed** (done): `formats/pools.py` deleted, `BracketFormat.POOLS` dropped,
   `tests/formats/test_pools.py` ported to the 2-phase `Tournament` shape, README + SPEC updated.
-- **Truncation / early-stop** (done): single-elim qualifier brackets via `survivors=N` (§16).
+- **Truncation / early-stop** (done): single-elim and double-elim qualifier brackets via
+  `survivors=N` (§16).
 - **Advancement-aware unwind gate** (done): `edit_phase_result` / `unwind_phase_result` /
   `edit_changes_advancement` / `dependent_phases` (§11).
 - **`state=` on `generate_swiss` / `generate_gauntlet`** (done): both now take
@@ -398,23 +399,39 @@ A phase need not run to a single champion. Two separate mechanisms, only one of 
   full ranking; elimination exposes one via `get_placements`. This already covers
   Swiss→top-cut, pools→bracket, pools→pools — no new code beyond the spine. "Stop a Swiss at
   top-N" is just its round count plus a downstream cut.
-- **Truncation (early stop)** — the bracket itself ends before crowning a champion: a
-  single-elim played *down to N survivors* who then switch into a different phase (a
-  "qualifying bracket"). Well-defined only for **single_elim**, and only where N is a
-  power-of-two round boundary (the "neatly resolvable" constraint, validated). The N survivors
-  advance as equal-ranked qualifiers (ordered by original seed). `double_elim`/`gauntlet` have
-  no clean mid-run top-N, so they run to completion and you cut from placements.
+- **Truncation (early stop)** — the bracket itself ends before crowning a champion: a bracket
+  played *down to N survivors* who then switch into a different phase (a "qualifying bracket").
+  Well-defined for **single_elim** and **double_elim**, at each format's natural round
+  boundaries (the "neatly resolvable" constraint, validated). The N survivors advance as
+  equal-ranked qualifiers. `gauntlet` has no clean mid-run top-N, so it runs to completion and
+  you cut from placements.
 
 A phase with no dependents is simply **terminal** — the tournament ends there.
 
-**Implemented.** `build_single_elim(..., survivors=N)` / `generate_single_elim(..., survivors=N)`
-build a truncated bracket: `build_standard_bracket` gained a `max_rounds` cap, so only the
-rounds needed to leave `N` co-survivors are emitted (their matches have no next pointer).
-`survivors` must be a power of two with `2 <= survivors < field`, requires a power-of-two field
-(no byes), and is incompatible with `third_place_match` / `bye_rounds` / `protected_seeds`. The
-bracket records `config["truncated_to"] = N`; `get_winner` returns `None` for it, and a
-dedicated `_truncated_placements` ranks the survivors at the top (`"Top N"`, ordered by seed)
-with everyone else placed by the round they lost. In a `Tournament`, set it via the phase
-`config` (`PhaseSpec("qual", "single_elim", config={"survivors": 8})`); the downstream phase
-pulls the survivors with `top("qual", 8)`. Tests: `tests/formats/test_truncation.py` +
-`test_qualifier_bracket_to_final`. `double_elim`/`gauntlet` truncation remains out of scope.
+**Implemented (single_elim).** `build_single_elim(..., survivors=N)` /
+`generate_single_elim(..., survivors=N)` build a truncated bracket: `build_standard_bracket`
+gained a `max_rounds` cap, so only the rounds needed to leave `N` co-survivors are emitted
+(their matches have no next pointer). `survivors` must be a power of two with
+`2 <= survivors < field`, requires a power-of-two field (no byes), and is incompatible with
+`third_place_match` / `bye_rounds` / `protected_seeds`. A dedicated `_truncated_placements`
+ranks the survivors at the top (`"Top N"`, ordered by seed) with everyone else placed by the
+round they lost.
+
+**Implemented (double_elim).** `build_double_elim(..., survivors=N)` /
+`generate_double_elim(..., survivors=N)`. The cutoffs differ from single-elim: winners-bracket
+matches eliminate nobody and each losers-bracket match eliminates exactly one player, so "N
+still alive" is well-defined only at the **losers-bracket round boundaries** — *not* the powers
+of two. `double_elim_survivor_options(field_size)` returns them (8 → `[6, 4, 3, 2]`; 16 →
+`[12, 8, 6, 4, 3, 2]`), and is the public way to ask what a field supports. `_truncate_double_elim`
+keeps LB rounds `1..j` plus the WB rounds that feed them, drops the rest (including the grand
+final and reset), and severs pointers into dropped matches so kept matches become terminal.
+`_truncated_de_placements` ranks co-survivors in two tiers — winners-bracket survivors (no
+losses) ahead of losers-bracket survivors (one loss), seed-ordered within each tier, all
+labelled `"Top N"` — with everyone else ranked by the LB round they exited in (later = better).
+Same restrictions: power-of-two field, no `bye_rounds` / `protected_seeds`.
+
+Both record `config["truncated_to"] = N` and make `get_winner` return `None`. In a `Tournament`,
+set it via the phase `config` (`PhaseSpec("qual", "double_elim", config={"survivors": 4})`); the
+downstream phase pulls the survivors with `top("qual", 4)`. Tests:
+`tests/formats/test_truncation.py` + `test_qualifier_bracket_to_final`. `gauntlet` truncation
+remains out of scope.

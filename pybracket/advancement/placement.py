@@ -34,8 +34,73 @@ def get_placements(bracket: Bracket) -> list[Placement]:
     if bracket.format in ("round_robin", "swiss", "league"):
         return _standings_placements(bracket)
     if bracket.config.get("truncated_to"):
+        if bracket.format == "double_elim":
+            return _truncated_de_placements(bracket)
         return _truncated_placements(bracket)
     return _elimination_placements(bracket)
+
+
+def _truncated_de_placements(bracket: Bracket) -> list[Placement]:
+    """Placements for a truncated double-elim qualifier bracket. The co-survivors are the winners
+    of the terminal (no-onward-advance) matches: winners-bracket survivors (no losses) outrank
+    losers-bracket survivors (one loss), seed-ordered within each tier, all labelled "Top N".
+    Everyone else is ranked by the losers-bracket round they were eliminated in (later = better)."""
+    survivors_n = int(bracket.config["truncated_to"])
+    seed_of = {p.id: p.seed for p in bracket.participants}
+
+    def terminal_winners(side: BracketSide) -> list[Any]:
+        return sorted(
+            (
+                m.winner_id
+                for m in bracket.matches
+                if m.bracket_side is side
+                and m.next_winner_match_id is None
+                and m.winner_id is not None
+            ),
+            key=lambda pid: seed_of.get(pid, 0),
+        )
+
+    survivors = terminal_winners(BracketSide.WINNERS) + terminal_winners(BracketSide.LOSERS)
+    placements: list[Placement] = [
+        Placement(
+            participant_id=pid,
+            position=pos,
+            position_label=f"Top {survivors_n}",
+            eliminated_in="",
+        )
+        for pos, pid in enumerate(survivors, start=1)
+    ]
+
+    # Every non-survivor was eliminated by losing a losers-bracket match.
+    survivor_set = set(survivors)
+    losers = [
+        (m.round_number, m.loser_id, m.id)
+        for m in bracket.matches
+        if m.bracket_side is BracketSide.LOSERS
+        and m.status is MatchStatus.COMPLETED
+        and m.loser_id is not None
+        and m.loser_id not in survivor_set
+    ]
+    losers.sort(key=lambda t: (-t[0], seed_of.get(t[1], 0)))
+    position = survivors_n + 1
+    i = 0
+    while i < len(losers):
+        rnd = losers[i][0]
+        group = [t for t in losers[i:] if t[0] == rnd]
+        upper = position + len(group) - 1
+        label = ordinal(position) if len(group) == 1 else f"Top {upper}"
+        for _, pid, match_id in group:
+            placements.append(
+                Placement(
+                    participant_id=pid,
+                    position=position,
+                    position_label=label,
+                    eliminated_in=_round_name_of(bracket, match_id),
+                )
+            )
+            position += 1
+        i += len(group)
+    return placements
 
 
 def _truncated_placements(bracket: Bracket) -> list[Placement]:

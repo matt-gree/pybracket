@@ -32,6 +32,7 @@ from .formats import (
     Matchweek,
     advance_swiss_round,
     division_standings,
+    double_elim_survivor_options,
     generate_double_elim,
     generate_gauntlet,
     generate_league,
@@ -147,6 +148,7 @@ __all__ = [
     # Generation
     "generate_single_elim",
     "generate_double_elim",
+    "double_elim_survivor_options",
     "generate_round_robin",
     "generate_swiss",
     "generate_league",
