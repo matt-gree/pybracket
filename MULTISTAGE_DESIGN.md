@@ -387,8 +387,15 @@ offered, returns a plain `Tournament` — never a new type.
 
 ### Still open
 
-- **Record carry-over** (§1 non-goal) — explicitly deferred. A future design could seed a
-  phase's matches with prior wins/points, but v1 is seed-only.
+Nothing.
+
+**Resolved 2026-07-16 — record carry-over: won't do.** (Seeding a phase's matches with prior
+wins/points, so a group stage's record follows a team into the playoff table.) Phases stay
+seed-only. Records are per-phase and never carry forward to change results, which is exactly what
+makes the rest of the engine simple: no phase's outcome can be invalidated by an edit upstream of
+it, and the double-entry guard is unnecessary (§15.1). A caller who wants a tournament-total
+already has one — sum the phase records via `phase_results`. Carry-over would buy a niche
+presentation feature at the cost of that invariant.
 
 ## 16. Stopping a phase at top-N
 

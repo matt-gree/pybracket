@@ -106,6 +106,22 @@ The schedule lives in match metadata (matchweek, home/away, venue) the TO can ed
 league is also a `Phase` format, so `season → playoffs` is just a `Tournament` whose second
 phase pulls qualifiers via a `Qualification`. See [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md).
 
+To own the schedule outright, pass `fixtures` — a list of matchweeks, each a list of
+`(home_id, away_id)`:
+
+```python
+league = pb.generate_league(teams, fixtures=[
+    [(1, 2), (3, 4)],     # matchweek 1
+    [(4, 1), (3, 2)],     # matchweek 2 — repeat pairings across weeks are fine
+])
+```
+
+pybracket checks only that the schedule is playable (known ids, nobody twice in a matchweek) and
+otherwise plays it as given. This is the escape hatch for constraints the library doesn't model —
+venue availability, no three consecutive home games, derby spacing: solve them yourself and hand
+in the fixtures. It replaces the generated schedule, so it can't be combined with `double` or
+`cross_division`; `divisions` still applies and labels each fixture.
+
 ### Multi-stage tournaments (pools → bracket and beyond)
 
 Chain phases of any formats under one `Tournament`. "Pools" is just a grouped round-robin
@@ -169,6 +185,11 @@ same = pb.bracket_from_dict(data)        # round-trips with no data loss
 text = pb.bracket_to_json(bracket)
 same = pb.bracket_from_json(text)
 ```
+
+Every payload carries a `schema_version` (`pb.SCHEMA_VERSION`). You own persistence, so you
+inherit any change to this shape — the stamp is what lets you tell stored payloads apart. Loading
+a payload written by a *newer* pybracket raises rather than misreading it; an unstamped payload is
+read as v1.
 
 ## Design
 

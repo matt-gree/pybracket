@@ -57,6 +57,27 @@ for logic, do not modify.
 - **Swiss pairings are not repaired silently.** Later Swiss rounds are paired *from standings*,
   which no next-match pointer links back to, so an unwind cannot cascade into them. Correcting a
   paired-past Swiss result raises unless the caller supplies a `SwissEditPolicy`.
+- **Serialized payloads are versioned.** `bracket_to_dict` / `tournament_to_dict` stamp
+  `schema_version` (`utils/serialization.py`). Bump `SCHEMA_VERSION` whenever a change would make
+  an older stored payload load *wrong* — a renamed or removed key, or a changed meaning — and not
+  for a purely additive key. An absent stamp means a pre-versioning payload (== v1); a *newer*
+  stamp raises rather than silently misreading. The caller owns persistence, so they inherit
+  every change to this shape: it is not ours to break quietly.
+
+## Non-goals (deliberate; don't "fix" these)
+
+- **Matches are 1v1.** `Match` has `participant1_id`/`participant2_id` — no free-for-all, racing,
+  or battle-royale. (The stat channel is already per-id and would generalize; the match model is
+  the boundary.)
+- **No scheduling.** No wall-clock times, dates, venues, or stations. `matchweek` is an ordinal,
+  not a calendar. Times/venues are caller scratch in `Match.metadata`.
+- **No audit log / event history.** Operations return a new `Bracket`; who-changed-what-when is
+  the caller's to record, like the rest of persistence.
+- **No constraint solving.** Home/away balancing is best-effort. Hard constraints (no 3
+  consecutive home games, derby spacing, venue availability) are the caller's — hand the result
+  to `generate_league(..., fixtures=...)`. See LEAGUES_DESIGN.md §13.
+- **No record carry-over between phases.** Phases are seed-only; sum `phase_results` for a
+  tournament total. See MULTISTAGE_DESIGN.md §15.
 
 ## Design docs (all implemented)
 
@@ -67,7 +88,7 @@ Deep specs, kept separate from this file — update their status if behavior cha
 - [SWISS_EDIT_DESIGN.md](SWISS_EDIT_DESIGN.md) — correcting a Swiss result once a later round is
   paired: why the cascade can't reach it, and the caller-owned `SwissEditPolicy`.
 - [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md) — `league` format, divisions, cross-division play,
-  schedule-in-metadata, `with_*` transforms.
+  schedule-in-metadata, TO-supplied `fixtures=`, `with_*` transforms.
 - [MULTISTAGE_DESIGN.md](MULTISTAGE_DESIGN.md) — Tournament/Phase engine, qualification wiring.
 
 ## Conventions
