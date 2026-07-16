@@ -54,6 +54,9 @@ for logic, do not modify.
   draw is a real result (`AdvancementType.DRAW`), not metadata.
 - A league with divisions is **one bracket with division labels** (not separate per-group
   brackets), so cross-division games can span divisions; per-division tables filter that bracket.
+- **Swiss pairings are not repaired silently.** Later Swiss rounds are paired *from standings*,
+  which no next-match pointer links back to, so an unwind cannot cascade into them. Correcting a
+  paired-past Swiss result raises unless the caller supplies a `SwissEditPolicy`.
 
 ## Design docs (all implemented)
 
@@ -61,6 +64,8 @@ Deep specs, kept separate from this file — update their status if behavior cha
 
 - [SCORING_DESIGN.md](SCORING_DESIGN.md) — per-game series, stat accumulation, the tiebreaker
   chain, draws + points. Library-wide (every format).
+- [SWISS_EDIT_DESIGN.md](SWISS_EDIT_DESIGN.md) — correcting a Swiss result once a later round is
+  paired: why the cascade can't reach it, and the caller-owned `SwissEditPolicy`.
 - [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md) — `league` format, divisions, cross-division play,
   schedule-in-metadata, `with_*` transforms.
 - [MULTISTAGE_DESIGN.md](MULTISTAGE_DESIGN.md) — Tournament/Phase engine, qualification wiring.

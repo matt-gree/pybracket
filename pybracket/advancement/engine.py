@@ -669,11 +669,60 @@ def _unwind_match_cascade(
     return signals, visited
 
 
+_SWISS_REMEDY = (
+    "Use unwind_swiss_result() (or edit_swiss_result() to correct it outright) with a "
+    "SwissEditPolicy saying what should happen to those rounds."
+)
+
+_SWISS_GAME_REMEDY = (
+    "Popping this game un-decides the match. Use unwind_swiss_game() with a SwissEditPolicy "
+    "saying what should happen to those rounds."
+)
+
+
+def _guard_stale_swiss(bracket: Bracket, match_id: int, remedy: str = _SWISS_REMEDY) -> None:
+    """Refuse a bare unwind that would strand later Swiss rounds on stale standings.
+
+    Swiss matches carry no next-match pointers, so the unwind cascade cannot reach the rounds a
+    result actually influences: later rounds were *paired* from the standings this result feeds.
+    Clearing it silently would leave those pairings in place with no signal that they no longer
+    match the standings. There is no single right repair, so the caller must pick one — see
+    :class:`~pybracket.SwissEditPolicy`. ``remedy`` lets a wrapping API name its own way to pass
+    that choice in.
+    """
+    if bracket.format != "swiss":
+        return
+    m = _require_match(bracket, match_id)
+    later = sorted({x.round_number for x in bracket.matches if x.round_number > m.round_number})
+    if not later:
+        return
+    listed = ", ".join(str(r) for r in later)
+    raise BracketStateError(
+        f"Match {match_id} is in Swiss round {m.round_number}, but round(s) {listed} are already "
+        f"paired from standings this result feeds. {remedy}"
+    )
+
+
 def unwind_result(
     bracket: Bracket,
     match_id: int,
 ) -> tuple[Bracket, list[UnwindSignal]]:
-    """Clear a result (and its whole series log) and cascade downstream."""
+    """Clear a result (and its whole series log) and cascade downstream.
+
+    Raises for a Swiss match with later rounds already paired: that correction needs a
+    :class:`~pybracket.SwissEditPolicy`, so use ``unwind_swiss_result``/``edit_swiss_result``.
+    """
+    _require_not_draft(bracket)
+    _guard_stale_swiss(bracket, match_id)
+    return _unwind_result_unguarded(bracket, match_id)
+
+
+def _unwind_result_unguarded(
+    bracket: Bracket,
+    match_id: int,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """``unwind_result`` without the Swiss staleness guard (the Swiss edit path applies its own
+    policy to the later rounds afterwards)."""
     _require_not_draft(bracket)
     b = copy.deepcopy(bracket)
     matches = _index(b)
@@ -707,7 +756,20 @@ def unwind_game(
     (no signals). If the removed game was the one that clinched (and advanced) the match, the
     advancement is reversed downstream — as ``unwind_result`` would — and the match re-opens
     with its earlier games intact.
+
+    Popping a *clinching* game in a Swiss series un-decides the match, so it raises for the same
+    reason ``unwind_result`` does when later rounds are already paired; use
+    ``unwind_swiss_game``. A mid-series pop decides nothing and is always allowed.
     """
+    _require_not_draft(bracket)
+    return _unwind_game_unguarded(bracket, match_id, guard_swiss=True)
+
+
+def _unwind_game_unguarded(
+    bracket: Bracket,
+    match_id: int,
+    guard_swiss: bool = False,
+) -> tuple[Bracket, list[UnwindSignal]]:
     _require_not_draft(bracket)
     b = copy.deepcopy(bracket)
     matches = _index(b)
@@ -716,6 +778,8 @@ def unwind_game(
         raise BracketStateError(f"Match {match_id} has no game to unwind.")
 
     if m.status is MatchStatus.COMPLETED:
+        if guard_swiss:
+            _guard_stale_swiss(bracket, match_id, _SWISS_GAME_REMEDY)
         signals, visited = _unwind_match_cascade(b, match_id, matches)
         m.games.pop()
         counts = compute_occupant_counts(b)

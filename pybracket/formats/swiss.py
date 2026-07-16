@@ -1,13 +1,29 @@
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
-from ..advancement.engine import settle_initial
-from ..errors import BracketStateError, SwissRoundIncompleteError
+from ..advancement.engine import (
+    REAL_RESULTS,
+    UnwindSignal,
+    _unwind_game_unguarded,
+    _unwind_result_unguarded,
+    report_result,
+    settle_initial,
+)
+from ..errors import BracketStateError, MatchNotFoundError, SwissRoundIncompleteError
 from ..models.bracket import Bracket
-from ..models.enums import BracketSide, BracketState, MatchStatus, PairingMethod
+from ..models.enums import (
+    AdvancementType,
+    BracketSide,
+    BracketState,
+    MatchStatus,
+    PairingMethod,
+    SwissEditPolicy,
+)
 from ..models.match import Match
 from ..models.participant import Participant
 from ..models.round import Round
@@ -23,7 +39,15 @@ from ..utils.math import recommend_swiss_rounds
 from ..utils.validation import validate_participants
 from .base import IdGen, make_match
 
-__all__ = ["generate_swiss", "advance_swiss_round"]
+__all__ = [
+    "generate_swiss",
+    "advance_swiss_round",
+    "SwissEditImpact",
+    "swiss_edit_impact",
+    "unwind_swiss_result",
+    "unwind_swiss_game",
+    "edit_swiss_result",
+]
 
 
 def _default_swiss_tiebreakers() -> list[Tiebreaker]:
@@ -182,3 +206,304 @@ def advance_swiss_round(bracket: Bracket) -> Bracket:
     )
     settle_initial(b)
     return b
+
+
+# --------------------------------------------------------------------------------------
+# Editing a result in a round that has already been paired past
+# --------------------------------------------------------------------------------------
+#
+# Swiss has no next-match pointers, so the engine's unwind cascade cannot reach the damage a
+# corrected result does: later rounds were *paired* from the standings that result feeds. Fixing
+# round 2 after round 3 is on the board is a scheduling decision, not an arithmetic one — void
+# real games, or keep pairings the algorithm would no longer produce? The library refuses to
+# choose (see SwissEditPolicy); it reports the consequences and applies the caller's choice.
+
+
+def _max_round(bracket: Bracket) -> int:
+    return max((m.round_number for m in bracket.matches), default=0)
+
+
+def _has_result(m: Match) -> bool:
+    """A real, played outcome. A bye is structural — regenerating a round reassigns it."""
+    return m.advancement_type in REAL_RESULTS or m.advancement_type is AdvancementType.DRAW
+
+
+def _require_swiss_match(bracket: Bracket, match_id: int) -> Match:
+    if bracket.format != "swiss":
+        raise BracketStateError("This operation requires a Swiss bracket.")
+    for m in bracket.matches:
+        if m.id == match_id:
+            return m
+    raise MatchNotFoundError(f"Match {match_id} not in bracket.")
+
+
+def _pair_conflicts(bracket: Bracket) -> list[str]:
+    """Swiss invariants a pairing set can violate: a pair meeting twice, or a repeated bye."""
+    seen: Counter[frozenset[Any]] = Counter(
+        frozenset((m.participant1_id, m.participant2_id))
+        for m in bracket.matches
+        if m.participant1_id is not None and m.participant2_id is not None
+    )
+    name = {p.id: p.name for p in bracket.participants}
+    out = [
+        f"rematch: {' vs '.join(sorted(str(name.get(pid, pid)) for pid in pair))} "
+        f"is scheduled {n} times"
+        for pair, n in sorted(seen.items(), key=lambda kv: str(sorted(map(str, kv[0]))))
+        if n > 1
+    ]
+    byes: Counter[Any] = Counter(
+        m.participant1_id
+        for m in bracket.matches
+        if m.participant1_id is not None and m.participant2_id is None
+    )
+    out.extend(
+        f"duplicate bye: {name.get(pid, pid)} receives {n} byes"
+        for pid, n in sorted(byes.items(), key=lambda kv: str(kv[0]))
+        if n > 1
+    )
+    return out
+
+
+def _drop_rounds_after(b: Bracket, round_number: int) -> list[UnwindSignal]:
+    """Remove every match after ``round_number``, signalling each real result thrown away."""
+    signals = [
+        UnwindSignal(match_id=m.id, metadata={**dict(m.metadata), "swiss_edit": "voided"})
+        for m in b.matches
+        if m.round_number > round_number and _has_result(m)
+    ]
+    b.matches = [m for m in b.matches if m.round_number <= round_number]
+    b.rounds = [r for r in b.rounds if r.number <= round_number]
+    return signals
+
+
+def _repair_up_to(b: Bracket, target_round: int) -> Bracket:
+    """Re-pair rounds from the current frontier up to ``target_round``, standings-fresh.
+
+    Stops early if the frontier round is incomplete — a pure unwind leaves the edited round
+    unreported, so the caller re-reports and calls ``advance_swiss_round`` themselves.
+    """
+    while _max_round(b) < target_round:
+        current = _max_round(b)
+        if any(
+            m.round_number == current
+            and m.status not in (MatchStatus.COMPLETED, MatchStatus.BYE)
+            for m in b.matches
+        ):
+            break
+        b = advance_swiss_round(b)
+    return b
+
+
+def _swap_entrants_after(
+    b: Bracket, round_number: int, a: Any, c: Any
+) -> list[UnwindSignal]:
+    """Trade ``a`` and ``c`` wherever they appear after ``round_number`` (in place).
+
+    A later match that already has a result and is touched by the swap has that result voided:
+    its winner may no longer even be in the match.
+    """
+    signals: list[UnwindSignal] = []
+    for m in b.matches:
+        if m.round_number <= round_number:
+            continue
+        touched = False
+        for slot in ("participant1_id", "participant2_id"):
+            val = getattr(m, slot)
+            if val == a:
+                setattr(m, slot, c)
+                touched = True
+            elif val == c:
+                setattr(m, slot, a)
+                touched = True
+        if touched and _has_result(m):
+            signals.append(
+                UnwindSignal(
+                    match_id=m.id, metadata={**dict(m.metadata), "swiss_edit": "voided_by_swap"}
+                )
+            )
+            m.winner_id = None
+            m.loser_id = None
+            m.advancement_type = None
+            m.games.clear()
+            m.stats = {}
+            m.status = MatchStatus.READY
+    return signals
+
+
+def _apply_edit_policy(
+    b: Bracket, edited_round: int, policy: SwissEditPolicy, pair: tuple[Any, Any]
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Bring the rounds after ``edited_round`` into line with ``policy``. Returns a new bracket."""
+    target = _max_round(b)
+    if target <= edited_round or policy is SwissEditPolicy.KEEP:
+        return b, []
+
+    if policy is SwissEditPolicy.SWAP:
+        a, c = pair
+        signals = _swap_entrants_after(b, edited_round, a, c)
+        signals.extend(
+            UnwindSignal(match_id=-1, metadata={"swiss_edit": "conflict", "detail": detail})
+            for detail in _pair_conflicts(b)
+        )
+        settle_initial(b)
+        return b, signals
+
+    if policy is SwissEditPolicy.REGENERATE:
+        cut = edited_round
+    else:  # REGENERATE_UNPLAYED — keep later rounds whose games were actually played.
+        played = [m.round_number for m in b.matches if m.round_number > edited_round and _has_result(m)]
+        cut = max(played, default=edited_round)
+
+    signals = _drop_rounds_after(b, cut)
+    return _repair_up_to(b, target), signals
+
+
+@dataclass(frozen=True)
+class SwissEditImpact:
+    """What correcting a result would do to the rounds already paired after it.
+
+    Everything here is a *preview* — no bracket is modified. Hand it to the organizer so the
+    :class:`~pybracket.SwissEditPolicy` they pick is an informed one.
+    """
+
+    round_number: int  # the round the edited match sits in
+    later_rounds: list[int] = field(default_factory=list)  # already-paired rounds after it
+    voided_by_regenerate: list[int] = field(default_factory=list)  # match ids REGENERATE discards
+    regenerate_unplayed_from: int = 0  # first round REGENERATE_UNPLAYED would re-pair (0 = none)
+    pairings_would_change: bool = False  # would fresh pairings differ from what is on the board?
+    swap_conflicts: list[str] = field(default_factory=list)  # rematches/byes SWAP would create
+
+    @property
+    def is_noop(self) -> bool:
+        """True when no later round exists, so every policy is equivalent."""
+        return not self.later_rounds
+
+
+def _pairing_set(bracket: Bracket, after_round: int) -> set[tuple[int, frozenset[Any]]]:
+    return {
+        (
+            m.round_number,
+            frozenset(
+                pid for pid in (m.participant1_id, m.participant2_id) if pid is not None
+            ),
+        )
+        for m in bracket.matches
+        if m.round_number > after_round
+    }
+
+
+def swiss_edit_impact(
+    bracket: Bracket,
+    match_id: int,
+    new_winner_id: Any | None = None,
+) -> SwissEditImpact:
+    """Preview what each :class:`~pybracket.SwissEditPolicy` would do, without touching anything.
+
+    ``new_winner_id`` is the corrected result being considered (omit it to preview a pure unwind).
+    """
+    m = _require_swiss_match(bracket, match_id)
+    r = m.round_number
+    later = sorted({x.round_number for x in bracket.matches if x.round_number > r})
+    if not later:
+        return SwissEditImpact(round_number=r)
+
+    voided = [x.id for x in bracket.matches if x.round_number > r and _has_result(x)]
+    played_rounds = [x.round_number for x in bracket.matches if x.round_number > r and _has_result(x)]
+    cut = max(played_rounds, default=r)
+    unplayed_from = cut + 1 if cut < _max_round(bracket) else 0
+
+    # Simulate the corrected result, then probe each policy. _apply_edit_policy and
+    # _swap_entrants_after both mutate what they are handed, so every probe gets its own copy.
+    changed = False
+    conflicts: list[str] = []
+    if new_winner_id is not None:
+        probe, _ = _unwind_result_unguarded(bracket, match_id)
+        probe = report_result(probe, match_id, new_winner_id)
+
+        regen, _ = _apply_edit_policy(
+            copy.deepcopy(probe), r, SwissEditPolicy.REGENERATE, _entrants(m)
+        )
+        changed = _pairing_set(regen, r) != _pairing_set(bracket, r)
+
+        swapped = copy.deepcopy(probe)
+        _swap_entrants_after(swapped, r, *_entrants(m))
+        conflicts = _pair_conflicts(swapped)
+
+    return SwissEditImpact(
+        round_number=r,
+        later_rounds=later,
+        voided_by_regenerate=voided,
+        regenerate_unplayed_from=unplayed_from,
+        pairings_would_change=changed,
+        swap_conflicts=conflicts,
+    )
+
+
+def _entrants(m: Match) -> tuple[Any, Any]:
+    return (m.participant1_id, m.participant2_id)
+
+
+def unwind_swiss_result(
+    bracket: Bracket,
+    match_id: int,
+    policy: SwissEditPolicy,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Clear a Swiss result, applying ``policy`` to the rounds already paired after it.
+
+    The edited round is left incomplete, so ``REGENERATE``/``REGENERATE_UNPLAYED`` drop the
+    stale rounds but cannot re-pair them yet: re-report the result, then call
+    ``advance_swiss_round``. Use :func:`edit_swiss_result` to correct and re-pair in one step.
+    """
+    m = _require_swiss_match(bracket, match_id)
+    pair = _entrants(m)
+    round_number = m.round_number
+    b, signals = _unwind_result_unguarded(bracket, match_id)
+    b, extra = _apply_edit_policy(b, round_number, policy, pair)
+    return b, signals + extra
+
+
+def unwind_swiss_game(
+    bracket: Bracket,
+    match_id: int,
+    policy: SwissEditPolicy,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Pop the last game of a Swiss series, applying ``policy`` to rounds paired after it.
+
+    Only a *clinching* game needs a policy — it un-decides the match and so moves the standings
+    later rounds were paired from. A mid-series pop decides nothing, leaves the standings alone,
+    and the policy is ignored.
+    """
+    m = _require_swiss_match(bracket, match_id)
+    pair = _entrants(m)
+    round_number = m.round_number
+    decided = m.status is MatchStatus.COMPLETED
+    b, signals = _unwind_game_unguarded(bracket, match_id)
+    if not decided:
+        return b, signals
+    b, extra = _apply_edit_policy(b, round_number, policy, pair)
+    return b, signals + extra
+
+
+def edit_swiss_result(
+    bracket: Bracket,
+    match_id: int,
+    new_winner_id: Any,
+    policy: SwissEditPolicy,
+    advancement_type: AdvancementType = AdvancementType.RESULT,
+    metadata: dict[str, Any] | None = None,
+    stats: dict[str, Any] | None = None,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Correct a reported Swiss result, applying ``policy`` to the rounds paired after it.
+
+    Preview the consequences with :func:`swiss_edit_impact` first — the policies differ in what
+    they destroy. The returned signals name every result the edit invalidated (``swiss_edit``:
+    ``voided``/``voided_by_swap``) and, for ``SWAP``, any Swiss invariant it broke
+    (``swiss_edit``: ``conflict``, on the sentinel match id ``-1``).
+    """
+    m = _require_swiss_match(bracket, match_id)
+    pair = _entrants(m)
+    round_number = m.round_number
+    b, signals = _unwind_result_unguarded(bracket, match_id)
+    b = report_result(b, match_id, new_winner_id, advancement_type, metadata, stats)
+    b, extra = _apply_edit_policy(b, round_number, policy, pair)
+    return b, signals + extra

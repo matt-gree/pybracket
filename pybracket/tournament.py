@@ -14,6 +14,7 @@ from typing import Any
 
 from .advancement.engine import (
     UnwindSignal,
+    _guard_stale_swiss,
     is_complete,
     report_result,
     settle_initial,
@@ -25,9 +26,9 @@ from .formats.double_elim import build_double_elim
 from .formats.gauntlet import generate_gauntlet
 from .formats.round_robin import generate_round_robin
 from .formats.single_elim import build_single_elim
-from .formats.swiss import generate_swiss
+from .formats.swiss import edit_swiss_result, generate_swiss, unwind_swiss_result
 from .models.bracket import Bracket
-from .models.enums import AdvancementType, BracketState
+from .models.enums import AdvancementType, BracketState, SwissEditPolicy
 from .models.participant import Participant
 from .models.tournament import (
     ALL_PLACES,
@@ -660,6 +661,12 @@ def _resolved_ids(t: Tournament, phase: Phase) -> list[Any]:
     return [p.id for p in seed_order]
 
 
+_PHASE_SWISS_REMEDY = (
+    "Pass swiss_policy= (a SwissEditPolicy) to say what should happen to them; "
+    "swiss_edit_impact() on the phase bracket previews each choice."
+)
+
+
 def _apply_edit(
     t: Tournament,
     phase_id: str,
@@ -668,16 +675,24 @@ def _apply_edit(
     group: int,
     advancement_type: AdvancementType,
     metadata: dict[str, Any] | None,
-) -> Tournament:
+    swiss_policy: SwissEditPolicy | None = None,
+) -> tuple[Tournament, list[UnwindSignal]]:
     new_t = copy.deepcopy(t)
     phase = _phase(new_t, phase_id)
     if group >= len(phase.brackets):
         raise ValidationError(f"Phase {phase_id!r} has no group {group}.")
-    bracket, _signals = unwind_result(phase.brackets[group], match_id)
+    bracket = phase.brackets[group]
+    if bracket.format == "swiss" and swiss_policy is not None:
+        phase.brackets[group], signals = edit_swiss_result(
+            bracket, match_id, new_winner_id, swiss_policy, advancement_type, metadata
+        )
+        return new_t, signals
+    _guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
+    unwound, signals = unwind_result(bracket, match_id)
     phase.brackets[group] = report_result(
-        bracket, match_id, new_winner_id, advancement_type, metadata
+        unwound, match_id, new_winner_id, advancement_type, metadata
     )
-    return new_t
+    return new_t, signals
 
 
 def edit_changes_advancement(
@@ -689,12 +704,17 @@ def edit_changes_advancement(
     group: int = 0,
     advancement_type: AdvancementType = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
+    swiss_policy: SwissEditPolicy | None = None,
 ) -> list[str]:
     """Live dependent phases that this edit would invalidate (empty = safe to apply).
 
     Recomputes each live dependent's resolved qualifiers/seeding before and after the edit; a
     dependent is invalidated only if a different participant qualifies or a qualifier's seed
     changes. If the edit leaves the source incomplete, every live dependent is invalidated.
+
+    ``swiss_policy`` must match the one the real edit will use: on a Swiss phase whose later
+    rounds are already paired, the policy decides what those rounds become, and therefore who
+    ends up qualifying.
     """
     src = _phase(t, phase_id)
     live_direct = [p for p in _referencing_phases(t, phase_id) if _is_live(p)]
@@ -704,7 +724,9 @@ def edit_changes_advancement(
         return _live_downstream(t, [p.id for p in live_direct])
 
     before = {p.id: _resolved_ids(t, p) for p in live_direct}
-    new_t = _apply_edit(t, phase_id, match_id, new_winner_id, group, advancement_type, metadata)
+    new_t, _ = _apply_edit(
+        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, swiss_policy
+    )
     if not phase_is_complete(_phase(new_t, phase_id)):
         return _live_downstream(t, [p.id for p in live_direct])
 
@@ -723,6 +745,7 @@ def edit_phase_result(
     group: int = 0,
     advancement_type: AdvancementType = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
+    swiss_policy: SwissEditPolicy | None = None,
 ) -> Tournament:
     """Correct a reported result in a phase (unwind + re-report), guarded against silently
     invalidating live downstream play.
@@ -731,27 +754,43 @@ def edit_phase_result(
     phase, this raises and names the phases to ``revert_phase`` first — the TO's explicit
     teardown. A correction that only reorders non-qualifiers, or is otherwise advancement-neutral,
     is applied with dependents left intact. The new result must keep the source phase complete.
+
+    Editing a Swiss phase whose later rounds are already paired requires ``swiss_policy``: those
+    pairings came from the standings this result feeds, and the library will not pick for you.
+    Use :func:`~pybracket.edit_swiss_result` directly if you need the resulting signals.
     """
     blocked = edit_changes_advancement(
         t, phase_id, match_id, new_winner_id,
         group=group, advancement_type=advancement_type, metadata=metadata,
+        swiss_policy=swiss_policy,
     )
     if blocked:
         raise BracketStateError(
             f"Editing match {match_id} in phase {phase_id!r} changes who advances; "
             f"revert_phase {blocked} first, then retry."
         )
-    return _apply_edit(t, phase_id, match_id, new_winner_id, group, advancement_type, metadata)
+    new_t, _ = _apply_edit(
+        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, swiss_policy
+    )
+    return new_t
 
 
 def unwind_phase_result(
-    t: Tournament, phase_id: str, match_id: int, *, group: int = 0
+    t: Tournament,
+    phase_id: str,
+    match_id: int,
+    *,
+    group: int = 0,
+    swiss_policy: SwissEditPolicy | None = None,
 ) -> tuple[Tournament, list[UnwindSignal]]:
     """Unwind a reported result in a phase, leaving it incomplete.
 
     Refused while any dependent phase is live, because an unwind makes the source incomplete and
     strands anything drafted from it. ``revert_phase`` those dependents first, or use
     :func:`edit_phase_result` when the corrected result does not change who advances.
+
+    Unwinding in a Swiss phase whose later rounds are already paired requires ``swiss_policy``:
+    those pairings came from the standings this result feeds.
     """
     live = dependent_phases(t, phase_id, live_only=True)
     if live:
@@ -765,6 +804,10 @@ def unwind_phase_result(
     phase = _phase(new_t, phase_id)
     if group >= len(phase.brackets):
         raise ValidationError(f"Phase {phase_id!r} has no group {group}.")
-    bracket, signals = unwind_result(phase.brackets[group], match_id)
-    phase.brackets[group] = bracket
+    bracket = phase.brackets[group]
+    if bracket.format == "swiss" and swiss_policy is not None:
+        phase.brackets[group], signals = unwind_swiss_result(bracket, match_id, swiss_policy)
+        return new_t, signals
+    _guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
+    phase.brackets[group], signals = unwind_result(bracket, match_id)
     return new_t, signals

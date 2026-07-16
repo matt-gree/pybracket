@@ -8,6 +8,7 @@ __all__ = [
     "AdvancementType",
     "BracketState",
     "PairingMethod",
+    "SwissEditPolicy",
     "BracketFormat",
 ]
 
@@ -44,6 +45,21 @@ class BracketState(Enum):
 class PairingMethod(Enum):
     MONRAD = "monrad"
     DUTCH = "dutch"
+
+
+class SwissEditPolicy(Enum):
+    """What happens to already-paired later Swiss rounds when an earlier result is corrected.
+
+    Correcting a result changes the standings the later rounds were paired from, so those
+    pairings may no longer be the ones Swiss would have produced. There is no universally right
+    answer — voiding real games and keeping stale pairings are both defensible — so the caller
+    picks. Use :func:`~pybracket.swiss_edit_impact` to see the consequences of each first.
+    """
+
+    KEEP = "keep"  # Leave later rounds exactly as paired; the correction only moves standings.
+    SWAP = "swap"  # Swap the two entrants wherever they appear later (keeps the schedule shape).
+    REGENERATE = "regenerate"  # Void every later round and re-pair from the corrected standings.
+    REGENERATE_UNPLAYED = "regenerate_unplayed"  # Re-pair only the trailing rounds with no results.
 
 
 class BracketFormat(Enum):

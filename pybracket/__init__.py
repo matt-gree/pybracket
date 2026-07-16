@@ -30,9 +30,11 @@ from .errors import (
 from .formats import (
     Fixture,
     Matchweek,
+    SwissEditImpact,
     advance_swiss_round,
     division_standings,
     double_elim_survivor_options,
+    edit_swiss_result,
     generate_double_elim,
     generate_gauntlet,
     generate_league,
@@ -41,6 +43,9 @@ from .formats import (
     generate_swiss,
     league_divisions,
     league_schedule,
+    swiss_edit_impact,
+    unwind_swiss_game,
+    unwind_swiss_result,
 )
 from .models import (
     ALL_PLACES,
@@ -65,6 +70,7 @@ from .models import (
     Round,
     SlotRef,
     Standing,
+    SwissEditPolicy,
     Tournament,
 )
 from .operations import (
@@ -140,6 +146,7 @@ __all__ = [
     "Match",
     "MatchStatus",
     "PairingMethod",
+    "SwissEditPolicy",
     "Participant",
     "Placement",
     "PointsSystem",
@@ -209,6 +216,11 @@ __all__ = [
     # Swiss
     "recommend_swiss_rounds",
     "advance_swiss_round",
+    "SwissEditImpact",
+    "swiss_edit_impact",
+    "unwind_swiss_game",
+    "unwind_swiss_result",
+    "edit_swiss_result",
     # Reseeding / config
     "publish_bracket",
     "reseed",

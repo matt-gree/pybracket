@@ -13,13 +13,26 @@ from .league import (
 )
 from .round_robin import generate_round_robin
 from .single_elim import generate_single_elim
-from .swiss import advance_swiss_round, generate_swiss
+from .swiss import (
+    SwissEditImpact,
+    advance_swiss_round,
+    edit_swiss_result,
+    generate_swiss,
+    swiss_edit_impact,
+    unwind_swiss_game,
+    unwind_swiss_result,
+)
 
 __all__ = [
     "BaseFormat",
     "Fixture",
     "Matchweek",
+    "SwissEditImpact",
     "advance_swiss_round",
+    "edit_swiss_result",
+    "swiss_edit_impact",
+    "unwind_swiss_game",
+    "unwind_swiss_result",
     "division_standings",
     "double_elim_survivor_options",
     "generate_double_elim",
