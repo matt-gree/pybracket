@@ -90,3 +90,38 @@ def test_swiss_pairing_method_round_trips() -> None:
     restored = pb.bracket_from_dict(pb.bracket_to_dict(bracket))
     assert restored.config["pairing_method"] is pb.PairingMethod.DUTCH
     assert restored == bracket
+
+
+def test_payloads_carry_the_schema_version() -> None:
+    bracket = _make("single_elim")
+    assert pb.bracket_to_dict(bracket)["schema_version"] == pb.SCHEMA_VERSION
+    tournament = pb.generate_tournament(
+        make_participants(8), [pb.PhaseSpec("main", "single_elim")]
+    )
+    assert pb.tournament_to_dict(tournament)["schema_version"] == pb.SCHEMA_VERSION
+
+
+def test_unstamped_payload_loads_as_v1() -> None:
+    # Payloads written before versioning have no stamp; they are structurally v1.
+    bracket = _make("double_elim")
+    data = pb.bracket_to_dict(bracket)
+    del data["schema_version"]
+    assert pb.bracket_from_dict(data) == bracket
+
+
+@pytest.mark.parametrize("version", [pb.SCHEMA_VERSION + 1, 99])
+def test_newer_payload_is_rejected_rather_than_misread(version: int) -> None:
+    data = pb.bracket_to_dict(_make("swiss"))
+    data["schema_version"] = version
+    with pytest.raises(pb.ValidationError, match="Unsupported schema_version"):
+        pb.bracket_from_dict(data)
+
+
+def test_newer_tournament_payload_is_rejected() -> None:
+    tournament = pb.generate_tournament(
+        make_participants(8), [pb.PhaseSpec("main", "single_elim")]
+    )
+    data = pb.tournament_to_dict(tournament)
+    data["schema_version"] = 99
+    with pytest.raises(pb.ValidationError, match="Unsupported schema_version"):
+        pb.tournament_from_dict(data)

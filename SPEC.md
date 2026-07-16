@@ -683,6 +683,12 @@ All `Bracket` instances must round-trip cleanly to and from JSON with no data lo
 `bracket_to_dict()` / `bracket_from_dict()` handle nested dataclass serialization.
 `Enum` values are serialized as their `.value` string. `Any`-typed IDs are preserved as-is.
 
+Every payload is stamped with `schema_version` (`SCHEMA_VERSION`, currently `1`). The caller owns
+persistence and therefore inherits every change to this shape, so: bump it whenever a change
+would make an older stored payload load *wrong* (a renamed/removed key, or a changed meaning),
+never for a purely additive key. A payload stamped *newer* than this library raises
+`ValidationError`; an unstamped payload predates versioning and is read as v1.
+
 Write explicit round-trip tests for every format in `test_serialization.py`.
 
 ---

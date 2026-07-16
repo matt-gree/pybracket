@@ -119,6 +119,7 @@ from .tournament import (
     unwind_phase_result,
 )
 from .utils import (
+    SCHEMA_VERSION,
     bracket_from_dict,
     bracket_from_json,
     bracket_to_dict,
@@ -239,6 +240,7 @@ __all__ = [
     "AccumulatedTiebreaker",
     "MiniLeagueTiebreaker",
     # Utilities
+    "SCHEMA_VERSION",
     "next_power_of_2",
     "recommend_pool_count",
     "bracket_to_dict",

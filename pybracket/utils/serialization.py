@@ -4,6 +4,7 @@ import json
 from typing import Any
 from uuid import UUID
 
+from ..errors import ValidationError
 from ..models.bracket import Bracket
 from ..models.cross_division import CrossDivision
 from ..models.enums import (
@@ -21,6 +22,7 @@ from ..models.round import Round
 from ..models.tournament import Phase, Qualification, SlotRef, Tournament
 
 __all__ = [
+    "SCHEMA_VERSION",
     "bracket_to_dict",
     "bracket_from_dict",
     "bracket_to_json",
@@ -30,6 +32,25 @@ __all__ = [
     "tournament_to_json",
     "tournament_from_json",
 ]
+
+SCHEMA_VERSION = 1
+"""Version of the serialized dict/JSON shape, stamped as ``schema_version`` on every payload.
+
+The caller owns persistence, so they inherit every change to this shape; the stamp is what lets
+them tell stored payloads apart. Bump it whenever a change would make an older payload load
+wrong (a renamed/removed key, or a changed meaning) — not for a purely additive key that older
+readers can ignore and newer readers can default.
+"""
+
+
+def _check_schema_version(data: dict[str, Any]) -> None:
+    """Reject a payload this version cannot read. An absent stamp predates versioning (== v1)."""
+    version = data.get("schema_version", SCHEMA_VERSION)
+    if not isinstance(version, int) or version > SCHEMA_VERSION:
+        raise ValidationError(
+            f"Unsupported schema_version {version!r}: this pybracket reads up to "
+            f"{SCHEMA_VERSION}. The payload was written by a newer version."
+        )
 
 
 def _participant_to_dict(p: Participant) -> dict[str, Any]:
@@ -190,6 +211,7 @@ def _config_from_dict(config: dict[str, Any]) -> dict[str, Any]:
 def bracket_to_dict(bracket: Bracket) -> dict[str, Any]:
     """Serialize a Bracket to a plain dict. Any-typed ids are preserved as-is."""
     return {
+        "schema_version": SCHEMA_VERSION,
         "format": bracket.format,
         "state": bracket.state.value,
         "participants": [_participant_to_dict(p) for p in bracket.participants],
@@ -201,6 +223,7 @@ def bracket_to_dict(bracket: Bracket) -> dict[str, Any]:
 
 def bracket_from_dict(data: dict[str, Any]) -> Bracket:
     """Reconstruct a Bracket from a dict produced by bracket_to_dict."""
+    _check_schema_version(data)
     bracket = Bracket(
         format=data["format"],
         state=BracketState(data["state"]),
@@ -262,6 +285,7 @@ def _phase_from_dict(d: dict[str, Any]) -> Phase:
 def tournament_to_dict(tournament: Tournament) -> dict[str, Any]:
     """Serialize a Tournament (all phases and their brackets) to a plain dict."""
     return {
+        "schema_version": SCHEMA_VERSION,
         "participants": [_participant_to_dict(p) for p in tournament.participants],
         "config": _config_to_dict(tournament.config),
         "phases": [_phase_to_dict(p) for p in tournament.phases],
@@ -270,6 +294,7 @@ def tournament_to_dict(tournament: Tournament) -> dict[str, Any]:
 
 def tournament_from_dict(data: dict[str, Any]) -> Tournament:
     """Reconstruct a Tournament from a dict produced by tournament_to_dict."""
+    _check_schema_version(data)
     return Tournament(
         phases=[_phase_from_dict(p) for p in data["phases"]],
         participants=[_participant_from_dict(p) for p in data["participants"]],

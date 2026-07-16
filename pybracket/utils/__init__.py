@@ -8,6 +8,7 @@ from .math import (
     recommend_swiss_rounds,
 )
 from .serialization import (
+    SCHEMA_VERSION,
     bracket_from_dict,
     bracket_from_json,
     bracket_to_dict,
@@ -24,6 +25,7 @@ from .validation import (
 )
 
 __all__ = [
+    "SCHEMA_VERSION",
     "is_power_of_2",
     "log2_int",
     "next_power_of_2",
