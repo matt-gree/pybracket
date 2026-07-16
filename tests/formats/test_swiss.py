@@ -58,6 +58,26 @@ def test_advance_raises_when_round_incomplete() -> None:
         pb.advance_swiss_round(bracket)
 
 
+def test_advance_twice_without_results_is_refused_and_pairs_nothing() -> None:
+    """Regression guard for the duplicate-round bug (start.gg's Aug 2019 fix): advancing a
+    second time while the freshly paired round is unplayed must refuse, not stack another
+    round on top. The pre-existing test only covers advancing a bracket that was never played;
+    this pins the case where an advance already succeeded.
+    """
+    bracket = pb.generate_swiss(make_participants(8), rounds=3)
+    bracket = _play_round(bracket)
+    bracket = pb.advance_swiss_round(bracket)
+    assert max(m.round_number for m in bracket.matches) == 2
+
+    before = len(bracket.matches)
+    with pytest.raises(pb.SwissRoundIncompleteError):
+        pb.advance_swiss_round(bracket)
+    # The refusal must leave the bracket exactly as it was — no half-built round 3.
+    assert len(bracket.matches) == before
+    assert max(m.round_number for m in bracket.matches) == 2
+    assert sum(1 for r in bracket.rounds if r.number == 2) == 1
+
+
 def test_advance_raises_when_all_rounds_generated() -> None:
     bracket = pb.generate_swiss(make_participants(4), rounds=1)
     bracket = _play_round(bracket)

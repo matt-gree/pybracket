@@ -118,6 +118,40 @@ def test_rematch_avoidance_no_same_pool_round_one() -> None:
             assert pool_of[m.participant1_id] != pool_of[m.participant2_id]
 
 
+@pytest.mark.parametrize(
+    "n, num_pools, advancement",
+    [
+        (8, 2, 2),    # two pools: every candidate's own match is same-pool too
+        (16, 2, 4),
+        (9, 2, 2),    # ragged pools (5/4)
+        (12, 3, 2),
+        (10, 3, 2),   # ragged (4/3/3)
+        (15, 4, 2),   # ragged (3/4/4/4)
+        (16, 4, 2),
+    ],
+)
+def test_no_same_pool_round_one_across_pool_counts_and_ragged_fields(
+    n: int, num_pools: int, advancement: int
+) -> None:
+    """The 4-pool case above passed even while two-pool fields were fully broken: with three or
+    more pools the repair can usually find a candidate whose own match is already cross-pool,
+    which was the only kind it used to accept. Two pools has no such candidate.
+    """
+    t = _pools_to_bracket(n, num_pools=num_pools, advancement=advancement,
+                          bracket_format="single_elim")
+    pool_of = {
+        p.id: i for i, pool in enumerate(t.phases[0].brackets) for p in pool.participants
+    }
+    t = _play_pools(t)
+    t = draft_phase(t, "cut")
+    for m in t.phases[1].brackets[0].matches:
+        if m.round_number == 1 and m.participant1_id is not None and m.participant2_id is not None:
+            assert pool_of[m.participant1_id] != pool_of[m.participant2_id], (
+                f"n={n} pools={num_pools}: pool {pool_of[m.participant1_id]} met itself in "
+                f"round 1"
+            )
+
+
 def test_manual_seed_override() -> None:
     t = _play_pools(_pools_to_bracket(8, num_pools=2, advancement=2))
     advancers = _advancer_ids(t, num_pools=2, advancement=2)

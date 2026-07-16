@@ -268,6 +268,97 @@ def test_double_elim_qualifier_phase_honors_survivors_config() -> None:
 
 
 # --------------------------------------------------------------------------------------
+# Parallel phase groups during revert / reseed
+#
+# start.gg's Oct 2018 notes carry fixes for brackets reshuffling when a phase had multiple
+# parallel phase groups. The failure mode is an operation scoped to a *phase* leaking across its
+# sibling groups: reverting a downstream phase disturbing upstream pools, or reseeding one group
+# reaching into another. These pin that each group is independent.
+# --------------------------------------------------------------------------------------
+
+
+def _two_pool_tournament() -> Tournament:
+    return generate_tournament(
+        make_participants(8),
+        phases=[
+            PhaseSpec("pools", "round_robin", groups=2),
+            PhaseSpec("cut", "single_elim",
+                      entrants=Qualification(sources=top_of_each_group("pools", 2))),
+        ],
+    )
+
+
+def test_reverting_a_downstream_phase_leaves_both_sibling_pools_intact() -> None:
+    t = _two_pool_tournament()
+    _play_phase(t, "pools")
+    t = advance_phase(t, "cut")
+
+    before = [pb.bracket_to_json(b) for b in t.phases[0].brackets]
+    qualifiers_before = [r.participant_id for r in phase_results(t, "pools")]
+
+    t = revert_phase(t, "cut")
+
+    assert [pb.bracket_to_json(b) for b in t.phases[0].brackets] == before
+    assert [r.participant_id for r in phase_results(t, "pools")] == qualifiers_before
+    assert t.phases[1].brackets == []
+    # Re-advancing reproduces exactly the same field: a revert is not a reshuffle.
+    t = advance_phase(t, "cut")
+    assert {p.id for p in t.phases[1].brackets[0].participants} == set(
+        [r.participant_id for r in phase_results(t, "pools", 0)][:2]
+        + [r.participant_id for r in phase_results(t, "pools", 1)][:2]
+    )
+
+
+def test_reverting_and_re_advancing_is_stable_across_repeats() -> None:
+    t = _two_pool_tournament()
+    _play_phase(t, "pools")
+    t = advance_phase(t, "cut")
+    first = pb.bracket_to_json(t.phases[1].brackets[0])
+    for _ in range(3):
+        t = advance_phase(revert_phase(t, "cut"), "cut")
+        assert pb.bracket_to_json(t.phases[1].brackets[0]) == first
+
+
+def test_reseeding_one_pool_mid_flight_does_not_touch_its_sibling() -> None:
+    t = _two_pool_tournament()
+    pool_a, pool_b = t.phases[0].brackets
+
+    # Pool A is under way; pool B has not started.
+    first = pb.get_ready_matches(pool_a)[0]
+    t.phases[0].brackets[0] = pb.report_result(pool_a, first.id, first.participant1_id)
+    b_before = pb.bracket_to_json(t.phases[0].brackets[1])
+
+    order = [p.id for p in reversed(t.phases[0].brackets[1].participants)]
+    t.phases[0].brackets[1] = pb.reseed(t.phases[0].brackets[1], order)
+
+    # The reseed landed on B only...
+    assert [p.id for p in t.phases[0].brackets[1].participants] == order
+    assert pb.bracket_to_json(t.phases[0].brackets[1]) != b_before
+    # ...and A kept its played result and its participants.
+    assert pb.get_match(t.phases[0].brackets[0], first.id).winner_id == first.participant1_id
+    assert {p.id for p in t.phases[0].brackets[0].participants} == {
+        p.id for p in pool_a.participants
+    }
+
+
+def test_reseeding_a_pool_that_has_started_is_refused() -> None:
+    t = _two_pool_tournament()
+    pool_a = t.phases[0].brackets[0]
+    first = pb.get_ready_matches(pool_a)[0]
+    started = pb.report_result(pool_a, first.id, first.participant1_id)
+    with pytest.raises(BracketStateError):
+        pb.reseed(started, [p.id for p in reversed(started.participants)])
+
+
+def test_pools_have_disjoint_fields_and_together_cover_the_entrants() -> None:
+    """A reshuffle bug shows up as a participant in two pools at once, or in none."""
+    t = _two_pool_tournament()
+    pool_a, pool_b = ({p.id for p in b.participants} for b in t.phases[0].brackets)
+    assert pool_a.isdisjoint(pool_b)
+    assert pool_a | pool_b == {p.id for p in t.participants}
+
+
+# --------------------------------------------------------------------------------------
 # Seeding override, preview, revert
 # --------------------------------------------------------------------------------------
 

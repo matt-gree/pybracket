@@ -117,11 +117,11 @@ def _repair_first_round(
             cand = slots[j]
             if cand is None:
                 continue
-            if same_pool(slots[i], cand):
-                continue
-            # Moving slots[i+1] (=b) into j and cand into i+1.
-            if same_pool(b, slots[partner]) or same_pool(cand, slots[partner]):
-                # cand vs partner is the j-match after swap; b takes cand's place.
+            # After the swap, slot i+1 holds cand and slot j holds b, so the two affected
+            # matches are (a, cand) and (b, slots[partner]). Only those need to be collision
+            # free — cand's *old* match at j is dissolved by the swap, so its pooling is not a
+            # reason to reject j. (j is in a different pair, so partner is never i or i+1.)
+            if same_pool(a, cand) or same_pool(b, slots[partner]):
                 continue
             slots[i + 1], slots[j] = cand, b
             break

@@ -79,6 +79,76 @@ def test_bye_counts_tracked_separately() -> None:
     assert bye_match.winner_id == 1  # top seed received the bye
 
 
+# --- completion when the deciding result is not a normal win -------------------------------
+#
+# start.gg shipped fixes for events stuck "In Progress" after a bracket ended on a DQ/bye. The
+# failure mode is a completion check that only recognises a plain reported win, so a bracket
+# decided by a walkover, forfeit or bye never flips to complete and the winner never resolves.
+
+
+def _play_until_decider(bracket: pb.Bracket) -> tuple[pb.Bracket, pb.Match]:
+    """Play normally, stopping on the match that would complete the bracket.
+
+    "Only one match is ready" is not the same as "this is the decider" — in a 4-player bracket
+    the second semi-final is the sole ready match too. So probe: report a match on a throwaway
+    copy and see whether the bracket completes.
+    """
+    while True:
+        ready = pb.get_ready_matches(bracket)
+        assert ready, "bracket is neither complete nor playable"
+        m = ready[0]
+        probe = pb.report_result(bracket, m.id, m.participant1_id)
+        if pb.is_complete(probe):
+            return bracket, m
+        bracket = probe
+
+
+@pytest.mark.parametrize(
+    "advancement_type", [AdvancementType.FORFEIT, AdvancementType.WALKOVER]
+)
+@pytest.mark.parametrize("fmt", ["single_elim", "double_elim"])
+def test_bracket_completes_when_the_final_result_is_a_forfeit_or_walkover(
+    advancement_type: AdvancementType, fmt: str
+) -> None:
+    gen = pb.generate_single_elim if fmt == "single_elim" else pb.generate_double_elim
+    bracket, decider = _play_until_decider(gen(make_participants(4)))
+
+    winner = decider.participant1_id
+    bracket = pb.report_result(bracket, decider.id, winner, advancement_type)
+
+    assert pb.is_complete(bracket), f"{fmt} decided by {advancement_type.value} never completed"
+    champion = pb.get_winner(bracket)
+    assert champion is not None and champion.id == winner
+
+
+def test_bracket_completes_when_the_final_result_is_a_bye() -> None:
+    """A 3-player single elim where the final is reached by a bye: the bye is the last thing
+    that resolves, and the bracket must still complete and name a champion."""
+    bracket = pb.generate_single_elim(make_participants(3))
+    for m in pb.get_ready_matches(bracket):
+        bracket = pb.report_result(bracket, m.id, m.participant1_id)
+    while not pb.is_complete(bracket):
+        ready = pb.get_ready_matches(bracket)
+        assert ready, "bracket is neither complete nor playable — stuck In-Progress"
+        for m in ready:
+            bracket = pb.report_result(bracket, m.id, m.participant1_id)
+    assert pb.get_winner(bracket) is not None
+
+
+def test_standings_format_completes_on_a_forfeit_finish() -> None:
+    bracket = pb.generate_round_robin(make_participants(4))
+    ready = pb.get_ready_matches(bracket)
+    for m in ready[:-1]:
+        bracket = pb.report_result(bracket, m.id, m.participant1_id)
+    while not pb.is_complete(bracket):
+        for m in pb.get_ready_matches(bracket):
+            bracket = pb.report_result(
+                bracket, m.id, m.participant1_id, AdvancementType.WALKOVER
+            )
+    assert pb.is_complete(bracket)
+    assert pb.get_winner(bracket) is not None
+
+
 # --- draft / publish lifecycle -------------------------------------------------------------
 
 

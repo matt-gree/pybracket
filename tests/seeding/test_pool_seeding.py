@@ -68,3 +68,71 @@ def test_repair_first_round_breaks_up_same_pool_collision() -> None:
             assert pool_of[a.id] != pool_of[b.id]
     # No participant was lost or duplicated by the swap.
     assert {s.id for s in slots if s is not None} == {part.id for part in p}
+
+
+# --- same-pool avoidance across source counts ----------------------------------------------
+#
+# start.gg's Apr 2026 notes carry a "same pool avoidance" fix. The pre-existing tests here only
+# exercised 3 and 4 pools, where a candidate whose partner sits in some *third* pool is usually
+# available. With exactly two pools every candidate's own match is same-pool too, which used to
+# make the repair reject every candidate and give up — the collision it exists to fix.
+
+
+def _pool_of(ranked_by_pool: list[list]) -> dict:
+    return {p.id: i for i, pool in enumerate(ranked_by_pool) for p in pool}
+
+
+def _assert_no_same_pool(slots: list, ranked_by_pool: list[list]) -> None:
+    pool_of = _pool_of(ranked_by_pool)
+    for i in range(0, len(slots), 2):
+        a, b = slots[i], slots[i + 1]
+        if a is not None and b is not None:
+            assert pool_of[a.id] != pool_of[b.id], (
+                f"slots {i}/{i + 1} are both from pool {pool_of[a.id]}"
+            )
+
+
+def test_repair_first_round_fixes_a_two_pool_field() -> None:
+    """Two pools, every match same-pool: the worst case, and the one that regressed."""
+    p = make_participants(4)
+    ranked_by_pool = [[p[0], p[1]], [p[2], p[3]]]
+    slots = [p[0], p[1], p[2], p[3]]  # (A1,A2) and (B1,B2) — both collisions
+    _repair_first_round(slots, ranked_by_pool)
+    _assert_no_same_pool(slots, ranked_by_pool)
+    assert {s.id for s in slots if s is not None} == {part.id for part in p}
+
+
+def test_repair_first_round_fixes_a_larger_two_pool_field() -> None:
+    p = make_participants(8)
+    ranked_by_pool = [p[:4], p[4:]]
+    slots = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]  # all four matches same-pool
+    _repair_first_round(slots, ranked_by_pool)
+    _assert_no_same_pool(slots, ranked_by_pool)
+    assert {s.id for s in slots if s is not None} == {part.id for part in p}
+
+
+@pytest.mark.parametrize("pools", [2, 3, 4])
+def test_qualifier_slot_order_avoids_same_pool_for_any_pool_count(pools: int) -> None:
+    participants = make_participants(4 * pools)
+    assignment = snake_pool_assignment(participants, pools)
+    ranked = [sorted(pool, key=lambda p: p.seed) for pool in assignment]
+    slots = qualifier_slot_order(ranked, advancement_count=2, snake_shuffle=True)
+    _assert_no_same_pool(slots, ranked)
+
+
+def test_repair_first_round_handles_ragged_pools() -> None:
+    """Uneven pools: a bye (None) sits opposite someone, and must not block the repair."""
+    p = make_participants(6)
+    ranked_by_pool = [[p[0], p[1], p[2]], [p[3], p[4], p[5]]]
+    slots = [p[0], p[1], p[2], None, p[3], p[4], p[5], None]
+    _repair_first_round(slots, ranked_by_pool)
+    _assert_no_same_pool(slots, ranked_by_pool)
+    assert {s.id for s in slots if s is not None} == {part.id for part in p}
+
+
+def test_repair_first_round_leaves_a_clean_draw_alone() -> None:
+    p = make_participants(4)
+    ranked_by_pool = [[p[0], p[1]], [p[2], p[3]]]
+    slots = [p[0], p[2], p[1], p[3]]  # already fully cross-pool
+    _repair_first_round(slots, ranked_by_pool)
+    assert slots == [p[0], p[2], p[1], p[3]]
