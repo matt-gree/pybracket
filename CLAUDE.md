@@ -89,9 +89,10 @@ changes. The first four are implemented; the last two are **proposed, and not bu
 - [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md) — `league` format, divisions, cross-division play,
   schedule-in-metadata, TO-supplied `fixtures=`, `with_*` transforms.
 - [MULTISTAGE_DESIGN.md](MULTISTAGE_DESIGN.md) — Tournament/Phase engine, qualification wiring.
-- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *proposed.* Append-only per-bracket history. The
-  library records the *what*; it has no clock and no notion of identity, so the caller joins the
-  who/when on `Event.seq`.
+- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *proposed.* Append-only per-bracket history, one
+  event per operation call. Who/when/why ride along in a caller-supplied `Audit`: the library
+  never calls a clock (it could not then record a season that already happened) and treats the
+  actor id as opaque — no roles, no permissions.
 - [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *proposed.* Participant withdrawal and the
   caller-owned `WithdrawalPolicy`. Note the live bug it names: `advance_swiss_round` pairs from
   `bracket.participants` unconditionally, so a withdrawn player is paired into every later round.

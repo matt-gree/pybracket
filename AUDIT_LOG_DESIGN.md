@@ -32,34 +32,53 @@ operations later means revisiting every one of them, and the marginal cost now i
 But the two motivations should stay visibly distinct in the design, because they pull on different
 things: history wants *breadth*, reversibility wants *depth* (undo data) on a few events.
 
-## What the library cannot record
+## Who and when: the caller's, always
 
-The name "audit log" promises who-changed-what-when. The library can only deliver the **what**.
+An audit log promises who-changed-what-when. The library owns the **what**. The **who** and
+**when** are real and belong in the log — but they come from the caller, on every call, with no
+default.
 
-- **There is no clock.** `datetime.now()` in `report_result` would make every operation
-  non-deterministic and non-reproducible — the same inputs would stop producing the same bracket,
-  which round-trip tests and the whole immutable-ish story depend on. "No wall-clock times" is
-  already a stated non-goal for scheduling; it applies here for a stronger reason.
-- **There is no identity.** The library has no idea who the actor is and no way to find out.
+### The clock
 
-So: **the library records the what; the caller joins the who and when.** Every event carries a
-monotonic `seq`, which is the join key — the caller stores `(bracket_id, seq, actor, timestamp)`
-in their own store, exactly as they already store everything else. This is not a compromise; it is
-the storage-agnostic invariant applied consistently.
+The library never calls `datetime.now()`. Not because a clock is unthinkable — an injectable one
+with a test override would work fine — but because a library that stamps wall-clock time **cannot
+record a season that already happened**. Import a 2019 season and every event is stamped with
+today. Caller-supplied time handles live play and backfill through the same code path, and keeps
+every operation a pure function of its inputs, which is the property the round-trip tests and the
+immutable-ish story rest on.
 
-`Event.metadata` is there for callers who would rather keep it inline. The library never reads it,
-in the same sense that it never reads `Match.metadata`.
+So `at` is caller-supplied and optional, and typed `Any` rather than `datetime`: a unix int, an ISO
+string, and a `datetime` are all fine, and it is not the library's business which. (A caller using
+`bracket_to_json` must pick something JSON-serializable — the same contract `Participant.id`
+already has.)
+
+### Identity
+
+The library carries an **opaque actor id** and interprets nothing. The precedent is exactly
+`Participant.id`: "Caller-defined. int, UUID, str — library is agnostic."
+
+What it must not grow is **TOs as entities** — no actor model, no roles, no permissions, no notion
+of who is allowed to do what. That is authorization, it is an application concern, and a
+storage-agnostic library has no business adjudicating it. A caller with a real TO record stores it
+themselves and puts the id here, exactly as they already do for participants.
 
 ## The shape
 
 ```python
 @dataclass(frozen=True)
+class Audit:
+    """Who did this, when, and why — all caller-supplied. Passed to any mutating operation."""
+    by: Any = None                # opaque actor id; the library never interprets it
+    at: Any = None                # caller-supplied timestamp; the library has no clock
+    note: dict[str, Any] = field(default_factory=dict)   # anything else; never read
+
+@dataclass(frozen=True)
 class Event:
-    seq: int                      # 1-based, monotonic within a bracket
+    seq: int                      # 1-based, monotonic within a bracket; the stable key
     op: str                       # "report_result", "withdraw", "with_fixtures", ...
     target: Any                   # the match id / participant id the op names, or None
     data: dict[str, Any]          # op-specific: what changed, plus undo data where needed
-    metadata: dict[str, Any]      # caller scratch (actor, timestamp, note); library never reads
+    audit: Audit                  # the caller's who/when/why; empty if they passed none
 
 @dataclass
 class Bracket:
@@ -67,9 +86,25 @@ class Bracket:
     events: list[Event] = field(default_factory=list)
 ```
 
+Every mutating operation takes one optional `audit: Audit | None = None`:
+
+```python
+b = pb.report_result(b, 12, winner_id, audit=pb.Audit(by="matt", at=ts))
+b, signals = pb.withdraw(b, "bury", WithdrawalPolicy.EXPUNGE,
+                         audit=pb.Audit(by="efl-board", note={"ref": "2019-08-27"}))
+```
+
+**One parameter, not three.** `by=`/`at=`/`note=` on a dozen signatures is a lot of churn, and a
+bare `note=` would sit next to `report_result`'s existing `metadata=` — which means *match*
+metadata — and be actively confusing. A single value object keeps each signature to one new
+argument and can gain fields later without touching them again.
+
 `op` is a string, not an enum. An enum would have to be exhaustive at every version, and an old
 reader hitting a new member raises on load — for a field whose whole purpose is to be read by
 things that did not write it, a string is the forgiving choice.
+
+`seq` stays, but as an ordering key and a stable handle for `reinstate`, not as a join key for a
+second store the caller has to maintain.
 
 ## It is a history, not an undo stack
 
@@ -110,10 +145,24 @@ board.
 
 ## Which operations record
 
-All mutating public operations: `report_result`, `report_game`, `report_draw`, `unwind_result`,
-`unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`, `reseed`,
-`publish_bracket`, `set_best_of`, and the league transforms (`with_home_away`, `with_points`,
-`with_best_of`, `with_cross_division`, `with_fixtures`).
+**One event per public operation call.** That is the whole rule, and it decides every case that
+would otherwise need arguing:
+
+- `unwind_result` cascades into a dozen downstream matches ⇒ **one** event, with the cascade in
+  `data`. It was one decision by one person; the cascade is a consequence, not a series of acts.
+- `report_game` is called once per game ⇒ **one event per game**, naturally. A best-of-7 is seven
+  events because it was seven acts, possibly by seven different people.
+- `generate_single_elim` and friends ⇒ **one** event, `seq=1`. The history gets an origin, and
+  "who created this bracket, when" is exactly the kind of question a log exists to answer.
+
+The operations: every `generate_*`, `report_result`, `report_game`, `report_draw`,
+`unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
+`reseed`, `publish_bracket`, `set_best_of`, and the league transforms (`with_home_away`,
+`with_points`, `with_best_of`, `with_cross_division`, `with_fixtures`).
+
+Note this rule is about **history breadth**, and is deliberately separate from the snapshot rule
+below, which is about **undo depth**. Per-game events are not a second copy of `Match.games`: the
+games are the board, and the events are who put them there.
 
 **The trap: most transforms regenerate rather than mutate.** `_rebuild_league` calls
 `generate_league`, which returns a *fresh* `Bracket` with an empty `events` list — so the history
@@ -121,9 +170,6 @@ would be silently dropped by exactly the operations that most need recording. Sa
 `_reseed` rebuilding participants field-by-field (see WITHDRAWAL_DESIGN.md). Every regenerate path
 must carry the log forward explicitly, and it must be pinned by a test, because nothing about the
 code will remind anyone.
-
-Open: whether `report_game` records per game or only at the clinch. Per game is truthful and
-chatty — a best-of-7 becomes 7 events. Leaning truthful; the log is a history.
 
 ## Multi-stage
 
@@ -152,23 +198,37 @@ additive and an old payload loads as an empty history, which is exactly right.
 - **Always on, not opt-in.** A `config["audit"]` flag would make `reinstate` conditionally
   available, which is worse than the cost it saves.
 
+## Settled
+
+- **Who/when are carried, not joined.** An earlier draft had the library record only the *what*,
+  with the caller keeping `(bracket_id, seq, actor, timestamp)` in their own store and joining on
+  `seq`. Rejected: it means two stores that must be kept in sync, and losing one loses half the
+  record. It was routing around the clock and identity problems rather than answering them.
+  `Audit` answers both.
+- **One event per public operation call** — see above. `unwind_result` records one event with its
+  cascade in `data`; `generate_*` records the origin at `seq=1`.
+
 ## Open questions
 
-- **Populating `Event.metadata`.** Three options: a `note=` parameter on every mutating op
-  (invasive — a dozen signatures, and `report_result` already has a `metadata=` meaning *match*
-  metadata, so two would be actively confusing); a post-hoc `annotate_event(bracket, seq, **meta)`
-  returning a new bracket; or nothing at all, with the caller joining on `seq`. Leaning: the
-  join-on-`seq` philosophy as primary, with `annotate_event` as the convenience. Not the `note=`
-  parameter.
-- **Does `unwind_result` record one event or one per cascaded match?** One, with the cascade in
-  `data` — it is one decision.
-- **Should `generate_*` record a "created" event (`seq=1`)?** Tidy, and gives the history an
-  origin. Cheap. Probably yes.
+- **Does `reinstate` record a new event, or close the withdrawal one?** A new event, almost
+  certainly — the log is append-only, and "withdrawn then reinstated on appeal" is the true
+  history. But then `withdraw` events need a "already reversed" check that reads forward for a
+  matching `reinstate`, rather than a flag on the event itself.
+- **Does `Bracket.events` belong in `bracket_to_dict`, or should it be separable?** Always-on
+  recording plus always-on serialization means every stored payload carries its whole history. The
+  caller owns persistence and can drop it — but "drop it" means walking the dict, which is
+  unfriendly. A `bracket_to_dict(b, events=False)` may be worth it.
+- **`Audit.at` typed `Any` and JSON.** `Participant.id` has the same contract and it is accepted
+  there, but a `datetime` in `at` will fail `bracket_to_json` in a way the caller only discovers at
+  serialization time. Worth a validation pass, or worth documenting loudly.
 
 ## Proposed order
 
-1. `Event` + `Bracket.events`, serialization, and recording on the report/unwind operations.
-   Pin the regenerate-drops-the-log trap with a test first, since it is the one that will bite.
-2. `Tournament.events` and the phase operations.
-3. Withdrawal (`WITHDRAWAL_DESIGN.md` step 2) records its event, and `reinstate` lands with it.
-4. `EXPUNGE` and its snapshot, last, as already planned.
+1. `Audit` + `Event` + `Bracket.events`, serialization, and recording on the report/unwind
+   operations. Pin the regenerate-drops-the-log trap with a test *first*, since it is the one that
+   will bite.
+2. The `audit=` parameter across the remaining mutating operations, and `generate_*`'s origin
+   event.
+3. `Tournament.events` and the phase operations.
+4. Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.
+5. `EXPUNGE` and its snapshot, last, as already planned.
