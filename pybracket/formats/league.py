@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import copy
 import random
 from dataclasses import dataclass
 from typing import Any
 
-from ..advancement.engine import settle_initial
-from ..errors import ValidationError
+from ..advancement.engine import PLAYED_RESULTS, settle_initial
+from ..errors import BracketStateError, ValidationError
 from ..models.bracket import Bracket
 from ..models.cross_division import PAIRINGS, CrossDivision
 from ..models.enums import BracketSide, BracketState
@@ -24,6 +25,7 @@ from .round_robin import circle_method_rounds
 
 __all__ = [
     "generate_league",
+    "with_fixtures",
     "league_divisions",
     "division_standings",
     "league_schedule",
@@ -149,32 +151,39 @@ def _cross_pairings(
 
 
 def _validate_fixtures(
-    fixtures: list[list[tuple[Any, Any]]], participants: list[Participant]
+    fixtures: list[list[tuple[Any, Any]]],
+    participants: list[Participant],
+    offset: int = 0,
 ) -> None:
-    """Check a TO-supplied schedule is playable. Repeat pairings across weeks are legal (a leg)."""
+    """Check a TO-supplied schedule is playable. Repeat pairings across weeks are legal (a leg).
+
+    ``offset`` is the matchweek the first supplied week lands on, minus one, so a tail rebuild
+    (:func:`with_fixtures`) reports the matchweek the TO actually typed rather than always ``1``.
+    """
     known = {p.id for p in participants}
     if not fixtures:
         raise ValidationError("fixtures must contain at least one matchweek.")
     for week_index, week in enumerate(fixtures):
+        number = week_index + 1 + offset
         seen: set[Any] = set()
         for pair in week:
             if len(pair) != 2:
                 raise ValidationError(
-                    f"Matchweek {week_index + 1}: each fixture must be a (home_id, away_id) pair."
+                    f"Matchweek {number}: each fixture must be a (home_id, away_id) pair."
                 )
             home, away = pair
             unknown = {home, away} - known
             if unknown:
                 raise ValidationError(
-                    f"Matchweek {week_index + 1}: no such participant "
+                    f"Matchweek {number}: no such participant "
                     f"{', '.join(repr(u) for u in sorted(unknown, key=repr))}."
                 )
             if home == away:
-                raise ValidationError(f"Matchweek {week_index + 1}: {home!r} cannot host itself.")
+                raise ValidationError(f"Matchweek {number}: {home!r} cannot host itself.")
             clash = {home, away} & seen
             if clash:
                 raise ValidationError(
-                    f"Matchweek {week_index + 1}: "
+                    f"Matchweek {number}: "
                     f"{', '.join(repr(c) for c in sorted(clash, key=repr))} plays twice."
                 )
             seen |= {home, away}
@@ -202,6 +211,62 @@ def _schedule_into_weeks(
             weeks.append([(home, away)])
             busy.append({home, away})
     return weeks
+
+
+def _matchweek_of(m: Match) -> int:
+    """The matchweek a match sits in. Metadata wins, as in every other league read-model."""
+    return int(m.metadata.get("matchweek", m.round_number))
+
+
+def _build_week_matches(
+    week_fixtures: list[list[tuple[Any, Any, int | None]]],
+    best_of: int,
+    id_gen: IdGen,
+    first_week: int = 1,
+) -> list[Match]:
+    """Build the matches for a run of consecutive matchweeks starting at ``first_week``."""
+    matches: list[Match] = []
+    for week_index, week_pairs in enumerate(week_fixtures):
+        week = week_index + first_week
+        for home, away, division in week_pairs:
+            m = make_match(
+                id_gen(),
+                week,
+                BracketSide.WINNERS,
+                participant1_id=home,
+                participant2_id=away,
+                metadata={
+                    "matchweek": week,
+                    "home_id": home,
+                    "away_id": away,
+                    "division": division,
+                },
+            )
+            m.best_of = best_of
+            matches.append(m)
+    return matches
+
+
+def _rounds_for(matches: list[Match], best_of: int) -> list[Round]:
+    """Derive the rounds from the matches, so the two cannot disagree about the season's shape.
+
+    Round names carry "(Final)" on the last matchweek, so they depend on the total — which means
+    they must be rebuilt whenever the season's length changes, not carried over.
+    """
+    by_week: dict[int, list[int]] = {}
+    for m in matches:
+        by_week.setdefault(_matchweek_of(m), []).append(m.id)
+    total = max(by_week, default=0)
+    return [
+        Round(
+            number=week,
+            bracket_side=BracketSide.WINNERS,
+            match_ids=by_week[week],
+            name=matchweek_round_name(week, total),
+            best_of=best_of if best_of > 1 else None,
+        )
+        for week in sorted(by_week)
+    ]
 
 
 def generate_league(
@@ -307,39 +372,8 @@ def generate_league(
             for cross_week in _schedule_into_weeks(cross_fixtures):
                 week_fixtures.append([(home, away, None) for home, away in cross_week])
 
-    total = len(week_fixtures)
-    id_gen = IdGen()
-    matches: list[Match] = []
-    rounds: list[Round] = []
-    for week_index, week_pairs in enumerate(week_fixtures):
-        week = week_index + 1
-        match_ids: list[int] = []
-        for home, away, division in week_pairs:
-            m = make_match(
-                id_gen(),
-                week,
-                BracketSide.WINNERS,
-                participant1_id=home,
-                participant2_id=away,
-                metadata={
-                    "matchweek": week,
-                    "home_id": home,
-                    "away_id": away,
-                    "division": division,
-                },
-            )
-            m.best_of = best_of
-            matches.append(m)
-            match_ids.append(m.id)
-        rounds.append(
-            Round(
-                number=week,
-                bracket_side=BracketSide.WINNERS,
-                match_ids=match_ids,
-                name=matchweek_round_name(week, total),
-                best_of=best_of if best_of > 1 else None,
-            )
-        )
+    matches = _build_week_matches(week_fixtures, best_of, IdGen())
+    rounds = _rounds_for(matches, best_of)
 
     config: dict[str, Any] = {
         "double": double,
@@ -367,6 +401,84 @@ def generate_league(
     )
     settle_initial(bracket)
     return bracket
+
+
+def with_fixtures(
+    league: Bracket,
+    fixtures: list[list[tuple[Any, Any]]],
+    *,
+    from_matchweek: int = 1,
+) -> Bracket:
+    """Replace a league's schedule from ``from_matchweek`` onward with a TO-supplied one.
+
+    The other league transforms regenerate the whole season, so they are start-of-season only.
+    This one freezes every matchweek *before* ``from_matchweek`` — results and all — and
+    rebuilds only the tail. That makes it the **mid-season** primitive: after a withdrawal, a
+    postponement pile-up, or any constraint this library does not model, the TO solves the rest
+    of the season themselves and hands it in.
+
+    ``fixtures`` takes ``generate_league``'s shape — a list of matchweeks, each a list of
+    ``(home_id, away_id)`` — and its first week becomes ``from_matchweek``. The league keeps its
+    divisions, points system, tiebreakers and best-of, and each new fixture is labelled by its
+    participants' divisions (``None`` when they differ), exactly as a generated one would be.
+
+    Raises if any match at ``from_matchweek`` or later has a result: somebody played that game,
+    and discarding it is not this transform's call to make. Unwind it first.
+    """
+    if league.format != "league":
+        raise ValidationError("with_fixtures applies only to a league bracket.")
+    if from_matchweek < 1:
+        raise ValidationError("Matchweeks are 1-indexed; from_matchweek must be >= 1.")
+
+    last_week = max((_matchweek_of(m) for m in league.matches), default=0)
+    if from_matchweek > last_week + 1:
+        raise ValidationError(
+            f"from_matchweek={from_matchweek} would leave matchweeks "
+            f"{last_week + 1}..{from_matchweek - 1} empty; the season ends at {last_week}."
+        )
+
+    _validate_fixtures(fixtures, league.participants, offset=from_matchweek - 1)
+
+    played = sorted(
+        m.id
+        for m in league.matches
+        if _matchweek_of(m) >= from_matchweek and m.advancement_type in PLAYED_RESULTS
+    )
+    if played:
+        raise BracketStateError(
+            f"Matches {played} at matchweek {from_matchweek} or later already have results; "
+            f"with_fixtures will not discard them. Unwind them first, or rebuild from a later "
+            f"matchweek."
+        )
+
+    b = copy.deepcopy(league)
+    rosters = league_divisions(b)
+    division_of = {pid: d for d, roster in enumerate(rosters) for pid in roster}
+    best_of = int(b.config.get("best_of", 1))
+
+    week_fixtures = [
+        [
+            (home, away, division_of[home] if _same_div(division_of, home, away) else None)
+            for home, away in supplied
+        ]
+        for supplied in fixtures
+    ]
+    # Fresh ids, never recycled from the dropped tail: a caller holding a match id from the old
+    # schedule should get a lookup failure, not a different fixture wearing the same number.
+    id_gen = IdGen(start=max((m.id for m in b.matches), default=0) + 1)
+
+    kept = [m for m in b.matches if _matchweek_of(m) < from_matchweek]
+    b.matches = kept + _build_week_matches(week_fixtures, best_of, id_gen, from_matchweek)
+    b.rounds = _rounds_for(b.matches, best_of)
+
+    # The board is no longer something `double` / `cross_division` describe, and config must keep
+    # describing the board — a rebuild reading a stale flag would regenerate the wrong season.
+    b.config["manual_schedule"] = True
+    b.config["double"] = False
+    b.config.pop("cross_division", None)
+
+    settle_initial(b)
+    return b
 
 
 def league_divisions(bracket: Bracket) -> list[list[Any]]:

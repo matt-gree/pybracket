@@ -46,6 +46,7 @@ from .formats import (
     swiss_edit_impact,
     unwind_swiss_game,
     unwind_swiss_result,
+    with_fixtures,
 )
 from .models import (
     ALL_PLACES,
@@ -227,6 +228,7 @@ __all__ = [
     "reseed",
     "set_best_of",
     # League transforms
+    "with_fixtures",
     "with_home_away",
     "with_best_of",
     "with_points",

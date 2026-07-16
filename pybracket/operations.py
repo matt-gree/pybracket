@@ -4,7 +4,7 @@ import copy
 from typing import Any
 
 from .advancement.engine import (
-    REAL_RESULTS,
+    PLAYED_RESULTS,
     _apply_format_hooks,
     _draws_allowed,
     settle_initial,
@@ -12,12 +12,9 @@ from .advancement.engine import (
 from .errors import BracketStateError, ReseedError, ValidationError
 from .models.bracket import Bracket
 from .models.cross_division import CrossDivision
-from .models.enums import AdvancementType, BracketState, PairingMethod
+from .models.enums import BracketState, PairingMethod
 from .models.participant import Participant
 from .models.points import PointsSystem
-
-# A reported result of any kind (incl. a draw) means play has begun.
-_PLAYED = REAL_RESULTS | {AdvancementType.DRAW}
 
 __all__ = [
     "publish_bracket",
@@ -50,7 +47,7 @@ def publish_bracket(bracket: Bracket) -> Bracket:
 
 
 def _has_played(bracket: Bracket) -> bool:
-    return any(m.advancement_type in _PLAYED for m in bracket.matches)
+    return any(m.advancement_type in PLAYED_RESULTS for m in bracket.matches)
 
 
 def reseed(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
@@ -155,7 +152,7 @@ def set_best_of(
             )
 
     started: set[int] = {
-        m.round_number for m in bracket.matches if m.advancement_type in _PLAYED
+        m.round_number for m in bracket.matches if m.advancement_type in PLAYED_RESULTS
     }
 
     if bracket.state is not BracketState.DRAFT:

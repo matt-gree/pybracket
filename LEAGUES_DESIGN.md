@@ -160,6 +160,31 @@ fixtures off the matches, so `with_best_of` / `with_points` preserve a TO's sche
 silently reverting it to the circle method. `with_home_away` / `with_cross_division` *generate*
 schedules and so refuse a manual league outright.
 
+### Mid-season rebuilds (`with_fixtures`)
+
+`with_fixtures(league, fixtures, from_matchweek=N)` is the same escape hatch for a season already
+underway. Matchweeks before `N` are frozen — results and all — and `N` onward is replaced by the
+supplied fixtures, whose first week becomes `N`.
+
+Every other transform is a whole-season regenerate, which is why `_rebuild_league` raises once any
+result exists: they cannot express "keep what was played". This one splices instead, and so is the
+only transform valid mid-season. It raises rather than discard a result at `N` or later — the
+caller unwinds first if that is really what they want.
+
+It is the primitive behind mid-season reshuffles generally, and after a **withdrawal** in
+particular (see WITHDRAWAL_DESIGN.md): the remaining schedule is then unbalanced in ways only the
+TO can adjudicate, so they solve it and hand in the tail. The library still does no constraint
+solving.
+
+Two details worth recording. The league becomes `manual_schedule: True`, and `double` /
+`cross_division` are cleared — config must keep describing the board, and a later rebuild reading
+a stale `double` would regenerate the wrong season. And new matches take **fresh ids**, never
+recycled from the dropped tail, so a caller holding an old match id gets a lookup failure rather
+than a different fixture wearing the same number.
+
+Round names are derived from the matches (`_rounds_for`), because `matchweek_round_name` marks the
+last week `(Final)` — a name that goes stale the moment the season changes length.
+
 ## 7. Cross-division play
 
 Only relevant when `groups (D) > 1`. The TO supplies how many inter-division games each team

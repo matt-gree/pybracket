@@ -10,6 +10,7 @@ from .league import (
     generate_league,
     league_divisions,
     league_schedule,
+    with_fixtures,
 )
 from .round_robin import generate_round_robin
 from .single_elim import generate_single_elim
@@ -40,6 +41,7 @@ __all__ = [
     "generate_league",
     "league_divisions",
     "league_schedule",
+    "with_fixtures",
     "generate_round_robin",
     "generate_single_elim",
     "generate_swiss",

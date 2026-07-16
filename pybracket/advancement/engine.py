@@ -33,11 +33,16 @@ __all__ = [
     "compute_occupant_counts",
     "settle_initial",
     "REAL_RESULTS",
+    "PLAYED_RESULTS",
 ]
 
 REAL_RESULTS = frozenset(
     {AdvancementType.RESULT, AdvancementType.FORFEIT, AdvancementType.WALKOVER}
 )
+
+# A reported result of any kind, draws included: a game somebody actually played. The test for
+# "has this started?", as distinct from REAL_RESULTS, which is "does this count as a win/loss?".
+PLAYED_RESULTS = REAL_RESULTS | {AdvancementType.DRAW}
 
 # Formats ranked by standings (where a draw is meaningful — nobody advances on one).
 _STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})

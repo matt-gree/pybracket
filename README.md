@@ -122,6 +122,20 @@ venue availability, no three consecutive home games, derby spacing: solve them y
 in the fixtures. It replaces the generated schedule, so it can't be combined with `double` or
 `cross_division`; `divisions` still applies and labels each fixture.
 
+Mid-season, `with_fixtures` rewrites only the rest of the season. Every matchweek before
+`from_matchweek` is frozen, results and all:
+
+```python
+league = pb.with_fixtures(league, [
+    [(1, 3), (2, 4)],     # becomes matchweek 13
+    [(1, 4), (2, 3)],     # matchweek 14
+], from_matchweek=13)
+```
+
+Unlike the other transforms — which regenerate the whole season and so only work before it starts
+— this one is for a season already underway. It raises rather than discard a result at
+`from_matchweek` or later; unwind those first.
+
 ### Multi-stage tournaments (pools → bracket and beyond)
 
 Chain phases of any formats under one `Tournament`. "Pools" is just a grouped round-robin
