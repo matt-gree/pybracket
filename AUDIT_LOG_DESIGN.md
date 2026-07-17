@@ -1,8 +1,8 @@
 # Audit log — design
 
-**Status: partially implemented.** `Audit`, `Event`, `Bracket.events`, `Tournament.events`,
-serialization, and recording on every operation on the list below are **done**. `reinstate` and
-`EXPUNGE`'s snapshot are **not** — see the order at the bottom.
+**Status: implemented.** `Audit`, `Event`, `Bracket.events`, `Tournament.events`, serialization,
+recording on every operation on the list below, `reinstate`, and `EXPUNGE`'s snapshot are all
+**done**.
 
 An append-only record of what has happened to a bracket. Prompted by
 [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md), where reversing a withdrawal turned out to need
@@ -295,4 +295,8 @@ None outstanding. `reinstate` and `EXPUNGE` will raise their own — see WITHDRA
 4. ~~Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.~~
    **Done.** `reinstate` reads its withdrawal back off the log — the first thing to *consume* the
    history rather than only append to it, which is what the log was pulled ahead for.
-5. `EXPUNGE` and its snapshot, last, as already planned.
+5. ~~`EXPUNGE` and its snapshot, last, as already planned.~~ **Done.** The snapshot rule held: it
+   stores the participant and matches EXPUNGE removes, and nothing else, because that is exactly
+   what the board no longer has. It is stored *serialized* rather than deep-copied — an event that
+   only round-trips in memory is undo that stops working the moment the caller saves, and the
+   caller owns persistence. See WITHDRAWAL_DESIGN.md for the stat-key trap that came with it.

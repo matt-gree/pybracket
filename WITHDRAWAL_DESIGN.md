@@ -1,9 +1,11 @@
 # Participant withdrawal — design
 
-**Status: partially implemented.** Steps 3 and 4 are **done**: `Participant.withdrawn`,
-`FORFEIT_REMAINING`, `VOID_REMAINING`, `withdrawal_impact`, `reinstate`, and tournament-level
-`withdraw_participant` + skip-and-promote. `EXPUNGE` (step 5) is **not**. Sections below still
-describing unbuilt work say so.
+**Status: implemented.** Steps 3, 4 and 5 are all **done**: `Participant.withdrawn`,
+`FORFEIT_REMAINING`, `VOID_REMAINING`, `EXPUNGE` and its snapshot, `withdrawal_impact`,
+`reinstate`, and tournament-level `withdraw_participant` + skip-and-promote.
+
+One thing is deliberately still unbuilt: Swiss `reinstate` raises once a later round has been
+paired (see "Still open"). Everything else this document describes exists.
 
 A participant who stops competing part-way through: a team folding mid-season, a player dropping
 out of a Swiss event after round 3, an entrant disqualified between phases. The library currently
@@ -183,15 +185,39 @@ played". The table now has uneven games-played, which is the caller's to render 
 why they'd choose this policy.
 
 **EXPUNGE** — erases results *already played*, which retroactively changes **other** participants'
-records. A team that beat the withdrawn side loses that win. So it cannot just mark matches: it
-has to run through the existing unwind machinery, or it will corrupt anything downstream that was
-resolved from those results.
+records. A team that beat the withdrawn side loses that win.
+
+**It removes rather than marks, and this was the step's one real design decision.** The draft of
+this section said "unwind each played match against them, then void the rest", leaving the
+participant on the board with a settled, empty record. That cannot be built, because two things
+this document says are incompatible: "Settled" requires that an expunged participant *not appear
+in the standings*, and `get_standings` builds a row for every id in `bracket.participants`. Marking
+their matches leaves them in the table on nothing, and the only way to drop that row is to teach
+the ranking engine to special-case a withdrawal — a new input to the one piece of the library this
+whole feature was shaped to keep ignorant. So: the participant and every match of theirs leave the
+bracket outright. Standings exclusion then costs nothing, because there is nothing to exclude.
+
+That is also what "struck from the competition as if it never entered" actually means, and the
+draft's own next clause — "what remains is a smaller, valid round-robin" — was already describing
+removal. A round-robin with a ghost team holding all-`NOT_NEEDED` fixtures is not smaller; it is
+the same size with holes in it.
+
+The costs, accepted: match ids vanish, so the caller's stored rows for them are orphaned (every
+removed match comes back as an `UnwindSignal` carrying its metadata, which is the existing channel
+for telling them to scrub); and `withdrawn` is never set by this policy, because a participant who
+is not on the board cannot be paired into anything, which is the only thing the flag does.
+
+**No unwind pass, either — also a departure.** The draft asked for one, so that erasing a played
+result could not corrupt whatever was resolved from it. But that danger is precisely what confines
+this policy to league and round-robin, where no match has a next-match pointer and nothing was ever
+resolved from these results. Unwinding a match that is about to be deleted clears downstream state
+that does not exist. It looks like safety and is ceremony, so it is not there.
 
 **Scope: league and round-robin only. Swiss and elimination raise.**
 
-- **League / round robin** — coherent, and where the real-world precedent is. Unwind each played
-  match against them, then void the rest; what remains is a smaller, valid round-robin. Nothing
-  advances from these matches, so the cascade is shallow.
+- **League / round robin** — coherent, and where the real-world precedent is. Nothing advances
+  from these matches — no next-match pointers at all — so removing one cannot strand a slot
+  somebody else was filled into. What remains is a smaller, valid round-robin.
 - **Elimination** — incoherent. You cannot un-play a bracket somebody advanced through: the slots
   the expunged entrant vacated were filled by real people who then played real matches. Raise, and
   name `FORFEIT_REMAINING` in the error rather than doing something creative.
@@ -215,11 +241,14 @@ A pure preview, mirroring `swiss_edit_impact`, so the choice is informed before 
 
 | field | meaning |
 | --- | --- |
-| `unplayed` | match ids the policy would forfeit or void |
+| `unplayed` | match ids they have left to play (what `FORFEIT_REMAINING` forfeits and `VOID_REMAINING` voids; `EXPUNGE` removes these *and* `played`) |
 | `played` | match ids already played against them (non-empty ⇒ `EXPUNGE` rewrites others' records) |
-| `opponents_affected` | ids whose record the policy changes, and by how much (the free wins `FORFEIT_REMAINING` hands out; empty for `VOID_REMAINING`, which credits nobody) |
-| `series_voided` | match ids with a part-played series the policy would discard |
-| `standings_delta` | before/after positions, for a confirmation screen |
+| `opponents_affected` | ids whose record the policy changes, and by how much: the free wins `FORFEIT_REMAINING` hands out, or the played results `EXPUNGE` takes back. Empty for `VOID_REMAINING`, which credits nobody |
+| `series_voided` | match ids whose game log the policy discards — part-played ones for the settling policies, *every* one of theirs under `EXPUNGE`, finished series included |
+| `standings_delta` | before/after positions, for a confirmation screen. Under `EXPUNGE` this reports where everyone *else* lands: the expunged participant has no rank afterwards, and "removed" has no honest integer |
+
+`is_noop` is policy-aware: nothing left to play makes the two settling policies equivalent, but
+`EXPUNGE` still takes them out of the field, so it is never a no-op.
 
 `swiss_edit_impact` has a caught-in-review bug worth not repeating: an early version probed
 policies against a **shared** bracket, so one probe's mutation poisoned the next. Probe against
@@ -355,13 +384,15 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
 ## Settled
 
 - **Standings display — built.** A withdrawn participant appears under `FORFEIT_REMAINING` (they
-  have a record) and must not under `EXPUNGE` (they don't). Under `VOID_REMAINING` it is a display
+  have a record) and does not under `EXPUNGE` (they don't). Under `VOID_REMAINING` it is a display
   choice, so `Standing.withdrawn` mirrors the flag and the caller decides. The library renders
-  nothing.
-- **Multiple withdrawals compose** — meaning they don't interfere. Expunging team A and forfeiting
+  nothing. This requirement is what decided EXPUNGE's shape: see the policy above.
+- **Multiple withdrawals compose — built, and it did fall out.** Expunging team A and forfeiting
   team B in the same league, *including the match they played each other*, gives the same answer in
-  either order. The rule: expunged means the games go, so A's match against B is gone from B's
-  record too. Wants a test; likely falls out.
+  either order, and so does reinstating two expunged teams in either order. The rule: expunged
+  means the games go, so A's match against B is gone from B's record too. It falls out because
+  removal is a set operation and each expunge carries its own snapshot — nothing consults the
+  order. Pinned by a test rather than left to luck.
 - **Placements.** An entrant who forfeits out places where they were eliminated, and the forfeit is
   recorded on the match (`AdvancementType.FORFEIT`) so the caller can label it.
 
@@ -372,8 +403,16 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
   take the field as an argument and `_bye_recipients` reads it off match history, which the
   withdrawal does not rewrite: a smaller field is simply a field, and "already had a bye" still
   reads true for whoever had one. Pinned by a test.
-- **Swiss `reinstate` after a later round is paired** — raises; see above.
-- **`EXPUNGE`** — step 5, and the only thing left that the audit log was a prerequisite for.
+- **Swiss `reinstate` after a later round is paired** — raises; see above. The only thing on this
+  page still deliberately unbuilt.
+- **The snapshot and the caller's storage.** `EXPUNGE`'s snapshot is serialized (`_match_to_dict`),
+  not deep-copied, because a season *will* be saved between the withdrawal and the change of mind —
+  undo that only survives in memory is undo that breaks the moment somebody saves. One trap came
+  with that, and it is pinned: JSON keys objects by string, and `_coerce_bracket_stat_ids` walks
+  `bracket.matches` on load but never the snapshots parked in `bracket.events`. Without an explicit
+  coercion on restore, reinstating a saved league puts back `{"runs": {"1": 9.0}}` against
+  participant `1`, and every stat tiebreaker silently reads zero. Anything else that ever parks
+  board state in an event inherits this.
 
 ## Proposed order
 
@@ -391,4 +430,6 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
    Reused `edit_phase_result`'s gate rather than inventing one, and narrowed "raise for a
    published phase" to "raise for a *live* one". Established that the gate needs no before/after
    re-resolve (above).
-5. `EXPUNGE`, league and round-robin only, with its snapshot.
+5. ~~`EXPUNGE`, league and round-robin only, with its snapshot.~~ **Done.** Removes rather than
+   voids — the standings requirement above left no other shape — and skips the unwind pass the
+   draft asked for, which had nothing to protect in the two formats this policy is confined to.

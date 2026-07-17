@@ -243,6 +243,22 @@ them never-needed and credits nobody, leaving a table with uneven games played (
 you'd choose it — `Standing.withdrawn` is there so you can render it). Either way the season can
 finish, and results they already played always stand.
 
+`EXPUNGE` is the third answer, and the one that reaches backwards: the entrant is struck from the
+competition as if they had never entered, so they and **all** their matches leave the bracket —
+including ones they played, which means the teams who beat them lose those wins. It is the EFL's
+rule, applied to Bury FC in 2019. They vanish from the table rather than sitting in it on an empty
+record, and every removed match comes back as a signal so you can scrub your own rows. Because
+erasing a played result is only coherent where nothing advanced out of it, this is league and
+round-robin only — Swiss and elimination raise and name what to use instead.
+
+```python
+impact = pb.withdrawal_impact(bracket, team, pb.WithdrawalPolicy.EXPUNGE)
+impact.played               # -> match ids that would be erased; non-empty means others' records change
+impact.opponents_affected   # -> {opponent_id: results taken back off them}
+
+bracket, signals = pb.withdraw(bracket, team, pb.WithdrawalPolicy.EXPUNGE)
+```
+
 A forfeit is a win and a loss and **nothing else** — the library names no stat, and it has no
 opinion on what a forfeit should score. If your competition awards a nominal scoreline, that is
 your rulebook's convention and the numbers are yours; pairs are ordered `(withdrawn, opponent)`
@@ -254,8 +270,10 @@ bracket, _ = pb.withdraw(bracket, team, policy, stats={"runs": (0, 9)})
 ```
 
 In Swiss this is also what stops them being paired into every remaining round. Reversing it reads
-the withdrawal back out of the bracket's history, so it puts back exactly what the policy settled
-and nothing else — it raises rather than clobbering a result you have corrected since:
+the withdrawal back out of the bracket's history, so it puts back exactly what the policy did and
+nothing else — it raises rather than clobbering a result you have corrected since. An `EXPUNGE`
+comes back off a snapshot on the event, results and game logs intact, and that survives being
+saved and reloaded, because reversibility that only worked in memory would not be reversibility:
 
 ```python
 bracket = pb.reinstate(bracket, team, audit=pb.Audit(by="matt"))

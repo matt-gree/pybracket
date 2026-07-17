@@ -73,14 +73,25 @@ for logic, do not modify.
   non-recording internal instead: `_report_result_unrecorded`, `_advance_round_unrecorded`,
   `_unwind_result_unguarded`. This is what keeps `edit_swiss_result` one event carrying its
   `SwissEditPolicy`, rather than a bare `report_result` plus an `advance_swiss_round` nobody called.
-- **Withdrawal is a flag plus materialized matches, and nothing else.** `Participant.withdrawn`
-  is a blessed channel (forward-looking state — "do not pair this player in round 5" is a fact
-  about a round that does not exist yet, so no `Match` can carry it), but it *only* stops future
-  pairings. Everything the `WithdrawalPolicy` decided is written into the matches, so standings
-  keep re-deriving from the board and no ranking code learns a new input. **The trap: three
-  places rebuild a `Participant` field by field** — `_reseed` (tournament.py), `_reseed_rebuild`
-  (operations.py), `_participant_from_dict` — and each silently drops a field nobody named.
-  `tests/test_withdrawal.py` pins all three.
+- **Withdrawal writes to the board, never to the ranking engine.** `Participant.withdrawn` is a
+  blessed channel (forward-looking state — "do not pair this player in round 5" is a fact about a
+  round that does not exist yet, so no `Match` can carry it), but it *only* stops future pairings.
+  Everything a `WithdrawalPolicy` decides is materialized: `FORFEIT_REMAINING`/`VOID_REMAINING`
+  settle the unplayed matches, and `EXPUNGE` removes the participant and *all* their matches from
+  the bracket outright. So standings keep re-deriving from the board and no ranking code learns a
+  new input — which is exactly why `EXPUNGE` removes rather than marks. `get_standings` builds a
+  row per id in `bracket.participants`, so a marked-but-present participant could only be dropped
+  from the table by teaching the ranker about withdrawal. Gone is gone instead.
+  **The trap: three places rebuild a `Participant` field by field** — `_reseed` (tournament.py),
+  `_reseed_rebuild` (operations.py), `_participant_from_dict` — and each silently drops a field
+  nobody named. `tests/test_withdrawal.py` pins all three.
+- **`EXPUNGE` is league/round-robin only, and its event carries a snapshot.** Those two formats
+  have no next-match pointers, so nothing was ever resolved from the results being erased — which
+  is the whole reason the scope is what it is, and why no unwind pass is needed before deleting.
+  The snapshot is what `reinstate` restores from (the board keeps nothing to recompute), and it is
+  *serialized*, not deep-copied: the caller owns persistence, so undo must survive a save. **The
+  trap: `_coerce_bracket_stat_ids` walks `bracket.matches` on load, never `bracket.events`** — so
+  anything parking board state in an event must re-coerce stat ids itself or restore string keys.
 - **Serialized payloads are versioned.** `bracket_to_dict` / `tournament_to_dict` stamp
   `schema_version` (`utils/serialization.py`). Bump `SCHEMA_VERSION` whenever a change would make
   an older stored payload load *wrong* — a renamed or removed key, or a changed meaning — and not
@@ -104,7 +115,7 @@ for logic, do not modify.
 ## Design docs
 
 Deep specs, kept separate from this file — each states its own status; update it if behavior
-changes. The first four are implemented; the last two are **proposed, and not built**:
+changes. All six are implemented; each names anything it left deliberately unbuilt:
 
 - [SCORING_DESIGN.md](SCORING_DESIGN.md) — per-game series, stat accumulation, the tiebreaker
   chain, draws + points. Library-wide (every format).
@@ -113,15 +124,16 @@ changes. The first four are implemented; the last two are **proposed, and not bu
 - [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md) — `league` format, divisions, cross-division play,
   schedule-in-metadata, TO-supplied `fixtures=`, `with_*` transforms.
 - [MULTISTAGE_DESIGN.md](MULTISTAGE_DESIGN.md) — Tournament/Phase engine, qualification wiring.
-- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *partially implemented.* Append-only history on
-  every bracket and tournament, one event per operation call. Who/when/why ride along in a
-  caller-supplied `Audit`: the library never calls a clock (it could not then record a season that
-  already happened) and treats the actor id as opaque — no roles, no permissions. `reinstate` and
-  `EXPUNGE`'s snapshot are unbuilt; everything else records.
-- [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *partially implemented.* `Participant.withdrawn`,
-  `FORFEIT_REMAINING`/`VOID_REMAINING`, `withdrawal_impact`, `reinstate`, and tournament-level
-  `withdraw_participant` + skip-and-promote are built; the Swiss re-pairing bug they existed to
-  fix is gone. `EXPUNGE` is not built, and Swiss `reinstate` raises once a later round is paired.
+- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — Append-only history on every bracket and tournament,
+  one event per operation call. Who/when/why ride along in a caller-supplied `Audit`: the library
+  never calls a clock (it could not then record a season that already happened) and treats the
+  actor id as opaque — no roles, no permissions. An event snapshots only what the engine cannot
+  re-derive, which today is `EXPUNGE` and nothing else.
+- [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — `Participant.withdrawn`, all three policies
+  (`FORFEIT_REMAINING`/`VOID_REMAINING`/`EXPUNGE`), `withdrawal_impact`, `reinstate`, and
+  tournament-level `withdraw_participant` + skip-and-promote; the Swiss re-pairing bug and the
+  qualification leak they existed to fix are both gone. Still deliberately unbuilt: Swiss
+  `reinstate` raises once a later round is paired.
 
 ## Conventions
 

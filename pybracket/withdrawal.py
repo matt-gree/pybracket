@@ -178,9 +178,14 @@ def _snapshot(bracket: Bracket, pid: Any, matches: list[Match]) -> dict[str, Any
 
 
 def _restore(b: Bracket, snap: dict[str, Any]) -> None:
-    """Put a snapshot's participant and matches back, in their original board order."""
+    """Put a snapshot's participant and matches back, in their original board order.
+
+    Nothing resets ``withdrawn`` here, because expunge never sets it: the flag exists to stop
+    future pairings, and a participant who is not on the board cannot be paired. The snapshot is
+    taken before the removal, of a participant ``_require_active`` has already established is not
+    withdrawn, so it always carries ``withdrawn: False`` and restores competing.
+    """
     p = _participant_from_dict(snap["participant"])
-    p.withdrawn = False
     b.participants.append(p)
     b.participants.sort(key=lambda x: x.seed)
 
