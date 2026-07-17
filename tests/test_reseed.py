@@ -84,3 +84,16 @@ def test_reseed_unsupported_format_raises() -> None:
     )
     with pytest.raises(pb.ReseedError):
         pb.reseed(bracket, [2, 1])
+
+
+def test_reseed_manual_fixtures_league_keeps_the_schedule() -> None:
+    # The with_* transforms already recover a TO-supplied schedule before regenerating;
+    # reseed must too, or reordering seeds silently replaces the TO's fixtures.
+    fixtures = [[(1, 2), (3, 4)], [(1, 3)], [(1, 4), (2, 3)]]
+    lg = pb.generate_league(make_participants(4), fixtures=fixtures)
+    lg2 = pb.reseed(lg, [4, 3, 2, 1])
+    assert [
+        [(f.home_id, f.away_id) for f in week.fixtures]
+        for week in pb.league_schedule(lg2)
+    ] == fixtures
+    assert lg2.config.get("manual_schedule") is True

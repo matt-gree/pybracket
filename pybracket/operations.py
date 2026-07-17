@@ -118,15 +118,23 @@ def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
         from .formats.league import generate_league
 
         rosters = cfg.get("divisions")
-        return generate_league(
-            reseeded,
-            divisions=len(rosters) if rosters else 1,
-            double=bool(cfg.get("double", False)),
-            best_of=int(cfg.get("best_of", 1)),
-            points=cfg.get("points_system"),
-            cross_division=cfg.get("cross_division"),
-            tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), reseeded),
-        )
+        params: dict[str, Any] = {
+            "divisions": len(rosters) if rosters else 1,
+            "double": bool(cfg.get("double", False)),
+            "best_of": int(cfg.get("best_of", 1)),
+            "points": cfg.get("points_system"),
+            "cross_division": cfg.get("cross_division"),
+            "tiebreakers": deserialize_tiebreakers(cfg.get("tiebreakers"), reseeded),
+        }
+        if cfg.get("manual_schedule"):
+            # Same recovery `_rebuild_league` does: regenerating from config would silently
+            # replace a TO-supplied schedule with a generated one. Nothing has been played
+            # (guarded above), so the board still *is* that schedule — reseed relabels seeds
+            # (and hence division assignment), not fixtures.
+            params["fixtures"] = _recover_fixtures(bracket)
+            params["double"] = False
+            params["cross_division"] = None
+        return generate_league(reseeded, **params)
     if fmt == "swiss":
         from .formats.swiss import generate_swiss
 
