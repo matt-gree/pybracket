@@ -320,6 +320,30 @@ changes hands, and reinstating un-plays the match rather than re-deciding it.)
 bracket, signals = pb.reinstate(bracket, player, swiss_policy=pb.SwissEditPolicy.REGENERATE_UNPLAYED)
 ```
 
+### Substitution
+
+When someone drops *and somebody else steps in* — a late signup taking over a leaver's slot —
+`substitute` hands the departing player's remaining schedule to the newcomer. The identities stay
+separate: every result the leaver played keeps their name, the newcomer starts 0–0 and accumulates
+only from the matches they take over, and both appear in standings and placements with their
+records split at the handoff (the leaver's row carries `Standing.withdrawn` so you can render the
+departure). Works in every format; in Swiss the newcomer is simply paired from standings like any
+late arrival, entering at zero.
+
+```python
+bracket, signals = pb.substitute(
+    bracket, leaver, pb.Participant(id=99, seed=17, name="Late Signup"), audit=pb.Audit(by="matt")
+)
+```
+
+A substitution is not a withdrawal — no matches were settled by a policy, so there is nothing for
+`reinstate` to undo. To bring a substituted-out player back, substitute in the other direction:
+pass their existing (withdrawn) `Participant` as the replacement and they are reactivated, resuming
+their old row. A series the leaver was mid-way through is voided game by game so the newcomer
+starts it fresh, with a signal per voided series exactly as `withdraw` gives you. And if your
+rulebook says a stand-in *inherits* the record instead, that's an identity claim about a persistent
+team, not a board operation: keep the same participant id and rename it in your own store.
+
 In a multi-stage tournament, withdraw from the tournament instead: it applies the policy to the
 phase in flight and marks the entry, so the departing team no longer qualifies out of it.
 

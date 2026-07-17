@@ -142,6 +142,7 @@ from .utils import (
 from .withdrawal import (
     WithdrawalImpact,
     reinstate,
+    substitute,
     withdraw,
     withdrawal_impact,
 )
@@ -244,6 +245,7 @@ __all__ = [
     "withdraw_participant",
     "withdrawal_changes_advancement",
     "withdraw",
+    "substitute",
     "reinstate",
     # Reseeding / config
     "publish_bracket",

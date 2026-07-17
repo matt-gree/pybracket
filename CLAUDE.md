@@ -87,6 +87,11 @@ for logic, do not modify.
   new input — which is exactly why `EXPUNGE` removes rather than marks. `get_standings` builds a
   row per id in `bracket.participants`, so a marked-but-present participant could only be dropped
   from the table by teaching the ranker about withdrawal. Gone is gone instead.
+  `substitute` is the same discipline: it re-points the leaver's *unresolved* matches to the
+  newcomer and marks the leaver withdrawn — records split at the handoff, both identities on the
+  table, the ranker never learns "substitution". It is not a withdrawal (no matches settled by
+  policy, so `reinstate` refuses); substituting a withdrawn participant's own id back *in*
+  reactivates them instead of duplicating.
   **The trap: three places rebuild a `Participant` field by field** — `_reseed` (tournament.py),
   `_reseed_rebuild` (operations.py), `_participant_from_dict` — and each silently drops a field
   nobody named. `tests/test_withdrawal.py` pins all three.
@@ -140,8 +145,9 @@ changes. All six are implemented; each names anything it left deliberately unbui
 - [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *complete.* `Participant.withdrawn`, all three
   policies (`FORFEIT_REMAINING`/`VOID_REMAINING`/`EXPUNGE`), `withdrawal_impact`, `reinstate`
   (including into a paired-past Swiss event, via `swiss_policy=`), and tournament-level
-  `withdraw_participant` + skip-and-promote; the Swiss re-pairing bug and the qualification leak
-  they existed to fix are both gone.
+  `withdraw_participant` + skip-and-promote, and `substitute` (a leaver's remaining schedule
+  handed to a newcomer, identities kept separate); the Swiss re-pairing bug and the qualification
+  leak they existed to fix are both gone.
 
 ## Conventions
 

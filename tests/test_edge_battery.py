@@ -231,13 +231,16 @@ def test_random_walk_invariants_all_formats() -> None:
 
 # --------------------------------------------------------------------------------------
 # Lifecycle random walk: the full organizer's season. Results, unwinds, withdrawals under
-# every policy (including EXPUNGE and its snapshot), and reinstatements, interleaved at
-# random — the policy interactions fuzzed the way plain results are above.
+# every policy (including EXPUNGE and its snapshot), reinstatements, and substitutions
+# (fresh newcomers and returning players alike), interleaved at random — the policy
+# interactions fuzzed the way plain results are above.
 # --------------------------------------------------------------------------------------
 
 
 def _lifecycle_walk(b: pb.Bracket, rng: random.Random) -> pb.Bracket:
     withdrawn: list[int] = []
+    subbed_out: list[int] = []
+    next_id = 100  # fresh ids/seeds for substitutes, clear of the generated field's 1..n
     steps = 0
     while not pb.is_complete(b):
         steps += 1
@@ -253,6 +256,17 @@ def _lifecycle_walk(b: pb.Bracket, rng: random.Random) -> pb.Bracket:
         elif roll < 0.18 and withdrawn:
             pid = withdrawn.pop(rng.randrange(len(withdrawn)))
             b, _ = pb.reinstate(b, pid)
+        elif roll < 0.24 and active:
+            out = rng.choice(active)
+            if subbed_out and rng.random() < 0.3:  # a substituted-out player returns
+                back = subbed_out.pop(rng.randrange(len(subbed_out)))
+                b, _ = pb.substitute(b, out, pb.get_participant(b, back))
+            else:
+                next_id += 1
+                b, _ = pb.substitute(
+                    b, out, pb.Participant(id=next_id, seed=next_id, name=f"Sub {next_id}")
+                )
+            subbed_out.append(out)
         else:
             ready = pb.get_ready_matches(b)
             if not ready:

@@ -27,6 +27,7 @@ from .errors import (
     BracketStateError,
     InvalidResultError,
     ParticipantNotFoundError,
+    ValidationError,
 )
 from .events import record
 from .models.audit import Audit
@@ -39,6 +40,7 @@ from .models.enums import (
     WithdrawalPolicy,
 )
 from .models.match import Match
+from .models.participant import Participant
 from .utils.serialization import (
     _coerce_stat_ids,
     _match_from_dict,
@@ -52,6 +54,7 @@ __all__ = [
     "withdrawal_impact",
     "withdraw",
     "reinstate",
+    "substitute",
 ]
 
 _STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
@@ -746,6 +749,122 @@ def reinstate(
             # The part a TO would have to explain, so it rides in the log — the same reason
             # edit_swiss_result records its policy rather than leaving a bare re-pairing.
             **({"swiss_policy": swiss_policy.value} if swiss_policy is not None else {}),
+        },
+        audit=audit,
+    )
+    return b, signals
+
+
+# --------------------------------------------------------------------------------------
+# Substitution
+# --------------------------------------------------------------------------------------
+
+
+def substitute(
+    bracket: Bracket,
+    out_id: Any,
+    replacement: Participant,
+    *,
+    audit: Audit | None = None,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Hand a departing participant's remaining schedule to somebody else.
+
+    The competitive identities stay separate. Every result ``out_id`` already played keeps
+    their name — the newcomer starts 0-0 and accumulates only from the matches they take
+    over — and both appear in standings and placements, records split at the handoff. (If
+    your rulebook says a stand-in *inherits* the record, that is an identity claim about a
+    persistent team, not a board operation: keep the participant id and rename it in your
+    own store.)
+
+    Works in every format, and needs no policy in Swiss: no result moves, and only the
+    frontier round can hold an unplayed pairing, so no paired-past round is disturbed —
+    later rounds pair the newcomer from standings, entering at zero like any late arrival.
+    The leaver is marked withdrawn, which is what stops their future pairings; but a
+    substitution is *not* a withdrawal — no match was settled by policy, so there is
+    nothing for :func:`reinstate` to undo. To bring a substituted-out player back, pass
+    their existing (withdrawn) ``Participant`` as ``replacement``: they are reactivated
+    and take over the schedule instead of being added.
+
+    A series the leaver was mid-way through is voided game-by-game so the newcomer starts
+    it fresh, and each voided series comes back as a signal — scrub the game records
+    behind it, exactly as with :func:`withdraw`.
+    """
+    p = get_participant(bracket, out_id)
+    if p is None:
+        raise ParticipantNotFoundError(f"Participant {out_id!r} is not in this bracket.")
+    if p.withdrawn:
+        raise BracketStateError(f"Participant {out_id!r} has already withdrawn.")
+    if bracket.state is BracketState.DRAFT:
+        raise BracketStateError(
+            "Cannot substitute in a draft bracket: nothing has been played, so reshape "
+            "the field with with_participants() instead."
+        )
+
+    b = copy.deepcopy(bracket)
+    existing = get_participant(b, replacement.id)
+    if existing is not None:
+        if not existing.withdrawn:
+            raise BracketStateError(
+                f"Participant {replacement.id!r} is already competing; a substitute must "
+                f"be a newcomer or a withdrawn participant returning."
+            )
+        incoming = existing
+        incoming.withdrawn = False
+    else:
+        if not replacement.name:
+            raise ValidationError(f"Participant {replacement.id!r} has an empty name.")
+        if any(x.seed == replacement.seed for x in b.participants):
+            raise BracketStateError(
+                f"Seed {replacement.seed} is already taken; give the substitute an "
+                f"unused seed (the departing participant keeps theirs)."
+            )
+        incoming = copy.deepcopy(replacement)
+        b.participants.append(incoming)
+        # They join the leaver's division: the roster is part of the board (every division
+        # read-model resolves ids through it), and the leaver stays on it too — their
+        # played record still belongs in that division's table.
+        rosters = b.config.get("divisions")
+        if rosters:
+            for roster in rosters:
+                if out_id in roster:
+                    seed_of = {x.id: x.seed for x in b.participants}
+                    roster.append(incoming.id)
+                    roster.sort(key=lambda x: seed_of.get(x, 0))
+                    break
+
+    out = get_participant(b, out_id)
+    assert out is not None  # checked above
+    out.withdrawn = True
+
+    touched: list[int] = []
+    signals: list[UnwindSignal] = []
+    for m in b.matches:
+        if not _in(m, out_id) or m.status not in (MatchStatus.READY, MatchStatus.PENDING):
+            continue
+        if m.games:
+            signals.append(
+                UnwindSignal(match_id=m.id, metadata={"substitution": "series_voided"})
+            )
+            m.games = []
+        if m.participant1_id == out_id:
+            m.participant1_id = incoming.id
+        else:
+            m.participant2_id = incoming.id
+        # The league schedule rides in metadata the library itself wrote (home/away ids);
+        # keep it telling the truth about who plays. Caller metadata is not touched.
+        for key in ("home_id", "away_id"):
+            if m.metadata.get(key) == out_id:
+                m.metadata[key] = incoming.id
+        touched.append(m.id)
+
+    record(
+        b,
+        "substitute",
+        target=out_id,
+        data={
+            "in": incoming.id,
+            "matches": touched,
+            "reactivated": existing is not None,
         },
         audit=audit,
     )

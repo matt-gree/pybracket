@@ -317,6 +317,39 @@ back. That is a signature change, taken pre-release where it is cheap.
 Note this also settles `withdrawn` as a **bool**: the log carries the "when", so a round number on
 the participant would be a second copy of it.
 
+## Substitution — the schedule moves, the identities do not
+
+**Implemented** (2026-07-17). `substitute(bracket, out_id, replacement, *, audit=None)` covers the
+third lifecycle event: someone drops *and somebody else steps in*. `withdraw` settles a leaver's
+remaining matches; `substitute` re-points them instead — every unresolved slot (`READY`/`PENDING`)
+naming the leaver is handed to the newcomer, the leaver is marked `withdrawn` (which is what stops
+their future Swiss pairings), and one `substitute` event records the handoff. Like everything else
+in this document, it writes only to the board: the ranking engine learns nothing, so both
+identities appear in standings and placements — the leaver frozen at the handoff, the newcomer
+accumulating from zero — which is exactly the "both on the leaderboard" a TO expects. The other
+convention (a stand-in inherits the record) is an identity claim about a persistent team, so it is
+deliberately *not* an operation: the caller keeps the participant id and renames it in their own
+store.
+
+Consequences that fall out rather than being coded:
+
+- **All formats, no Swiss policy.** No result moves, and only the frontier round can hold an
+  unplayed pairing, so no paired-past round is disturbed; later rounds pair the newcomer from
+  standings like a FIDE late entrant. In elimination, placements already rank by *last contested
+  completed match*, so the leaver places at the stage where they stopped.
+- **The newcomer joins the leaver's division roster** (the roster is board state every division
+  read-model resolves through), and the leaver *stays* on it — their played record still belongs
+  in that division's table. League schedule metadata (`home_id`/`away_id`) the library itself
+  wrote is re-pointed; caller metadata is not touched.
+- **A mid-series match is voided game by game** with a `series_voided` signal per series, the
+  same convention as `withdraw` — the newcomer starts the series fresh.
+- **A substitution is not a withdrawal**: no matches were settled by policy, so `reinstate`
+  correctly refuses (no withdrawal on record). Bringing a substituted-out player back is another
+  substitution — pass their existing (withdrawn) `Participant` as `replacement` and they are
+  reactivated in place rather than duplicated. A brand-new replacement needs a fresh id and an
+  unused seed (the leaver keeps theirs); in a `DRAFT` bracket the op refuses and points at
+  `with_participants`, because before play there is nothing to hand over.
+
 ## The audit log — now a prerequisite
 
 See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md). It was briefly listed as a non-goal in `CLAUDE.md`;
