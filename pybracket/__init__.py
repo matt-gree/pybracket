@@ -84,6 +84,7 @@ from .operations import (
     with_best_of,
     with_cross_division,
     with_home_away,
+    with_participants,
     with_points,
 )
 from .seeding import (
@@ -250,6 +251,7 @@ __all__ = [
     "set_best_of",
     # League transforms
     "with_fixtures",
+    "with_participants",
     "with_home_away",
     "with_best_of",
     "with_points",

@@ -190,6 +190,26 @@ for option in pb.allowable_bye_options(14):
     print(option.rounds, option.label())  # e.g. "4×double, 6×single, 4 play in"
 ```
 
+### The signup window
+
+Generate in `DRAFT` while the field is still firming up, reshape as entrants arrive or scratch,
+then lock it in. `with_participants` regenerates the bracket around the new list (every format;
+seeds as you give them) and `reseed` reorders the field you have — both keep the history and both
+work until the first result is reported.
+
+```python
+bracket = pb.generate_league(teams, state=pb.BracketState.DRAFT)
+bracket = pb.with_participants(bracket, teams + [late_signup])   # one more signs up
+bracket = pb.with_participants(bracket, [t for t in bracket.participants if t.id != 4])
+bracket = pb.reseed(bracket, [3, 1, 2, 5])                       # final seeding
+bracket = pb.publish_bracket(bracket)                            # locked; play begins
+```
+
+Signups themselves — who may enter, approvals, payment — are your application's; the library
+takes the list you hand it. A manual-fixtures league is the one refusal: its schedule names
+participant ids the library didn't choose, so regenerate it with
+`generate_league(..., fixtures=...)`.
+
 ### History (the audit log)
 
 Every bracket carries an append-only history — one event per operation call, starting with the

@@ -43,6 +43,12 @@ def test_reseed_does_not_drop_the_history() -> None:
     assert _ops(b) == ["generate_single_elim", "reseed"]
 
 
+def test_with_participants_does_not_drop_the_history() -> None:
+    b = pb.generate_single_elim(make_participants(4))
+    b = pb.with_participants(b, make_participants(5))
+    assert _ops(b) == ["generate_single_elim", "with_participants"]
+
+
 def test_with_fixtures_does_not_drop_the_history() -> None:
     lg = pb.generate_league(make_participants(4))
     lg = pb.with_fixtures(lg, [[(1, 2)]], from_matchweek=1)

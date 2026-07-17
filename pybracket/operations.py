@@ -22,6 +22,7 @@ __all__ = [
     "publish_bracket",
     "reseed",
     "set_best_of",
+    "with_participants",
     "with_home_away",
     "with_best_of",
     "with_points",
@@ -84,35 +85,53 @@ def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
         )
         for i, pid in enumerate(new_seed_order)
     ]
+    return _regenerate(bracket, reseeded)
 
+
+def _regenerate(bracket: Bracket, participants: list[Participant]) -> Bracket:
+    """Rebuild ``bracket`` from its own config with a different participant list.
+
+    Keeps the original ``state``: the single/double-elim generators are born ``PUBLISHED``
+    (no ``state=`` parameter), so it is stamped back afterwards — a DRAFT bracket being
+    reshaped while signups are open must stay DRAFT.
+    """
     from .tiebreakers.standings import deserialize_tiebreakers
 
     cfg = bracket.config
     fmt = bracket.format
+    survivors = cfg.get("truncated_to")
 
     if fmt == "single_elim":
         from .formats.single_elim import generate_single_elim
 
         bye_rounds = cfg.get("bye_rounds")
-        return generate_single_elim(
-            reseeded,
+        new = generate_single_elim(
+            participants,
             third_place_match=bool(cfg.get("third_place_match", False)),
             protected_seeds=0 if bye_rounds else int(cfg.get("protected_seeds", 0)),
             bye_rounds={int(k): int(v) for k, v in bye_rounds.items()} if bye_rounds else None,
+            survivors=int(survivors) if survivors is not None else None,
         )
+        new.state = bracket.state
+        return new
     if fmt == "double_elim":
         from .formats.double_elim import generate_double_elim
 
-        return generate_double_elim(
-            reseeded,
+        new = generate_double_elim(
+            participants,
             grand_final_reset=bool(cfg.get("grand_final_reset", True)),
             protected_seeds=int(cfg.get("protected_seeds", 0)),
+            survivors=int(survivors) if survivors is not None else None,
         )
+        new.state = bracket.state
+        return new
     if fmt == "round_robin":
         from .formats.round_robin import generate_round_robin
 
         return generate_round_robin(
-            reseeded, tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), reseeded)
+            participants,
+            tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
+            state=bracket.state,
         )
     if fmt == "league":
         from .formats.league import generate_league
@@ -124,7 +143,7 @@ def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
             "best_of": int(cfg.get("best_of", 1)),
             "points": cfg.get("points_system"),
             "cross_division": cfg.get("cross_division"),
-            "tiebreakers": deserialize_tiebreakers(cfg.get("tiebreakers"), reseeded),
+            "tiebreakers": deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
         }
         if cfg.get("manual_schedule"):
             # Same recovery `_rebuild_league` does: regenerating from config would silently
@@ -134,7 +153,7 @@ def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
             params["fixtures"] = _recover_fixtures(bracket)
             params["double"] = False
             params["cross_division"] = None
-        return generate_league(reseeded, **params)
+        return generate_league(participants, state=bracket.state, **params)
     if fmt == "swiss":
         from .formats.swiss import generate_swiss
 
@@ -142,22 +161,62 @@ def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
         if isinstance(method, str):
             method = PairingMethod(method)
         return generate_swiss(
-            reseeded,
+            participants,
             rounds=int(cfg["rounds"]) if "rounds" in cfg else None,
             pairing_method=method,
-            tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), reseeded),
+            tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
             allow_bye=bool(cfg.get("allow_bye", True)),
+            state=bracket.state,
         )
     if fmt == "gauntlet":
         from .formats.gauntlet import generate_gauntlet
 
         return generate_gauntlet(
-            reseeded,
+            participants,
             style=cfg.get("style", "single"),
             opponent_choice=bool(cfg.get("opponent_choice", False)),
             choice_scope=cfg.get("choice_scope", "round"),
+            state=bracket.state,
         )
-    raise ReseedError(f"Reseeding is not supported for format {fmt!r}.")
+    raise ReseedError(f"Regenerating is not supported for format {fmt!r}.")
+
+
+def with_participants(
+    bracket: Bracket, participants: list[Participant], audit: Audit | None = None
+) -> Bracket:
+    """Regenerate with a different field — entrants added or dropped before play begins.
+
+    The signup-window ergonomic: keep the bracket in DRAFT while the field firms up, call this
+    as entrants arrive or scratch, and the bracket reshapes itself without losing its history.
+    Valid until the first result is reported, like :func:`reseed`. The new list is taken as a
+    ``generate_*`` call would take it — seeds as given (gaps left by a dropped entrant are fine),
+    every format option kept from the bracket's config.
+
+    A manual-fixtures league is refused: its schedule names participant ids the library did not
+    choose and cannot rewrite — regenerate it with ``generate_league(..., fixtures=...)``.
+    """
+    if bracket.state is not BracketState.DRAFT and _has_played(bracket):
+        raise BracketStateError(
+            "Cannot change the field of a published bracket once matches have been played."
+        )
+    _reject_manual(bracket, "with_participants")
+
+    old_ids = {p.id for p in bracket.participants}
+    field = copy.deepcopy(participants)
+    new_ids = {p.id for p in field}
+
+    b = _regenerate(bracket, field)
+    carry_history(b, bracket)
+    record(
+        b,
+        "with_participants",
+        data={
+            "added": [p.id for p in field if p.id not in old_ids],
+            "removed": [p.id for p in bracket.participants if p.id not in new_ids],
+        },
+        audit=audit,
+    )
+    return b
 
 
 def set_best_of(

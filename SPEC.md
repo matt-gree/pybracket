@@ -445,6 +445,20 @@ The pool → bracket transition is now `draft_phase` / `publish_phase` / `advanc
 `Tournament` (see Multi-Stage Tournaments). `new_seed_order` overrides the library's snake
 seed at the boundary, exactly as before.
 
+### Changing the field (signup window)
+
+```python
+def with_participants(
+    bracket: Bracket,
+    participants: list[Participant],     # the new field, seeds as given
+    audit: Audit | None = None,
+) -> Bracket
+# Regenerates the bracket around a changed entrant list — the DRAFT signup-window ergonomic.
+# Same state rules as reseed (until the first result); keeps config, state, and history.
+# Refuses a manual-fixtures league (its schedule names ids the library didn't choose):
+# regenerate those with generate_league(..., fixtures=...).
+```
+
 ### Best-of Configuration
 
 ```python

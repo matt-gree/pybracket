@@ -97,3 +97,19 @@ def test_reseed_manual_fixtures_league_keeps_the_schedule() -> None:
         for week in pb.league_schedule(lg2)
     ] == fixtures
     assert lg2.config.get("manual_schedule") is True
+
+
+def test_reseed_preserves_draft_state() -> None:
+    # The regenerate must not silently publish a bracket the TO is still shaping: the
+    # signup-window flow is DRAFT -> reseed/with_participants as entrants arrive -> publish.
+    lg = pb.generate_league(make_participants(4), state=pb.BracketState.DRAFT)
+    assert pb.reseed(lg, [4, 3, 2, 1]).state is pb.BracketState.DRAFT
+
+
+def test_reseed_keeps_a_survivors_truncation() -> None:
+    # generate_single_elim(survivors=4) stores config["truncated_to"]; regenerating without
+    # passing it back would silently turn a qualifier bracket into a full one.
+    q = pb.generate_single_elim(make_participants(8), survivors=4)
+    q2 = pb.reseed(q, list(range(8, 0, -1)))
+    assert q2.config["truncated_to"] == 4
+    assert pb.bracket_to_dict(q2)["config"]["truncated_to"] == 4

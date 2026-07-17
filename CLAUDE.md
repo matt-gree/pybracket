@@ -34,8 +34,9 @@ Roughly bottom-up:
   `MiniLeague` as terminal cohort reorders.
 - **Multi-stage** (`pybracket/tournament.py`) — chains phases of heterogeneous formats with
   `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …).
-- **operations.py** — `reseed`, `set_best_of`, `publish_bracket`, and the league `with_*`
-  transforms.
+- **operations.py** — `reseed`, `with_participants` (reshape the field pre-play, any format),
+  `set_best_of`, `publish_bracket`, and the league `with_*` transforms. `reseed`/
+  `with_participants` share `_regenerate`, which preserves `state` and `truncated_to`.
 
 Supporting: `seeding/` (snake pools, byes), `naming/` (round names), `utils/` (serialization,
 validation, math). `reference-brackets-manager/` is a vendored reference implementation — read
