@@ -186,7 +186,13 @@ def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
         raise BracketStateError("All Swiss rounds have already been generated.")
 
     b = copy.deepcopy(bracket)
-    ids = [p.id for p in b.participants]
+    # Pair the field that is still competing. A withdrawn player must not be paired into a round
+    # they will never play: every such pairing becomes a forfeit that counts as a real result, so
+    # the departed player keeps accruing a record and — worse — their score becomes noise in the
+    # Buchholz of everyone they ever faced. Their played results stay on the board and still count
+    # for their opponents; they are simply not scheduled again. See WITHDRAWAL_DESIGN.md.
+    active = [p for p in b.participants if not p.withdrawn]
+    ids = [p.id for p in active]
     points = _points_system(b)
     ctx = StandingsContext(b.matches, ids, points_system=points)
     # Pair by points when a PointsSystem is configured (so draws count), else by raw win count.
@@ -201,7 +207,7 @@ def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
     ) else b.config["pairing_method"]
     pair_fn = _pairing_fn(method)
     pairings, bye_id = pair_fn(
-        b.participants,
+        active,
         scores,
         _played_pairs(b.matches),
         _bye_recipients(b.matches),

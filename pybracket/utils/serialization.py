@@ -83,11 +83,23 @@ def _event_from_dict(d: dict[str, Any]) -> Event:
 
 
 def _participant_to_dict(p: Participant) -> dict[str, Any]:
-    return {"id": p.id, "seed": p.seed, "name": p.name, "stats": dict(p.stats)}
+    return {
+        "id": p.id,
+        "seed": p.seed,
+        "name": p.name,
+        "stats": dict(p.stats),
+        "withdrawn": p.withdrawn,
+    }
 
 
 def _participant_from_dict(d: dict[str, Any]) -> Participant:
-    return Participant(id=d["id"], seed=d["seed"], name=d["name"], stats=dict(d.get("stats", {})))
+    return Participant(
+        id=d["id"],
+        seed=d["seed"],
+        name=d["name"],
+        stats=dict(d.get("stats", {})),
+        withdrawn=bool(d.get("withdrawn", False)),
+    )
 
 
 def _stats_to_dict(stats: dict[str, dict[Any, float]]) -> dict[str, dict[Any, float]]:

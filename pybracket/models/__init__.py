@@ -11,6 +11,7 @@ from .enums import (
     MatchStatus,
     PairingMethod,
     SwissEditPolicy,
+    WithdrawalPolicy,
 )
 from .game import Game
 from .match import Match
@@ -44,6 +45,7 @@ __all__ = [
     "MatchStatus",
     "PairingMethod",
     "SwissEditPolicy",
+    "WithdrawalPolicy",
     "Participant",
     "Placement",
     "PointsSystem",

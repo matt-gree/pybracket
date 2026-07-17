@@ -333,7 +333,11 @@ def _reseed(order: list[Participant]) -> list[Participant]:
         if p.id in seen:
             continue
         seen.add(p.id)
-        out.append(Participant(id=p.id, seed=n, name=p.name, stats=dict(p.stats)))
+        out.append(
+            Participant(
+                id=p.id, seed=n, name=p.name, stats=dict(p.stats), withdrawn=p.withdrawn
+            )
+        )
         n += 1
     return out
 

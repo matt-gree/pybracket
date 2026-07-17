@@ -9,6 +9,7 @@ __all__ = [
     "BracketState",
     "PairingMethod",
     "SwissEditPolicy",
+    "WithdrawalPolicy",
     "BracketFormat",
 ]
 
@@ -60,6 +61,23 @@ class SwissEditPolicy(Enum):
     SWAP = "swap"  # Swap the two entrants wherever they appear later (keeps the schedule shape).
     REGENERATE = "regenerate"  # Void every later round and re-pair from the corrected standings.
     REGENERATE_UNPLAYED = "regenerate_unplayed"  # Re-pair only the trailing rounds with no results.
+
+
+class WithdrawalPolicy(Enum):
+    """What happens to a withdrawn participant's matches that have not been played.
+
+    A team folding mid-season leaves a table where they played 12 of 18 games and everyone else
+    played 18. Real competitions answer that three different ways, and which is right lives in the
+    competition's own rulebook, not in anything the library can see — so the caller picks. Preview
+    the consequences with :func:`~pybracket.withdrawal_impact` first.
+
+    Results already played always stand. (``EXPUNGE`` — erasing those too, as the EFL did to Bury
+    in 2019, which rewrites *other* participants' records — is planned but not built. See
+    WITHDRAWAL_DESIGN.md.)
+    """
+
+    FORFEIT_REMAINING = "forfeit_remaining"  # Unplayed matches become FORFEIT wins for the opponent.
+    VOID_REMAINING = "void_remaining"  # Unplayed matches become NOT_NEEDED; nobody is credited.
 
 
 class BracketFormat(Enum):

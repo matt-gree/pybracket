@@ -75,7 +75,13 @@ def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
         raise ReseedError("new_seed_order must be a permutation of the existing participants.")
 
     reseeded = [
-        Participant(id=pid, seed=i + 1, name=by_id[pid].name, stats=dict(by_id[pid].stats))
+        Participant(
+            id=pid,
+            seed=i + 1,
+            name=by_id[pid].name,
+            stats=dict(by_id[pid].stats),
+            withdrawn=by_id[pid].withdrawn,
+        )
         for i, pid in enumerate(new_seed_order)
     ]
 

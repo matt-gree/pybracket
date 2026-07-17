@@ -120,6 +120,7 @@ def get_standings(
         pid: tuple(score_map[pid][tb.name] for tb in scalars) for pid in pids
     }
     seed_of = {p.id: p.seed for p in bracket.participants}
+    withdrawn_ids = {p.id for p in bracket.participants if p.withdrawn}
 
     order = sorted(pids, key=lambda pid: (tuple(-s for s in score_key[pid]), seed_of[pid]))
     groups = _scalar_groups(order, score_key)
@@ -140,6 +141,7 @@ def get_standings(
                     points=ctx.points[pid],
                     advancement_type_counts=dict(ctx.adv_counts[pid]),
                     tiebreaker_scores=dict(score_map[pid]),
+                    withdrawn=pid in withdrawn_ids,
                 )
             )
         rank += len(group)

@@ -22,3 +22,7 @@ class Standing:
     # Callers can decide whether to include forfeits in win/loss display.
     tiebreaker_scores: dict[str, float] = field(default_factory=dict)
     # Keyed by tiebreaker class name.
+    withdrawn: bool = False
+    # Mirrors Participant.withdrawn so a table can be rendered without a second lookup. Under
+    # VOID_REMAINING this row has fewer games played than the rest; whether to say so, strike the
+    # row through, or ignore it is the caller's call. The library renders nothing.

@@ -75,6 +75,7 @@ from .models import (
     Standing,
     SwissEditPolicy,
     Tournament,
+    WithdrawalPolicy,
 )
 from .operations import (
     publish_bracket,
@@ -135,6 +136,12 @@ from .utils import (
     tournament_to_dict,
     tournament_to_json,
 )
+from .withdrawal import (
+    WithdrawalImpact,
+    reinstate,
+    withdraw,
+    withdrawal_impact,
+)
 
 __version__ = "0.1.0"
 
@@ -153,6 +160,7 @@ __all__ = [
     "MatchStatus",
     "PairingMethod",
     "SwissEditPolicy",
+    "WithdrawalPolicy",
     "Participant",
     "Placement",
     "PointsSystem",
@@ -227,6 +235,11 @@ __all__ = [
     "unwind_swiss_game",
     "unwind_swiss_result",
     "edit_swiss_result",
+    # Withdrawal
+    "WithdrawalImpact",
+    "withdrawal_impact",
+    "withdraw",
+    "reinstate",
     # Reseeding / config
     "publish_bracket",
     "reseed",
