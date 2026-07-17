@@ -38,6 +38,9 @@ class AdvancementType(Enum):
 
 
 class BracketState(Enum):
+    # Standalone generate_* brackets are born PUBLISHED (reseed() still works until a match is
+    # played). DRAFT appears in the tournament flow — draft_phase builds a reviewable proposal
+    # that publish_phase locks in — or when a generator is called with state=DRAFT explicitly.
     DRAFT = "draft"  # TO still editing seeds/config, not started
     PUBLISHED = "published"  # Bracket locked, matches being played
     COMPLETE = "complete"  # All matches resolved
