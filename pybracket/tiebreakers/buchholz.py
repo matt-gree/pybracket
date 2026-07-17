@@ -8,10 +8,13 @@ __all__ = ["BuchholzTiebreaker"]
 
 
 class BuchholzTiebreaker:
-    """Buchholz: the sum of the win counts of all opponents faced.
+    """Buchholz: the sum of the scores of all opponents faced.
 
-    With `truncated=True`, the single lowest opponent score is dropped (median/truncated
-    Buchholz), which reduces the impact of an opponent who later collapsed.
+    An opponent's score is their points when a ``PointsSystem`` is configured — so a drawn
+    opponent contributes (FIDE Buchholz sums scores, a draw counting half) — and their match
+    wins otherwise, mirroring how Swiss pairing scores the field. With `truncated=True`, the
+    single lowest opponent score is dropped (median/truncated Buchholz), which reduces the
+    impact of an opponent who later collapsed.
     """
 
     def __init__(self, truncated: bool = False) -> None:
@@ -19,7 +22,11 @@ class BuchholzTiebreaker:
         self.name = "buchholz_truncated" if truncated else "buchholz"
 
     def score(self, participant_id: Any, ctx: StandingsContext) -> float:
-        opponent_scores = [ctx.wins.get(opp, 0) for opp in ctx.opponents.get(participant_id, [])]
+        opponents = ctx.opponents.get(participant_id, [])
+        if ctx.points_system is not None:
+            opponent_scores = [ctx.points.get(opp, 0.0) for opp in opponents]
+        else:
+            opponent_scores = [float(ctx.wins.get(opp, 0)) for opp in opponents]
         if not opponent_scores:
             return 0.0
         if self.truncated and len(opponent_scores) > 1:

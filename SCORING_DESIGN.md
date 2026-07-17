@@ -167,6 +167,14 @@ engine rather than caller-maintained aggregates.
 - **`AccumulatedTiebreaker`** (the five aggregations) + **`MiniLeagueTiebreaker`** cohort pass;
   points-aware ranking branch in `tiebreakers/standings.py`.
 - **Tournament-level default tiebreaker chain** inherited by phases.
+- **Buchholz is points-aware**: it sums opponents' *points* when a `PointsSystem` is configured
+  (FIDE Buchholz counts a drawn opponent as half), and opponents' match wins otherwise —
+  mirroring how Swiss pairing scores the field.
+- **`Standing.stat_totals`** — accumulated `{stat: {"for", "against"}}` totals for display
+  (a table's RF/RA columns), populated from the same `StandingsContext` accumulation. Display
+  only: the chain ranks, this renders. The alternative — a display-only accumulator appended to
+  the chain — silently joins the scalar sort key *ahead* of any relational tiebreaker, which is
+  exactly the trap this field exists to close.
 
 ## 10. Open questions
 

@@ -72,3 +72,29 @@ def test_buchholz_zero_when_no_opponents() -> None:
     ctx = StandingsContext([], [1])
     assert BuchholzTiebreaker().score(1, ctx) == 0.0
     assert BuchholzTiebreaker(truncated=True).score(1, ctx) == 0.0
+
+
+def test_buchholz_sums_opponent_points_when_points_configured() -> None:
+    # FIDE Buchholz sums opponents' *scores* — a drawn opponent contributes half a point, not
+    # zero. Wins-only remains the behaviour when no PointsSystem is configured, mirroring how
+    # Swiss pairing scores the field.
+    import pybracket as pb
+
+    from tests.helpers import make_participants
+
+    b = pb.generate_swiss(make_participants(4), rounds=3)
+    b.config["points_system"] = pb.PointsSystem(win=1, draw=0.5, loss=0)
+    r1 = [m for m in b.matches if m.round_number == 1]
+    drawn, decided = r1[0], r1[1]
+    b = pb.report_draw(b, drawn.id)
+    b = pb.report_result(b, decided.id, decided.participant1_id)
+
+    scores = {
+        s.participant_id: s.tiebreaker_scores["buchholz"] for s in pb.get_standings(b)
+    }
+    # Each drawn player's only opponent sits on half a point.
+    assert scores[drawn.participant1_id] == 0.5
+    assert scores[drawn.participant2_id] == 0.5
+    # The loser faced the sole winner (1.0); the winner faced the loser (0.0).
+    assert scores[decided.participant2_id] == 1.0
+    assert scores[decided.participant1_id] == 0.0
