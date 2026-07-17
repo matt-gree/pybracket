@@ -28,6 +28,15 @@ Landed (`pybracket/models/tournament.py`, `pybracket/tournament.py`, serializati
   `tests/formats/test_pools.py` ported to the 2-phase `Tournament` shape, README + SPEC updated.
 - **Truncation / early-stop** (done): single-elim and double-elim qualifier brackets via
   `survivors=N` (§16).
+- **Phase config is honored and normalized** (done): `_build_one`/`_build_league` pass
+  `tiebreakers` (all standings formats) and Swiss `pairing_method`/`allow_bye` through to the
+  generators — previously they were silently dropped, so pools ranked (and qualified) by the
+  *default* chain regardless of what the TO configured. `generate_tournament` normalizes
+  `PhaseSpec.config` to spec form (live `Tiebreaker` objects → their `to_spec()` dicts, the same
+  shape bracket configs store), which is also what makes a tournament with object-configured
+  tiebreakers serializable. A league phase's divisions are its `groups=`; `config["divisions"]`
+  raises rather than being ignored. `phase_is_complete(t, phase_id)` takes the tournament + id
+  like every other phase function (was `(phase)`).
 - **Advancement-aware unwind gate** (done): `edit_phase_result` / `unwind_phase_result` /
   `edit_changes_advancement` / `dependent_phases` (§11).
 - **`state=` on `generate_swiss` / `generate_gauntlet`** (done): both now take

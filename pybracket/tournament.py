@@ -33,6 +33,7 @@ from .models.bracket import Bracket
 from .models.enums import (
     AdvancementType,
     BracketState,
+    PairingMethod,
     SwissEditPolicy,
     WithdrawalPolicy,
 )
@@ -55,7 +56,8 @@ from .seeding.pool_seeding import (
     qualifier_seed_order,
     snake_pool_assignment,
 )
-from .tiebreakers.standings import get_standings
+from .tiebreakers.base import Tiebreaker
+from .tiebreakers.standings import deserialize_tiebreakers, get_standings
 from .utils.math import next_power_of_2
 from .utils.validation import validate_participants
 from .withdrawal import withdraw
@@ -139,9 +141,13 @@ def _phase(t: Tournament, phase_id: str) -> Phase:
     raise ValidationError(f"No phase with id {phase_id!r}.")
 
 
-def phase_is_complete(phase: Phase) -> bool:
-    """True once every sub-bracket of the phase is complete (unlocks its dependents)."""
+def _phase_complete(phase: Phase) -> bool:
     return bool(phase.brackets) and all(is_complete(b) for b in phase.brackets)
+
+
+def phase_is_complete(t: Tournament, phase_id: str) -> bool:
+    """True once every sub-bracket of the phase is complete (unlocks its dependents)."""
+    return _phase_complete(_phase(t, phase_id))
 
 
 def is_phase_draftable(t: Tournament, phase_id: str) -> bool:
@@ -149,7 +155,7 @@ def is_phase_draftable(t: Tournament, phase_id: str) -> bool:
     phase = _phase(t, phase_id)
     if phase.entrants is None:
         return False  # phase 0 is built at generation time, never drafted
-    return all(phase_is_complete(_phase(t, ref.phase)) for ref in phase.entrants.sources)
+    return all(_phase_complete(_phase(t, ref.phase)) for ref in phase.entrants.sources)
 
 
 # --------------------------------------------------------------------------------------
@@ -244,7 +250,7 @@ def _source_finishers(
     """Rank-ordered finishers of a phase/group: real participants, or placeholders for a
     preview / a source that has not finished yet."""
     phase = _phase(t, phase_id)
-    real = not preview and phase_is_complete(phase)
+    real = not preview and _phase_complete(phase)
     if real:
         by_id = {p.id: p for p in t.participants}
         # Skip-and-promote: a participant who withdrew during the season does not qualify out of
@@ -358,6 +364,26 @@ def _reseed(order: list[Participant]) -> list[Participant]:
     return out
 
 
+def _normalize_phase_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Store a phase's config in spec form, the way ``generate_*`` stores bracket config.
+
+    ``PhaseSpec.config`` accepts live ``Tiebreaker`` objects for symmetry with the standalone
+    generators; ``Phase.config`` keeps their dict specs so a tournament serializes the same way
+    a bracket does.
+    """
+    out = dict(config)
+    tbs = out.get("tiebreakers")
+    if tbs:
+        out["tiebreakers"] = [tb if isinstance(tb, dict) else tb.to_spec() for tb in tbs]
+    return out
+
+
+def _config_tiebreakers(config: dict[str, Any]) -> list[Tiebreaker] | None:
+    """The tiebreaker chain a phase config carries, as objects for the generators."""
+    specs = config.get("tiebreakers")
+    return deserialize_tiebreakers(specs) if specs else None
+
+
 def _build_one(
     fmt: str,
     parts: list[Participant],
@@ -368,9 +394,19 @@ def _build_one(
     ranked_by_source: list[list[Participant]] | None,
 ) -> Bracket:
     if fmt == "round_robin":
-        return generate_round_robin(parts, state=state, pool_index=pool_index)
+        return generate_round_robin(
+            parts, tiebreakers=_config_tiebreakers(config), state=state, pool_index=pool_index
+        )
     if fmt == "swiss":
-        return generate_swiss(parts, rounds=config.get("rounds"), state=state)
+        pm = config.get("pairing_method", PairingMethod.DUTCH)
+        return generate_swiss(
+            parts,
+            rounds=config.get("rounds"),
+            pairing_method=PairingMethod(pm) if isinstance(pm, str) else pm,
+            tiebreakers=_config_tiebreakers(config),
+            allow_bye=bool(config.get("allow_bye", True)),
+            state=state,
+        )
     if fmt == "gauntlet":
         return generate_gauntlet(
             parts,
@@ -477,6 +513,7 @@ def _build_league(parts: list[Participant], phase: Phase, state: BracketState) -
         best_of=int(phase.config.get("best_of", 1)),
         points=ps,
         cross_division=cd,
+        tiebreakers=_config_tiebreakers(phase.config),
         state=state,
     )
 
@@ -508,6 +545,11 @@ def generate_tournament(
     for i, spec in enumerate(phases):
         if spec.groups < 1:
             raise ValidationError(f"Phase {spec.id!r}: groups must be >= 1.")
+        if spec.format == "league" and "divisions" in spec.config:
+            raise ValidationError(
+                f"Phase {spec.id!r}: a league phase's divisions are its groups — "
+                "pass PhaseSpec(..., groups=N), not config['divisions']."
+            )
         if spec.entrants is None:
             if i != 0:
                 raise ValidationError(
@@ -515,7 +557,7 @@ def generate_tournament(
                 )
             field = sorted(participants, key=lambda p: p.seed)
             phase = Phase(
-                id=spec.id, format=spec.format, config=dict(spec.config),
+                id=spec.id, format=spec.format, config=_normalize_phase_config(spec.config),
                 entrants=None, groups=spec.groups,
                 group_assignment=spec.group_assignment,
                 brackets=[], state=BracketState.PUBLISHED,
@@ -531,7 +573,7 @@ def generate_tournament(
                         "earlier phase."
                     )
             phase = Phase(
-                id=spec.id, format=spec.format, config=dict(spec.config),
+                id=spec.id, format=spec.format, config=_normalize_phase_config(spec.config),
                 entrants=spec.entrants, groups=spec.groups,
                 group_assignment=spec.group_assignment,
                 brackets=[], state=BracketState.DRAFT,
@@ -806,14 +848,14 @@ def edit_changes_advancement(
     live_direct = [p for p in _referencing_phases(t, phase_id) if _is_live(p)]
     if not live_direct:
         return []
-    if not phase_is_complete(src):
+    if not _phase_complete(src):
         return _live_downstream(t, [p.id for p in live_direct])
 
     before = {p.id: _resolved_ids(t, p) for p in live_direct}
     new_t, _ = _apply_edit(
         t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, swiss_policy
     )
-    if not phase_is_complete(_phase(new_t, phase_id)):
+    if not _phase_complete(_phase(new_t, phase_id)):
         return _live_downstream(t, [p.id for p in live_direct])
 
     changed = [

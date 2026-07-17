@@ -162,6 +162,13 @@ t = pb.publish_phase(t, "cut")
 t = pb.advance_phase(t, "cut")                       # or do draft + publish in one step
 ```
 
+Format options ride in `config` under the same keys the `generate_*` builders take — e.g.
+`pb.PhaseSpec("swiss", "swiss", config={"rounds": 5, "tiebreakers": [pb.BuchholzTiebreaker()]})`.
+`tiebreakers` accepts the same objects as the standalone generators (or their serialized spec
+dicts) and is honored when the phase's brackets are built and ranked. One asymmetry: a league
+phase's divisions are its `groups=` — they label one shared bracket rather than splitting it —
+so write `pb.PhaseSpec("season", "league", groups=2)`, not `config={"divisions": 2}`.
+
 This generalizes to any chain — Swiss → top-cut, pools → pools → bracket, or the high/low
 merge where one pool seeds everyone and another cuts to its top-N (`pb.all_of("pools#0") +
 pb.top("pools#1", 4)`). See `MULTISTAGE_DESIGN.md`.
