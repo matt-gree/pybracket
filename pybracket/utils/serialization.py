@@ -103,7 +103,11 @@ def _participant_from_dict(d: dict[str, Any]) -> Participant:
 
 
 def _stats_to_dict(stats: dict[str, dict[Any, float]]) -> dict[str, dict[Any, float]]:
-    return {name: dict(vals) for name, vals in stats.items()}
+    # Inner keys are participant ids, and JSON object keys must be strings — json.dumps'
+    # `default=` hook never sees dict *keys*, so a UUID id that serializes fine as a slot value
+    # would crash here. Stringify on write; `_coerce_bracket_stat_ids` maps the keys back to the
+    # typed participant ids on load (which is already how int keys survive the JSON round-trip).
+    return {name: {str(pid): v for pid, v in vals.items()} for name, vals in stats.items()}
 
 
 def _stats_from_dict(stats: dict[str, Any]) -> dict[str, dict[Any, float]]:

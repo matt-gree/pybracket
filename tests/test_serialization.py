@@ -125,3 +125,22 @@ def test_newer_tournament_payload_is_rejected() -> None:
     data["schema_version"] = 99
     with pytest.raises(pb.ValidationError, match="Unsupported schema_version"):
         pb.tournament_from_dict(data)
+
+
+def test_uuid_ids_with_reported_stats_round_trip_json() -> None:
+    # json.dumps' default= hook never sees dict *keys*, so UUID-keyed stat dicts need the
+    # serializer to stringify them itself — ids are documented as "int, UUID, str".
+    ids = [uuid.UUID(int=i) for i in range(1, 5)]
+    players = [
+        pb.Participant(id=u, seed=i + 1, name=f"P{i + 1}") for i, u in enumerate(ids)
+    ]
+    b = pb.generate_single_elim(players)
+    m = pb.get_ready_matches(b)[0]
+    b = pb.report_result(b, m.id, m.participant1_id, stats={"runs": (3, 1)})
+
+    back = pb.bracket_from_json(pb.bracket_to_json(b))
+    # UUIDs stringify on the way out (documented), and stat keys follow the participant ids.
+    assert [p.id for p in back.participants] == [str(u) for u in ids]
+    done = next(x for x in back.matches if x.id == m.id)
+    assert done.stats["runs"][str(m.participant1_id)] == 3.0
+    pb.get_standings(back)
