@@ -31,7 +31,13 @@ from .errors import (
 from .events import record
 from .models.audit import Audit
 from .models.bracket import Bracket
-from .models.enums import AdvancementType, BracketState, MatchStatus, WithdrawalPolicy
+from .models.enums import (
+    AdvancementType,
+    BracketState,
+    MatchStatus,
+    SwissEditPolicy,
+    WithdrawalPolicy,
+)
 from .models.match import Match
 from .utils.serialization import (
     _coerce_stat_ids,
@@ -479,9 +485,51 @@ def withdrawal_impact(
 
 _REINSTATE_REMEDY = (
     "Reinstating would give that opponent's forfeit win back, moving the standings those rounds "
-    "were paired from. Correcting that needs a SwissEditPolicy, which reinstate() does not yet "
-    "take."
+    "were paired from — and the player coming back was left out of them entirely. Pass "
+    "reinstate(..., swiss_policy=...) to say what should happen to those rounds."
 )
+
+
+def _require_swiss_policy_applicable(bracket: Bracket, swiss_policy: SwissEditPolicy) -> None:
+    if bracket.format != "swiss":
+        raise BracketStateError(
+            f"swiss_policy= is only meaningful for a Swiss bracket, not {bracket.format!r}. "
+            f"Nothing else pairs later rounds out of the standings a result feeds, so there is "
+            f"nothing for the policy to repair."
+        )
+    if swiss_policy is SwissEditPolicy.SWAP:
+        raise BracketStateError(
+            "SwissEditPolicy.SWAP has no meaning for a reinstatement. It trades two entrants' "
+            "later pairings because a result changed hands, but reinstating un-plays the match "
+            "rather than giving it a new winner — so there is no swap to make, and the player "
+            "coming back has no later pairings to trade, having been left out of them. Use "
+            "KEEP, REGENERATE_UNPLAYED, or REGENERATE."
+        )
+
+
+def _repair_swiss(
+    b: Bracket,
+    before: Bracket,
+    pid: Any,
+    touched: list[int],
+    swiss_policy: SwissEditPolicy,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Bring the rounds paired during ``pid``'s absence into line with ``swiss_policy``.
+
+    The same machinery ``edit_swiss_result`` applies, from the round the withdrawal forfeited.
+    Two things differ from an edit, and both are already handled rather than special-cased here:
+    the match comes back *unplayed* rather than re-decided, so ``_repair_up_to`` stops at the
+    incomplete frontier and leaves the re-pairing to the organizer's next ``advance_swiss_round``;
+    and the reinstated player must already be un-flagged before any re-pairing runs, or the
+    pairing filter would leave them out of the very rounds this is regenerating for them.
+    """
+    from .formats.swiss import _apply_edit_policy
+
+    gone = set(touched)
+    first = min(m.round_number for m in before.matches if m.id in gone)
+    m = get_match(before, touched[0])
+    assert m is not None
+    return _apply_edit_policy(b, first, swiss_policy, (pid, _opponent(m, pid)))
 
 
 def _open_withdrawal(bracket: Bracket, pid: Any) -> dict[str, Any] | None:
@@ -537,7 +585,7 @@ def _reinstate_expunged(
     pid: Any,
     data: dict[str, Any],
     audit: Audit | None,
-) -> Bracket:
+) -> tuple[Bracket, list[UnwindSignal]]:
     """Put an expunged participant and their matches back from the event's snapshot.
 
     The equivalent of ``_require_untouched`` for this policy is that the hole is still a hole: if
@@ -572,15 +620,17 @@ def _reinstate_expunged(
         data={"policy": WithdrawalPolicy.EXPUNGE.value, "matches": list(data["matches"])},
         audit=audit,
     )
-    return b
+    # No signals: an UnwindSignal reports data the library discarded, and restoring discards none.
+    return b, []
 
 
 def reinstate(
     bracket: Bracket,
     participant_id: Any,
     *,
+    swiss_policy: SwissEditPolicy | None = None,
     audit: Audit | None = None,
-) -> Bracket:
+) -> tuple[Bracket, list[UnwindSignal]]:
     """Undo a withdrawal, putting back what its policy took.
 
     Only a withdrawal recorded in this bracket's history can be undone, and only while the matches
@@ -588,12 +638,33 @@ def reinstate(
     correction. For the two settling policies their played results were never touched, so nothing
     about those changes; for ``EXPUNGE`` the whole record comes back off the event's snapshot,
     because the board kept nothing to recompute it from.
+
+    ``swiss_policy`` is required when reinstating into a Swiss event whose later rounds are already
+    paired, and refused otherwise. Those rounds were paired from standings that the returning
+    forfeit win moves, and paired from a field this player was not in, so what should become of
+    them is the organizer's call — the same call, and the same vocabulary, as
+    :func:`~pybracket.edit_swiss_result`:
+
+    * ``KEEP`` — leave them exactly as paired; the player rejoins at the next unpaired round.
+    * ``REGENERATE_UNPLAYED`` — tear up the trailing rounds nobody has played yet and pair them
+      afresh, with the player back in the field.
+    * ``REGENERATE`` — tear up *every* round after the withdrawal, played ones included. The
+      results it destroys come back as signals.
+
+    ``SWAP`` is refused: it exists to trade two entrants' later paths when a result changes hands,
+    and a reinstatement un-plays the match rather than re-deciding it.
+
+    Returns the new bracket and a signal for every result this discarded (empty unless
+    ``REGENERATE`` threw away played rounds).
     """
     # The log answers first, because the flag cannot answer for EXPUNGE at all: an expunged
     # participant is *supposed* to be missing from the board, so "are they there, and are they
     # flagged" is a question about the other two policies only.
     data = _open_withdrawal(bracket, participant_id)
     policy = None if data is None else WithdrawalPolicy(data["policy"])
+
+    if swiss_policy is not None:
+        _require_swiss_policy_applicable(bracket, swiss_policy)
 
     if policy is WithdrawalPolicy.EXPUNGE:
         assert data is not None
@@ -610,28 +681,43 @@ def reinstate(
 
     for mid in touched:
         _require_untouched(bracket, mid, participant_id, policy)
-        if policy is WithdrawalPolicy.FORFEIT_REMAINING:
+        if policy is WithdrawalPolicy.FORFEIT_REMAINING and swiss_policy is None:
             # The forfeit win it hands back is a real result that later Swiss rounds were paired
             # from, and no pointer links back to them. Same problem as correcting a paired-past
-            # result, so the same refusal.
+            # result, so the same refusal — unless the caller has said what to do about it.
             _guard_stale_swiss(bracket, mid, _REINSTATE_REMEDY)
 
     b = copy.deepcopy(bracket)
+    signals: list[UnwindSignal] = []
     for mid in touched:
         if policy is WithdrawalPolicy.FORFEIT_REMAINING:
-            b, _ = _unwind_result_unguarded(b, mid)
+            b, sig = _unwind_result_unguarded(b, mid)
+            signals.extend(sig)
         else:
             next(x for x in b.matches if x.id == mid).status = MatchStatus.READY
     _recompute(b, compute_occupant_counts(b))
 
     p = get_participant(b, participant_id)
     assert p is not None
+    # Before any re-pairing below: the pairing filter skips the withdrawn, so a player still
+    # flagged here would be left out of the very rounds the policy is regenerating to include them.
     p.withdrawn = False
+
+    if swiss_policy is not None and touched:
+        b, extra = _repair_swiss(b, bracket, participant_id, touched, swiss_policy)
+        signals.extend(extra)
+
     record(
         b,
         "reinstate",
         target=participant_id,
-        data={"policy": policy.value, "matches": touched},
+        data={
+            "policy": policy.value,
+            "matches": touched,
+            # The part a TO would have to explain, so it rides in the log — the same reason
+            # edit_swiss_result records its policy rather than leaving a bare re-pairing.
+            **({"swiss_policy": swiss_policy.value} if swiss_policy is not None else {}),
+        },
         audit=audit,
     )
-    return b
+    return b, signals

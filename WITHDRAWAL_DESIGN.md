@@ -1,11 +1,9 @@
 # Participant withdrawal — design
 
-**Status: implemented.** Steps 3, 4 and 5 are all **done**: `Participant.withdrawn`,
-`FORFEIT_REMAINING`, `VOID_REMAINING`, `EXPUNGE` and its snapshot, `withdrawal_impact`,
-`reinstate`, and tournament-level `withdraw_participant` + skip-and-promote.
-
-One thing is deliberately still unbuilt: Swiss `reinstate` raises once a later round has been
-paired (see "Still open"). Everything else this document describes exists.
+**Status: implemented, and complete.** `Participant.withdrawn`, `FORFEIT_REMAINING`,
+`VOID_REMAINING`, `EXPUNGE` and its snapshot, `withdrawal_impact`, `reinstate` (including into a
+paired-past Swiss event, via `swiss_policy=`), and tournament-level `withdraw_participant` +
+skip-and-promote. Nothing on this page is outstanding.
 
 A participant who stops competing part-way through: a team folding mid-season, a player dropping
 out of a Swiss event after round 3, an entrant disqualified between phases. The library currently
@@ -162,7 +160,7 @@ class WithdrawalPolicy(Enum):
 
 withdrawal_impact(bracket, participant_id, policy) -> WithdrawalImpact
 withdraw(bracket, participant_id, policy, *, stats=None) -> (Bracket, [UnwindSignal])
-reinstate(bracket, participant_id)                       -> Bracket
+reinstate(bracket, participant_id, *, swiss_policy=None) -> (Bracket, [UnwindSignal])
 
 withdraw_participant(tournament, participant_id, policy, ...) -> (Tournament, [UnwindSignal])
 ```
@@ -260,8 +258,8 @@ bracket bug has nowhere to live.
 
 ## Reinstate — reads the log, not the board
 
-**Built.** TO decisions should be reversible, so `reinstate(bracket, participant_id)` landed with
-step 3 — once the audit log existed to carry what the board could not.
+**Built.** TO decisions should be reversible, so `reinstate` landed with step 3 — once the audit
+log existed to carry what the board could not.
 
 To undo a withdrawal you must know *which matches the withdrawal touched*. Nothing distinguishes
 them:
@@ -292,12 +290,29 @@ hand-set flag is not a record); a match the withdrawal touched has been reported
 (reinstating would clobber the organizer's later correction); or the match is gone entirely,
 because `with_fixtures` rebuilt the tail under it.
 
-**Known gap: Swiss, once a later round is paired.** Reinstating hands an opponent's forfeit win
-back, which moves the standings those rounds were paired from — and no pointer links back to
-them. That is the `SwissEditPolicy` problem again, not a new one, so `reinstate` raises and names
-it. The fix is a `swiss_policy=` parameter with the same shape as `edit_swiss_result`'s; `SWAP`
-would be the odd one out, since there is no pair to trade. Not built: reinstating *before* the
-next pairing works, and that is the common case.
+**Swiss, once a later round is paired — built, and the prediction held.** Reinstating hands an
+opponent's forfeit win back, which moves the standings those rounds were paired from — and no
+pointer links back to them. That is the `SwissEditPolicy` problem again, not a new one, so
+`reinstate` takes a `swiss_policy=` with the same shape as `edit_swiss_result`'s and raises
+without one. `SWAP` is indeed the odd one out and is refused: it trades two entrants' later
+pairings because a result changed hands, but a reinstatement *un-plays* the match rather than
+re-deciding it, so there is no swap to make — and the player coming back has no later pairings to
+trade, having been left out of them. Reinstating *before* the next pairing needs no policy at all,
+and remains the common case.
+
+Two things that had to be got right, neither of which an edit faces:
+
+- **The match returns unplayed, so nothing can be paired from it yet.** `_repair_up_to` already
+  stops at an incomplete frontier — its docstring anticipated this exact caller — so `REGENERATE`
+  drops the later rounds and hands the next `advance_swiss_round` back to the organizer, rather
+  than pairing a round out of an unfinished one.
+- **The flag must be cleared before any re-pairing runs.** The pairing filter skips the withdrawn,
+  so a player still flagged when `REGENERATE_UNPLAYED` re-pairs would be left out of the very
+  round being regenerated to include them — the original bug, reintroduced by its own undo.
+
+`REGENERATE` can destroy rounds that were genuinely played, so `reinstate` returns
+`(Bracket, [UnwindSignal])` like `withdraw`: the convention is that discarded results always come
+back. That is a signature change, taken pre-release where it is cheap.
 
 Note this also settles `withdrawn` as a **bool**: the log carries the "when", so a round number on
 the participant would be a second copy of it.
@@ -395,16 +410,23 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
   order. Pinned by a test rather than left to luck.
 - **Placements.** An entrant who forfeits out places where they were eliminated, and the forfeit is
   recorded on the match (`AdvancementType.FORFEIT`) so the caller can label it.
-
-## Still open
-
+- **Swiss `reinstate` after a later round is paired — built, via `swiss_policy=`.** This was the
+  last thing outstanding, and it turned out to reuse `edit_swiss_result`'s vocabulary wholesale
+  rather than needing the "substantial chess-specific machinery" feared below. Two things differ
+  from an edit, and both were already handled: the match comes back *unplayed* rather than
+  re-decided, so `_repair_up_to` stops at the incomplete frontier and leaves the next
+  `advance_swiss_round` to the organizer (its docstring already anticipated exactly this); and the
+  reinstated player must be un-flagged *before* any re-pairing runs, or the pairing filter leaves
+  them out of the very rounds being regenerated to include them — the original bug, reintroduced
+  by its own undo. `SWAP` is refused: it trades two entrants' later paths when a result changes
+  hands, and there is no new winner to trade for. `REGENERATE` can destroy played rounds, which is
+  why `reinstate` now returns `(Bracket, [UnwindSignal])` like `withdraw` does — the convention is
+  that discarded results always come back.
 - **Byes and parity — no teeth after all.** A withdrawal does flip the parity of an odd-sized
   Swiss field, so the bye moves from the round of withdrawal onward. But the pairing functions
   take the field as an argument and `_bye_recipients` reads it off match history, which the
   withdrawal does not rewrite: a smaller field is simply a field, and "already had a bye" still
   reads true for whoever had one. Pinned by a test.
-- **Swiss `reinstate` after a later round is paired** — raises; see above. The only thing on this
-  page still deliberately unbuilt.
 - **The snapshot and the caller's storage.** `EXPUNGE`'s snapshot is serialized (`_match_to_dict`),
   not deep-copied, because a season *will* be saved between the withdrawal and the change of mind —
   undo that only survives in memory is undo that breaks the moment somebody saves. One trap came

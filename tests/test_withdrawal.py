@@ -1,4 +1,4 @@
-"""Participant withdrawal: the flag, the two policies, the preview, and reinstate.
+"""Participant withdrawal: the flag, the three policies, the preview, and reinstate.
 
 See WITHDRAWAL_DESIGN.md. The headline is that a withdrawn player stops being *scheduled* —
 everything else the policy does is materialized into the matches, so standings keep re-deriving
@@ -329,7 +329,7 @@ def test_a_participant_with_nothing_left_to_play_is_a_noop() -> None:
 def test_reinstating_puts_the_board_back(policy: WithdrawalPolicy) -> None:
     lg = _play_matchweek(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, policy)
-    back = pb.reinstate(b, 3)
+    back, _ = pb.reinstate(b, 3)
 
     assert _board(back) == _board(lg)
     assert not pb.get_participant(back, 3).withdrawn
@@ -345,7 +345,7 @@ def test_reinstating_leaves_the_withdrawal_in_the_history() -> None:
     """The log is append-only: it records what happened, not what is currently true."""
     lg = pb.generate_league(make_participants(4))
     b, _ = pb.withdraw(lg, 3, FORFEIT)
-    b = pb.reinstate(b, 3)
+    b, _ = pb.reinstate(b, 3)
 
     assert [e.op for e in b.events][-2:] == ["withdraw", "reinstate"]
 
@@ -353,9 +353,9 @@ def test_reinstating_leaves_the_withdrawal_in_the_history() -> None:
 def test_a_player_can_withdraw_again_after_being_reinstated() -> None:
     lg = pb.generate_league(make_participants(4))
     b, _ = pb.withdraw(lg, 3, FORFEIT)
-    b = pb.reinstate(b, 3)
+    b, _ = pb.reinstate(b, 3)
     b, _ = pb.withdraw(b, 3, VOID)
-    b = pb.reinstate(b, 3)
+    b, _ = pb.reinstate(b, 3)
 
     assert not pb.get_participant(b, 3).withdrawn
     assert [e.op for e in b.events].count("withdraw") == 2
@@ -371,7 +371,7 @@ def test_reinstating_reads_the_policy_off_the_log_not_the_board() -> None:
     b, _ = pb.withdraw(lg, 3, FORFEIT)
     assert b.events[-1].data["policy"] == "forfeit_remaining"
 
-    back = pb.reinstate(b, 3)
+    back, _ = pb.reinstate(b, 3)
     assert all(m.status is pb.MatchStatus.READY for m in _matches_of(back, 3))
 
 
@@ -382,7 +382,7 @@ def test_a_withdrawal_forfeit_is_undone_but_a_real_no_show_is_kept() -> None:
     lg = pb.report_result(lg, no_show.id, _other(no_show, 3), pb.AdvancementType.FORFEIT)
 
     b, _ = pb.withdraw(lg, 3, FORFEIT)
-    back = pb.reinstate(b, 3)
+    back, _ = pb.reinstate(b, 3)
 
     kept = pb.get_match(back, no_show.id)
     assert kept.advancement_type is pb.AdvancementType.FORFEIT
@@ -415,25 +415,140 @@ def test_reinstating_a_hand_set_flag_is_refused() -> None:
         pb.reinstate(lg, 3)
 
 
-def test_reinstating_into_paired_swiss_rounds_is_refused() -> None:
+def test_reinstating_into_paired_swiss_rounds_is_refused_without_a_policy() -> None:
     """Handing the forfeit win back moves the standings later rounds were paired from, and no
-    pointer links back to them — the SwissEditPolicy problem, not a new one."""
+    pointer links back to them — the SwissEditPolicy problem, not a new one. So it refuses until
+    the organizer says what should become of those rounds, rather than picking for them."""
     b = _swiss_through_round(through=1)
     b, _ = pb.withdraw(b, 3, FORFEIT)
     b = _play_ready(b)
     b = pb.advance_swiss_round(b)
 
-    with pytest.raises(pb.BracketStateError, match="SwissEditPolicy"):
+    with pytest.raises(pb.BracketStateError, match=r"swiss_policy="):
         pb.reinstate(b, 3)
 
 
 def test_reinstating_a_swiss_withdrawal_before_the_next_pairing_works() -> None:
     b = _swiss_through_round(through=1)
     b, _ = pb.withdraw(b, 3, FORFEIT)
-    back = pb.reinstate(b, 3)
+    back, _ = pb.reinstate(b, 3)
 
     assert not pb.get_participant(back, 3).withdrawn
     assert 3 in _paired_ids(back, 2)
+
+
+def test_reinstating_signals_the_forfeits_it_cleared() -> None:
+    """Those results were on the board and are not any more, which is what a signal is for."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    forfeited = {m.id for m in _matches_of(lg, 3) if m.status is pb.MatchStatus.READY}
+    b, _ = pb.withdraw(lg, 3, FORFEIT)
+    _, signals = pb.reinstate(b, 3)
+
+    assert {s.match_id for s in signals} == forfeited
+
+
+# --- Reinstating into a Swiss event that paired on without them ---
+
+
+def _swiss_withdrawn_then_paired(extra_rounds: int = 0) -> Bracket:
+    """Withdraw 3 with round 2 paired, then let the event carry on in their absence."""
+    b = _swiss_through_round(through=1)  # round 1 played, round 2 paired
+    b, _ = pb.withdraw(b, 3, FORFEIT)  # their round-2 match becomes a forfeit
+    b = _play_ready(b)
+    b = pb.advance_swiss_round(b)  # round 3 paired, from a field without them
+    for _ in range(extra_rounds):
+        b = _play_ready(b)
+        if not pb.is_complete(b):
+            b = pb.advance_swiss_round(b)
+    return b
+
+
+def test_keep_leaves_the_later_pairings_exactly_as_they_are() -> None:
+    """The correction only moves the standings; the player rejoins at the next unpaired round."""
+    b = _swiss_withdrawn_then_paired()
+    before = {m.id: (m.participant1_id, m.participant2_id) for m in b.matches if m.round_number == 3}
+
+    back, _ = pb.reinstate(b, 3, swiss_policy=pb.SwissEditPolicy.KEEP)
+
+    after = {m.id: (m.participant1_id, m.participant2_id) for m in back.matches if m.round_number == 3}
+    assert after == before
+    assert 3 not in _paired_ids(back, 3)
+    assert not pb.get_participant(back, 3).withdrawn
+
+
+def test_regenerate_unplayed_pairs_them_back_into_the_trailing_rounds() -> None:
+    """Also pins an ordering trap: the pairing filter skips the withdrawn, so if reinstate did not
+    clear the flag *before* re-pairing, this would regenerate the round and leave them out again —
+    the exact bug the whole withdrawal feature was built to fix, reintroduced by its own undo."""
+    b = _swiss_withdrawn_then_paired(extra_rounds=1)  # round 3 played, round 4 paired
+    played = {m.id: m.winner_id for m in b.matches if m.round_number == 3}
+
+    back, _ = pb.reinstate(b, 3, swiss_policy=pb.SwissEditPolicy.REGENERATE_UNPLAYED)
+
+    assert 3 in _paired_ids(back, 4)
+    assert {m.id: m.winner_id for m in back.matches if m.round_number == 3} == played
+
+
+def test_regenerate_tears_up_the_played_rounds_and_signals_what_it_destroyed() -> None:
+    b = _swiss_withdrawn_then_paired(extra_rounds=1)
+    destroyed = {
+        m.id
+        for m in b.matches
+        if m.round_number == 3 and m.advancement_type is pb.AdvancementType.RESULT
+    }
+    assert destroyed
+
+    back, signals = pb.reinstate(b, 3, swiss_policy=pb.SwissEditPolicy.REGENERATE)
+
+    assert max(m.round_number for m in back.matches) == 2
+    assert destroyed <= {s.match_id for s in signals}
+
+
+def test_the_organizer_finishes_the_round_and_the_event_carries_on() -> None:
+    """A pure unwind leaves the reinstated match unplayed, so nothing can be paired from it yet —
+    reinstate stops there rather than pairing a round out of an unfinished one."""
+    b = _swiss_withdrawn_then_paired()
+    back, _ = pb.reinstate(b, 3, swiss_policy=pb.SwissEditPolicy.REGENERATE)
+    assert max(m.round_number for m in back.matches) == 2
+
+    back = _play_ready(back)
+    back = pb.advance_swiss_round(back)
+
+    assert 3 in _paired_ids(back, 3)
+
+
+def test_swap_has_no_meaning_for_a_reinstatement() -> None:
+    """It trades two entrants' later paths when a result changes hands. Reinstating un-plays the
+    match instead, and the player coming back has no later pairings to trade."""
+    b = _swiss_withdrawn_then_paired()
+    with pytest.raises(pb.BracketStateError, match="SWAP"):
+        pb.reinstate(b, 3, swiss_policy=pb.SwissEditPolicy.SWAP)
+
+
+def test_a_swiss_policy_is_refused_where_nothing_pairs_from_standings() -> None:
+    """Not pedantry: REGENERATE would happily drop every league round after the withdrawal."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, FORFEIT)
+
+    with pytest.raises(pb.BracketStateError, match="only meaningful for a Swiss"):
+        pb.reinstate(b, 3, swiss_policy=pb.SwissEditPolicy.REGENERATE)
+
+
+def test_the_swiss_policy_rides_in_the_log() -> None:
+    """The part a TO would have to explain, so the log carries it rather than a bare re-pairing."""
+    b = _swiss_withdrawn_then_paired()
+    back, _ = pb.reinstate(b, 3, swiss_policy=pb.SwissEditPolicy.REGENERATE)
+
+    assert back.events[-1].op == "reinstate"
+    assert back.events[-1].data["swiss_policy"] == "regenerate"
+
+
+def test_a_reinstatement_that_needed_no_policy_records_none() -> None:
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, FORFEIT)
+    back, _ = pb.reinstate(b, 3)
+
+    assert "swiss_policy" not in back.events[-1].data
 
 
 # --------------------------------------------------------------------------------------
@@ -516,7 +631,7 @@ def test_the_preview_records_nothing() -> None:
 def test_withdrawal_never_invents_a_timestamp() -> None:
     lg = pb.generate_league(make_participants(4))
     b, _ = pb.withdraw(lg, 3, FORFEIT)
-    b = pb.reinstate(b, 3)
+    b, _ = pb.reinstate(b, 3)
 
     assert all(e.audit.at is None for e in b.events)
 
@@ -687,7 +802,7 @@ def test_reinstating_gives_back_the_result_expunge_took() -> None:
     lg = pb.report_result(lg, m.id, beat_them, stats={"runs": (9, 2)})
 
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
-    back = pb.reinstate(b, 3)
+    back, _ = pb.reinstate(b, 3)
 
     restored = pb.get_match(back, m.id)
     assert restored.winner_id == beat_them
@@ -702,7 +817,8 @@ def test_the_snapshot_survives_the_callers_storage() -> None:
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
 
     reloaded = pb.bracket_from_json(pb.bracket_to_json(b))
-    assert _board(pb.reinstate(reloaded, 3)) == _board(lg)
+    back, _ = pb.reinstate(reloaded, 3)
+    assert _board(back) == _board(lg)
 
 
 def test_restored_stat_keys_come_back_as_participant_ids_not_strings() -> None:
@@ -714,7 +830,7 @@ def test_restored_stat_keys_come_back_as_participant_ids_not_strings() -> None:
     lg = pb.report_result(lg, m.id, _other(m, 3), stats={"runs": (9, 2)})
 
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
-    back = pb.reinstate(pb.bracket_from_json(pb.bracket_to_json(b)), 3)
+    back, _ = pb.reinstate(pb.bracket_from_json(pb.bracket_to_json(b)), 3)
 
     assert all(isinstance(k, int) for k in pb.get_match(back, m.id).stats["runs"])
 
@@ -722,7 +838,7 @@ def test_restored_stat_keys_come_back_as_participant_ids_not_strings() -> None:
 def test_an_expunged_team_can_withdraw_again_after_being_reinstated() -> None:
     lg = _play_matchweek(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
-    b = pb.reinstate(b, 3)
+    b, _ = pb.reinstate(b, 3)
     b, _ = pb.withdraw(b, 3, FORFEIT)
 
     assert pb.get_participant(b, 3).withdrawn
@@ -784,8 +900,13 @@ def test_two_expunged_teams_can_each_be_reinstated() -> None:
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
     b, _ = pb.withdraw(b, 5, EXPUNGE)
 
-    assert _board(pb.reinstate(pb.reinstate(b, 5), 3)) == _board(lg)
-    assert _board(pb.reinstate(pb.reinstate(b, 3), 5)) == _board(lg)
+    five_first, _ = pb.reinstate(b, 5)
+    five_first, _ = pb.reinstate(five_first, 3)
+    three_first, _ = pb.reinstate(b, 3)
+    three_first, _ = pb.reinstate(three_first, 5)
+
+    assert _board(five_first) == _board(lg)
+    assert _board(three_first) == _board(lg)
 
 
 # --------------------------------------------------------------------------------------
@@ -963,7 +1084,7 @@ def test_a_tournament_withdrawal_is_reinstatable_on_the_phase_bracket() -> None:
     t = _season_playoffs()
     t, _ = pb.withdraw_participant(t, 2, FORFEIT)
 
-    back = pb.reinstate(t.phases[0].brackets[0], 2)
+    back, _ = pb.reinstate(t.phases[0].brackets[0], 2)
     assert not pb.get_participant(back, 2).withdrawn
 
 

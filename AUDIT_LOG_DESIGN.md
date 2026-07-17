@@ -280,7 +280,10 @@ additive and an old payload loads as an empty history, which is exactly right.
 
 ## Open questions
 
-None outstanding. `reinstate` and `EXPUNGE` will raise their own — see WITHDRAWAL_DESIGN.md.
+None outstanding. `reinstate` and `EXPUNGE` did raise their own, and both are answered in
+WITHDRAWAL_DESIGN.md: the log is what `reinstate` reads to know which matches a withdrawal
+touched, and it answers *before* the board is consulted, because an expunged participant is
+supposed to be missing from it.
 
 ## Order
 

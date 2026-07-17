@@ -276,7 +276,20 @@ comes back off a snapshot on the event, results and game logs intact, and that s
 saved and reloaded, because reversibility that only worked in memory would not be reversibility:
 
 ```python
-bracket = pb.reinstate(bracket, team, audit=pb.Audit(by="matt"))
+bracket, signals = pb.reinstate(bracket, team, audit=pb.Audit(by="matt"))
+```
+
+Reinstating into a **Swiss** event whose later rounds are already paired needs one more decision
+from you, and refuses without it: those rounds were paired from standings that the returning
+forfeit win moves, and from a field this player was not in. It is the same call, and the same
+vocabulary, as `edit_swiss_result` — `KEEP` leaves them be and the player rejoins at the next
+unpaired round; `REGENERATE_UNPLAYED` re-pairs the trailing rounds nobody has played yet, with
+them back in; `REGENERATE` tears up every round after the withdrawal and hands back what it
+destroyed as signals. (`SWAP` is refused: it trades two entrants' later paths when a result
+changes hands, and reinstating un-plays the match rather than re-deciding it.)
+
+```python
+bracket, signals = pb.reinstate(bracket, player, swiss_policy=pb.SwissEditPolicy.REGENERATE_UNPLAYED)
 ```
 
 In a multi-stage tournament, withdraw from the tournament instead: it applies the policy to the

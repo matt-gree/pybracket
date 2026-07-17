@@ -55,8 +55,12 @@ for logic, do not modify.
 - A league with divisions is **one bracket with division labels** (not separate per-group
   brackets), so cross-division games can span divisions; per-division tables filter that bracket.
 - **Swiss pairings are not repaired silently.** Later Swiss rounds are paired *from standings*,
-  which no next-match pointer links back to, so an unwind cannot cascade into them. Correcting a
-  paired-past Swiss result raises unless the caller supplies a `SwissEditPolicy`.
+  which no next-match pointer links back to, so an unwind cannot cascade into them. Anything that
+  moves a paired-past Swiss result raises unless the caller supplies a `SwissEditPolicy` — both
+  `edit_swiss_result` and `reinstate(..., swiss_policy=)`. Reinstating differs from an edit in two
+  ways that any third caller will also hit: the match comes back *unplayed*, so nothing can be
+  paired from it until the organizer replays it (`_repair_up_to` stops at an incomplete frontier
+  by design), and `SWAP` is meaningless without a new winner to trade paths for.
 - **Every bracket carries an append-only history** (`Bracket.events`) — one event per public
   operation call, never one per match touched. Who/when/why are the caller's, passed as an
   `Audit`; the library has no clock and never invents a timestamp, so operations stay pure and a
@@ -129,11 +133,11 @@ changes. All six are implemented; each names anything it left deliberately unbui
   never calls a clock (it could not then record a season that already happened) and treats the
   actor id as opaque — no roles, no permissions. An event snapshots only what the engine cannot
   re-derive, which today is `EXPUNGE` and nothing else.
-- [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — `Participant.withdrawn`, all three policies
-  (`FORFEIT_REMAINING`/`VOID_REMAINING`/`EXPUNGE`), `withdrawal_impact`, `reinstate`, and
-  tournament-level `withdraw_participant` + skip-and-promote; the Swiss re-pairing bug and the
-  qualification leak they existed to fix are both gone. Still deliberately unbuilt: Swiss
-  `reinstate` raises once a later round is paired.
+- [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *complete.* `Participant.withdrawn`, all three
+  policies (`FORFEIT_REMAINING`/`VOID_REMAINING`/`EXPUNGE`), `withdrawal_impact`, `reinstate`
+  (including into a paired-past Swiss event, via `swiss_policy=`), and tournament-level
+  `withdraw_participant` + skip-and-promote; the Swiss re-pairing bug and the qualification leak
+  they existed to fix are both gone.
 
 ## Conventions
 
