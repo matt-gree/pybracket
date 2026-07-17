@@ -352,23 +352,20 @@ def _normalize_stats(
     return out
 
 
-def report_result(
+def _report_result_unrecorded(
     bracket: Bracket,
     match_id: int,
     winner_id: Any,
     advancement_type: AdvancementType = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
-    audit: Audit | None = None,
 ) -> Bracket:
-    """Report a match result directly, returning a new bracket with the result advanced.
+    """``report_result`` without the history entry — for callers that record their own act.
 
-    The match-level shortcut: records the decisive outcome with no per-game log. Optional
-    ``stats`` are stored on ``Match.stats`` (same per-id shape as ``report_game``). To track
-    each game of a best-of-N series, use ``report_game`` instead.
-
-    ``metadata`` is scratch stored on the *match*; ``audit`` is who/when/why for the *act*, and
-    lands in the bracket's history. See AUDIT_LOG_DESIGN.md.
+    The Swiss edit family re-reports a corrected result as one step of a larger operation the
+    caller actually asked for (``edit_swiss_result`` with a policy). Recording ``report_result``
+    there would claim an act nobody performed and bury the policy that did the interesting damage.
+    Same split as ``_unwind_result_unguarded``, for the same reason.
     """
     _require_not_draft(bracket)
     if advancement_type not in REAL_RESULTS:
@@ -405,13 +402,38 @@ def report_result(
     if stats is not None:
         m.stats = _normalize_stats(stats, m.participant1_id, m.participant2_id)
     _settle_match_outcome(b, m, winner_id, loser_id, advancement_type, matches)
+    return b
+
+
+def report_result(
+    bracket: Bracket,
+    match_id: int,
+    winner_id: Any,
+    advancement_type: AdvancementType = AdvancementType.RESULT,
+    metadata: dict[str, Any] | None = None,
+    stats: dict[str, Any] | None = None,
+    audit: Audit | None = None,
+) -> Bracket:
+    """Report a match result directly, returning a new bracket with the result advanced.
+
+    The match-level shortcut: records the decisive outcome with no per-game log. Optional
+    ``stats`` are stored on ``Match.stats`` (same per-id shape as ``report_game``). To track
+    each game of a best-of-N series, use ``report_game`` instead.
+
+    ``metadata`` is scratch stored on the *match*; ``audit`` is who/when/why for the *act*, and
+    lands in the bracket's history. See AUDIT_LOG_DESIGN.md.
+    """
+    b = _report_result_unrecorded(
+        bracket, match_id, winner_id, advancement_type, metadata, stats
+    )
+    m = _require_match(b, match_id)
     record(
         b,
         "report_result",
         target=match_id,
         data={
-            "winner_id": winner_id,
-            "loser_id": loser_id,
+            "winner_id": m.winner_id,
+            "loser_id": m.loser_id,
             "advancement_type": advancement_type.value,
         },
         audit=audit,

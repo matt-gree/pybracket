@@ -69,6 +69,10 @@ for logic, do not modify.
   (`unwind_result`, `report_result`). "One event per operation call" is *per log*. A phase
   bracket's origin is always `phase_build`, never a `generate_*` — nobody called
   `generate_double_elim`; the tournament built the phase (`_stamp_origin`).
+- **A public op built out of other public ops must not record theirs** (same log). Call the
+  non-recording internal instead: `_report_result_unrecorded`, `_advance_round_unrecorded`,
+  `_unwind_result_unguarded`. This is what keeps `edit_swiss_result` one event carrying its
+  `SwissEditPolicy`, rather than a bare `report_result` plus an `advance_swiss_round` nobody called.
 - **Serialized payloads are versioned.** `bracket_to_dict` / `tournament_to_dict` stamp
   `schema_version` (`utils/serialization.py`). Bump `SCHEMA_VERSION` whenever a change would make
   an older stored payload load *wrong* — a renamed or removed key, or a changed meaning — and not
@@ -104,8 +108,8 @@ changes. The first four are implemented; the last two are **proposed, and not bu
 - [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *partially implemented.* Append-only history on
   every bracket and tournament, one event per operation call. Who/when/why ride along in a
   caller-supplied `Audit`: the library never calls a clock (it could not then record a season that
-  already happened) and treats the actor id as opaque — no roles, no permissions. Still open: the
-  Swiss edit family records nothing, and `reinstate`/`EXPUNGE` are unbuilt.
+  already happened) and treats the actor id as opaque — no roles, no permissions. `reinstate` and
+  `EXPUNGE`'s snapshot are unbuilt; everything else records.
 - [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *proposed.* Participant withdrawal and the
   caller-owned `WithdrawalPolicy`. Note the live bug it names: `advance_swiss_round` pairs from
   `bracket.participants` unconditionally, so a withdrawn player is paired into every later round.

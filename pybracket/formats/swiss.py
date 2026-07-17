@@ -9,9 +9,9 @@ from typing import Any
 from ..advancement.engine import (
     REAL_RESULTS,
     UnwindSignal,
+    _report_result_unrecorded,
     _unwind_game_unguarded,
     _unwind_result_unguarded,
-    report_result,
     settle_initial,
 )
 from ..errors import BracketStateError, MatchNotFoundError, SwissRoundIncompleteError
@@ -157,8 +157,13 @@ def generate_swiss(
     return bracket
 
 
-def advance_swiss_round(bracket: Bracket) -> Bracket:
-    """Generate the next Swiss round's pairings. Raises if the current round is incomplete."""
+def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
+    """``advance_swiss_round`` without the history entry.
+
+    The edit policies re-pair by looping this. That re-pairing is a *consequence* of the one
+    decision the caller made (edit with REGENERATE), not a series of acts they performed, so it
+    must not litter the log with ``advance_swiss_round`` entries nobody asked for.
+    """
     if bracket.format != "swiss":
         raise BracketStateError("advance_swiss_round() requires a Swiss bracket.")
     if bracket.state is BracketState.DRAFT:
@@ -209,6 +214,13 @@ def advance_swiss_round(bracket: Bracket) -> Bracket:
         b.matches, b.rounds, id_gen, current_round + 1, pairings, bye_id, total_rounds
     )
     settle_initial(b)
+    return b
+
+
+def advance_swiss_round(bracket: Bracket, *, audit: Audit | None = None) -> Bracket:
+    """Generate the next Swiss round's pairings. Raises if the current round is incomplete."""
+    b = _advance_round_unrecorded(bracket)
+    record(b, "advance_swiss_round", data={"round_number": _max_round(b)}, audit=audit)
     return b
 
 
@@ -294,7 +306,7 @@ def _repair_up_to(b: Bracket, target_round: int) -> Bracket:
             for m in b.matches
         ):
             break
-        b = advance_swiss_round(b)
+        b = _advance_round_unrecorded(b)
     return b
 
 
@@ -422,7 +434,7 @@ def swiss_edit_impact(
     conflicts: list[str] = []
     if new_winner_id is not None:
         probe, _ = _unwind_result_unguarded(bracket, match_id)
-        probe = report_result(probe, match_id, new_winner_id)
+        probe = _report_result_unrecorded(probe, match_id, new_winner_id)
 
         regen, _ = _apply_edit_policy(
             copy.deepcopy(probe), r, SwissEditPolicy.REGENERATE, _entrants(m)
@@ -447,10 +459,17 @@ def _entrants(m: Match) -> tuple[Any, Any]:
     return (m.participant1_id, m.participant2_id)
 
 
+def _cascade(signals: list[UnwindSignal], match_id: int) -> list[int]:
+    """The other matches an edit disturbed — the consequence, kept in the one event's data."""
+    return [s.match_id for s in signals if s.match_id not in (match_id, -1)]
+
+
 def unwind_swiss_result(
     bracket: Bracket,
     match_id: int,
     policy: SwissEditPolicy,
+    *,
+    audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Clear a Swiss result, applying ``policy`` to the rounds already paired after it.
 
@@ -463,13 +482,19 @@ def unwind_swiss_result(
     round_number = m.round_number
     b, signals = _unwind_result_unguarded(bracket, match_id)
     b, extra = _apply_edit_policy(b, round_number, policy, pair)
-    return b, signals + extra
+    signals = signals + extra
+    record(b, "unwind_swiss_result", target=match_id,
+           data={"policy": policy.value, "cascaded": _cascade(signals, match_id)},
+           audit=audit)
+    return b, signals
 
 
 def unwind_swiss_game(
     bracket: Bracket,
     match_id: int,
     policy: SwissEditPolicy,
+    *,
+    audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Pop the last game of a Swiss series, applying ``policy`` to rounds paired after it.
 
@@ -482,10 +507,14 @@ def unwind_swiss_game(
     round_number = m.round_number
     decided = m.status is MatchStatus.COMPLETED
     b, signals = _unwind_game_unguarded(bracket, match_id)
-    if not decided:
-        return b, signals
-    b, extra = _apply_edit_policy(b, round_number, policy, pair)
-    return b, signals + extra
+    if decided:
+        b, extra = _apply_edit_policy(b, round_number, policy, pair)
+        signals = signals + extra
+    record(b, "unwind_swiss_game", target=match_id,
+           data={"policy": policy.value if decided else None,
+                 "cascaded": _cascade(signals, match_id)},
+           audit=audit)
+    return b, signals
 
 
 def edit_swiss_result(
@@ -496,6 +525,8 @@ def edit_swiss_result(
     advancement_type: AdvancementType = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
+    *,
+    audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Correct a reported Swiss result, applying ``policy`` to the rounds paired after it.
 
@@ -508,6 +539,11 @@ def edit_swiss_result(
     pair = _entrants(m)
     round_number = m.round_number
     b, signals = _unwind_result_unguarded(bracket, match_id)
-    b = report_result(b, match_id, new_winner_id, advancement_type, metadata, stats)
+    b = _report_result_unrecorded(b, match_id, new_winner_id, advancement_type, metadata, stats)
     b, extra = _apply_edit_policy(b, round_number, policy, pair)
-    return b, signals + extra
+    signals = signals + extra
+    record(b, "edit_swiss_result", target=match_id,
+           data={"policy": policy.value, "new_winner_id": new_winner_id,
+                 "cascaded": _cascade(signals, match_id)},
+           audit=audit)
+    return b, signals

@@ -3,7 +3,7 @@ from __future__ import annotations
 import pybracket as pb
 import pytest
 
-from tests.helpers import make_participants, simulate
+from tests.helpers import lower_seed_wins, make_participants, simulate
 
 
 def _ops(subject: pb.Bracket | pb.Tournament) -> list[str]:
@@ -352,3 +352,109 @@ def test_a_tournament_payload_without_events_loads_as_an_empty_history() -> None
     data = pb.tournament_to_dict(t)
     del data["events"]
     assert pb.tournament_from_dict(data).events == []
+
+
+# --------------------------------------------------------------------------------------
+# Swiss: the repair policy is the part worth recording
+# --------------------------------------------------------------------------------------
+
+
+def _swiss_paired_past(n: int = 8, rounds: int = 3, through: int = 1) -> pb.Bracket:
+    """An n-player Swiss played to chalk for `through` rounds, with the next round paired."""
+    b = pb.generate_swiss(make_participants(n), rounds=rounds)
+    for _ in range(through):
+        for m in pb.get_ready_matches(b):
+            b = pb.report_result(b, m.id, lower_seed_wins(b, m))
+        if max(x.round_number for x in b.matches) < rounds:
+            b = pb.advance_swiss_round(b)
+    return b
+
+
+def _round1_match(b: pb.Bracket) -> pb.Match:
+    return next(m for m in b.matches if m.round_number == 1 and m.winner_id is not None)
+
+
+def test_pairing_the_next_swiss_round_records() -> None:
+    b = pb.generate_swiss(make_participants(8), rounds=3)
+    for m in pb.get_ready_matches(b):
+        b = pb.report_result(b, m.id, lower_seed_wins(b, m))
+    b = pb.advance_swiss_round(b, audit=pb.Audit(by="matt"))
+
+    assert _ops(b)[-1] == "advance_swiss_round"
+    assert b.events[-1].data["round_number"] == 2
+    assert b.events[-1].audit.by == "matt"
+
+
+def test_a_swiss_edit_records_the_policy_that_repaired_the_rounds() -> None:
+    """The policy is the whole point: it is what a TO would have to explain afterwards.
+
+    Before this, edit_swiss_result left a bare "report_result" — the correction was visible but
+    the REGENERATE that threw away two paired rounds was not.
+    """
+    b = _swiss_paired_past()
+    m = _round1_match(b)
+    loser = m.participant2_id if m.winner_id == m.participant1_id else m.participant1_id
+    b, _ = pb.edit_swiss_result(
+        b, m.id, loser, pb.SwissEditPolicy.REGENERATE, audit=pb.Audit(by="matt")
+    )
+
+    assert _ops(b)[-1] == "edit_swiss_result"
+    assert b.events[-1].target == m.id
+    assert b.events[-1].data["policy"] == "regenerate"
+    assert b.events[-1].data["new_winner_id"] == loser
+    assert b.events[-1].audit.by == "matt"
+
+
+def test_a_swiss_edit_is_one_event_however_much_it_repairs() -> None:
+    """The same trap as the unwind cascade, one layer down.
+
+    REGENERATE drops the stale rounds and re-pairs by looping advance_swiss_round, which is itself
+    a recording public op; the corrected result goes back on via report_result, another one. Both
+    are *consequences* of the single decision the caller made, so neither may appear as an act
+    they performed — the policy event is the whole record.
+    """
+    b = _swiss_paired_past(rounds=4, through=3)
+    m = _round1_match(b)
+    loser = m.participant2_id if m.winner_id == m.participant1_id else m.participant1_id
+    before = len(b.events)
+    advances = _ops(b).count("advance_swiss_round")
+
+    b, _ = pb.edit_swiss_result(b, m.id, loser, pb.SwissEditPolicy.REGENERATE)
+
+    # Rounds 3-4 are dropped and round 2 re-paired; the repair stops at the first round it cannot
+    # pair from a complete frontier, which is why the tail waits for round 2 to be played.
+    assert max(x.round_number for x in b.matches) == 2
+    assert _ops(b)[before:] == ["edit_swiss_result"]
+    assert _ops(b).count("advance_swiss_round") == advances
+
+
+def test_unwinding_a_swiss_result_records_the_policy() -> None:
+    b = _swiss_paired_past()
+    m = _round1_match(b)
+    b, _ = pb.unwind_swiss_result(b, m.id, pb.SwissEditPolicy.KEEP)
+
+    assert _ops(b)[-1] == "unwind_swiss_result"
+    assert b.events[-1].data["policy"] == "keep"
+
+
+def test_unwinding_a_swiss_game_records_the_policy() -> None:
+    b = pb.set_best_of(pb.generate_swiss(make_participants(8), rounds=3), 3)
+    for m in pb.get_ready_matches(b):
+        w = lower_seed_wins(b, m)
+        b = pb.report_game(b, m.id, w)
+        b = pb.report_game(b, m.id, w)
+    b = pb.advance_swiss_round(b)
+
+    m = _round1_match(b)
+    b, _ = pb.unwind_swiss_game(b, m.id, pb.SwissEditPolicy.KEEP)
+    assert _ops(b)[-1] == "unwind_swiss_game"
+
+
+def test_previewing_a_swiss_edit_records_nothing() -> None:
+    """swiss_edit_impact probes each policy on throwaway copies; a preview is not an act."""
+    b = _swiss_paired_past()
+    m = _round1_match(b)
+    loser = m.participant2_id if m.winner_id == m.participant1_id else m.participant1_id
+    before = list(b.events)
+    pb.swiss_edit_impact(b, m.id, loser)
+    assert b.events == before

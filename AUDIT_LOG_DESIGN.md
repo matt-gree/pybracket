@@ -1,8 +1,8 @@
 # Audit log — design
 
 **Status: partially implemented.** `Audit`, `Event`, `Bracket.events`, `Tournament.events`,
-serialization, and recording on every bracket-level and phase-level operation are **done**.
-`reinstate` and `EXPUNGE`'s snapshot are **not** — see the order at the bottom.
+serialization, and recording on every operation on the list below are **done**. `reinstate` and
+`EXPUNGE`'s snapshot are **not** — see the order at the bottom.
 
 An append-only record of what has happened to a bracket. Prompted by
 [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md), where reversing a withdrawal turned out to need
@@ -166,6 +166,25 @@ Note this rule is about **history breadth**, and is deliberately separate from t
 below, which is about **undo depth**. Per-game events are not a second copy of `Match.games`: the
 games are the board, and the events are who put them there.
 
+### The composition trap: a public op that calls another public op
+
+The rule says one event per public *call*, so an operation built out of other public operations
+must not record theirs. `edit_swiss_result` re-reports the corrected result via `report_result` and
+re-pairs by looping `advance_swiss_round` — both recording ops — so left alone it would log a bare
+`report_result` and an `advance_swiss_round` nobody called, while the `SwissEditPolicy` that threw
+away two paired rounds went unrecorded. Exactly backwards: the policy is the part a TO would have
+to explain.
+
+The fix is a non-recording internal beside each recording public one — `_report_result_unrecorded`,
+`_advance_round_unrecorded`, alongside the older `_unwind_result_unguarded` — with the public
+wrapper doing nothing but delegating and recording. Any future op assembled from public ops needs
+the same treatment.
+
+This is the same distinction as the unwind cascade, one layer down: the re-pairing is a
+*consequence* of one decision, not a series of acts. The multi-stage case is **not** an exception
+to it — `edit_phase_result` does leave `unwind_result` + `report_result` on the bracket, but those
+land in a *different log* from the `edit_phase_result` event, and the rule is per log.
+
 **The trap: most transforms regenerate rather than mutate.** `_rebuild_league` calls
 `generate_league`, which returns a *fresh* `Bracket` with an empty `events` list — so the history
 would be silently dropped by exactly the operations that most need recording. Same class of bug as
@@ -261,12 +280,7 @@ additive and an old payload loads as an empty history, which is exactly right.
 
 ## Open questions
 
-- **The Swiss edit family does not record.** `advance_swiss_round`, `edit_swiss_result`,
-  `unwind_swiss_result`, and `unwind_swiss_game` take no `audit=` and append no event of their own,
-  though they are on the op list above. `edit_swiss_result` calls the public `report_result`, so the
-  bracket log ends up with a bare `report_result` and no trace of the policy that repaired the
-  later rounds — which is exactly the part a TO would need to explain. A step-1 gap, found while
-  wiring step 2.
+None outstanding. `reinstate` and `EXPUNGE` will raise their own — see WITHDRAWAL_DESIGN.md.
 
 ## Order
 
@@ -275,7 +289,8 @@ additive and an old payload loads as an empty history, which is exactly right.
    regenerate-drops-the-log trap was pinned with a test first, and it caught all four transform
    paths.
 2. ~~`Tournament.events` and the phase operations.~~ **Done.** Settled the `phase_build` origin
-   and `advance_phase`'s two events; found the Swiss gap above.
-3. The Swiss edit family records, closing that gap.
+   and `advance_phase`'s two events; found the Swiss gap below.
+3. ~~The Swiss edit family records, closing that gap.~~ **Done**, and it surfaced the composition
+   trap above — the log now carries the `SwissEditPolicy`, which was the point.
 4. Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.
 5. `EXPUNGE` and its snapshot, last, as already planned.
