@@ -1093,3 +1093,39 @@ def test_the_tournament_never_invents_a_timestamp() -> None:
     t, _ = pb.withdraw_participant(t, 2, VOID)
 
     assert all(e.audit.at is None for e in t.events)
+
+
+def test_expunge_cleans_division_roster_and_reads_still_work() -> None:
+    # Struck from the competition means struck from config["divisions"] too: a ghost entry
+    # there was a KeyError in division_standings and in phase_results(group=) qualification.
+    lg = pb.generate_league(make_participants(6), divisions=2)
+    lg2, _ = pb.withdraw(lg, 6, WithdrawalPolicy.EXPUNGE)
+    assert 6 not in pb.league_divisions(lg2)[1]
+    assert [s.participant_id for s in pb.division_standings(lg2, 1)] == [2, 3]
+
+
+def test_expunge_reinstate_restores_division_slot_across_a_save() -> None:
+    lg = pb.generate_league(make_participants(6), divisions=2)
+    before = pb.league_divisions(lg)[1]
+    lg2, _ = pb.withdraw(lg, 6, WithdrawalPolicy.EXPUNGE)
+    # Reversibility must survive persistence, so round-trip the withdrawn state first.
+    lg2 = pb.bracket_from_json(pb.bracket_to_json(lg2))
+    lg3, _ = pb.reinstate(lg2, 6)
+    assert pb.league_divisions(lg3)[1] == before
+    assert [s.participant_id for s in pb.division_standings(lg3, 1)] == [2, 3, 6]
+
+
+def test_tournament_expunge_leaves_group_results_readable() -> None:
+    t = pb.generate_tournament(
+        make_participants(6),
+        phases=[
+            pb.PhaseSpec("season", "league", groups=2),
+            pb.PhaseSpec(
+                "cut",
+                "single_elim",
+                entrants=pb.Qualification(sources=pb.top_of_each_group("season", 1)),
+            ),
+        ],
+    )
+    t2, _ = pb.withdraw_participant(t, 6, WithdrawalPolicy.EXPUNGE)
+    assert [r.participant_id for r in pb.phase_results(t2, "season", group=1)] == [2, 3]

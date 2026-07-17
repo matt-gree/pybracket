@@ -217,6 +217,19 @@ def _restore(b: Bracket, snap: dict[str, Any]) -> None:
         if add:
             r.match_ids = sorted({*r.match_ids, *add})
 
+    # Put them back on their division roster, re-sorting by seed to reproduce the snake-dealt
+    # order regardless of how many expunges interleaved. An absent key or already-present id
+    # means the snapshot predates the roster cleanup (a payload written by an older pybracket,
+    # whose expunge left the roster untouched) — nothing to restore then.
+    division = snap.get("division")
+    rosters = b.config.get("divisions")
+    if division is not None and rosters:
+        d = int(division)
+        if d < len(rosters) and p.id not in rosters[d]:
+            seed_of = {x.id: x.seed for x in b.participants}
+            rosters[d].append(p.id)
+            rosters[d].sort(key=lambda x: seed_of.get(x, 0))
+
 
 def _apply_expunge(
     b: Bracket, pid: Any, stats: dict[str, Any] | None
@@ -255,6 +268,22 @@ def _apply_expunge(
     for r in b.rounds:
         r.match_ids = [x for x in r.match_ids if x not in gone]
     b.participants = [p for p in b.participants if p.id != pid]
+
+    # A divisioned league also names them in config["divisions"], and every division read-model
+    # (division_standings, phase_results(group=), qualification) resolves ids through that roster
+    # — a ghost entry there is a KeyError in the standings sort. Struck from the competition means
+    # struck from the roster too; the snapshot records which division they sat in so reinstate can
+    # put them back. (Which division, not which slot: two overlapping expunges shift each other's
+    # positions, and rosters are seed-ordered anyway — snake assignment deals ascending — so
+    # membership plus a seed sort restores the original order without positional bookkeeping.)
+    rosters = b.config.get("divisions")
+    if rosters:
+        for d, roster in enumerate(rosters):
+            if pid in roster:
+                snapshot["division"] = d
+                roster.remove(pid)
+                break
+
     _recompute(b, compute_occupant_counts(b))
     return b, signals, ids, {"snapshot": snapshot}
 

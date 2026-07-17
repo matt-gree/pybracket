@@ -92,6 +92,9 @@ for logic, do not modify.
 - **`EXPUNGE` is league/round-robin only, and its event carries a snapshot.** Those two formats
   have no next-match pointers, so nothing was ever resolved from the results being erased — which
   is the whole reason the scope is what it is, and why no unwind pass is needed before deleting.
+  Removal means *everywhere the board names them*: participants, matches, rounds, **and the
+  division roster in `config["divisions"]`** (every division read-model resolves ids through it).
+  The snapshot records the division index; reinstate restores membership and re-sorts by seed.
   The snapshot is what `reinstate` restores from (the board keeps nothing to recompute), and it is
   *serialized*, not deep-copied: the caller owns persistence, so undo must survive a save. **The
   trap: `_coerce_bracket_stat_ids` walks `bracket.matches` on load, never `bracket.events`** — so

@@ -435,6 +435,13 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
   coercion on restore, reinstating a saved league puts back `{"runs": {"1": 9.0}}` against
   participant `1`, and every stat tiebreaker silently reads zero. Anything else that ever parks
   board state in an event inherits this.
+- **The division roster is part of the board.** A divisioned league also names the participant in
+  `config["divisions"]`, which every division read-model (`division_standings`,
+  `phase_results(group=)`, qualification) resolves ids through — so `EXPUNGE` strikes them from
+  their roster too, and the snapshot records the division *index* (not a slot: two overlapping
+  expunges shift each other's positions, and snake-dealt rosters are seed-ordered, so reinstate
+  restores membership and re-sorts by seed). A snapshot without the key predates this cleanup and
+  restores membership-only, which is right for those payloads: their expunge never left the roster.
 
 ## Proposed order
 
