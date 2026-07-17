@@ -185,6 +185,10 @@ def _check_invariants(b: pb.Bracket) -> None:
     assert again == data, "serialization round-trip must be lossless"
     assert [e.seq for e in b.events] == list(range(1, len(b.events) + 1))
     pb.get_standings(b)
+    if b.format == "league":
+        pb.league_schedule(b)
+        for d in range(len(b.config.get("divisions") or [])):
+            pb.division_standings(b, d)
     if pb.is_complete(b):
         pb.get_placements(b)
 
@@ -223,3 +227,98 @@ def test_random_walk_invariants_all_formats() -> None:
         ]:
             b = _random_walk(build(), rng, allow_unwind)
             _check_invariants(b)
+
+
+# --------------------------------------------------------------------------------------
+# Lifecycle random walk: the full organizer's season. Results, unwinds, withdrawals under
+# every policy (including EXPUNGE and its snapshot), and reinstatements, interleaved at
+# random — the policy interactions fuzzed the way plain results are above.
+# --------------------------------------------------------------------------------------
+
+
+def _lifecycle_walk(b: pb.Bracket, rng: random.Random) -> pb.Bracket:
+    withdrawn: list[int] = []
+    steps = 0
+    while not pb.is_complete(b):
+        steps += 1
+        assert steps < 500, "lifecycle walk did not terminate"
+        roll = rng.random()
+        active = [p.id for p in b.participants if not p.withdrawn]
+        if roll < 0.10 and len(active) > 3:
+            pid = rng.choice(active)
+            policy = rng.choice(list(pb.WithdrawalPolicy))
+            pb.withdrawal_impact(b, pid, policy)  # the preview must never crash
+            b, _ = pb.withdraw(b, pid, policy)
+            withdrawn.append(pid)
+        elif roll < 0.18 and withdrawn:
+            pid = withdrawn.pop(rng.randrange(len(withdrawn)))
+            b, _ = pb.reinstate(b, pid)
+        else:
+            ready = pb.get_ready_matches(b)
+            if not ready:
+                continue  # everything settled by policy; completeness decides on re-entry
+            m = rng.choice(ready)
+            winner = rng.choice([m.participant1_id, m.participant2_id])
+            b = pb.report_result(
+                b, m.id, winner, stats={"runs": (rng.randint(0, 9), rng.randint(0, 9))}
+            )
+            if rng.random() < 0.15:
+                b, _ = pb.unwind_result(b, m.id)
+        _check_invariants(b)
+    return b
+
+
+def test_lifecycle_walk_league_and_round_robin() -> None:
+    for seed in (3, 11, 42):
+        rng = random.Random(seed)
+        for build in [
+            lambda: pb.generate_league(make_participants(6), divisions=2),
+            lambda: pb.generate_round_robin(make_participants(6)),
+        ]:
+            b = _lifecycle_walk(build(), rng)
+            _check_invariants(b)
+
+
+# --------------------------------------------------------------------------------------
+# Swiss corrections: complete an event, then apply every edit policy to an early result
+# and replay whatever the policy reopened. The impact preview runs first, as a TO would.
+# --------------------------------------------------------------------------------------
+
+
+def test_swiss_edit_every_policy_then_replay() -> None:
+    rng = random.Random(7)
+    done = _random_walk(pb.generate_swiss(make_participants(8), rounds=3), rng, False)
+    first = next(m for m in done.matches if m.round_number == 1 and m.winner_id is not None)
+    for policy in pb.SwissEditPolicy:
+        pb.swiss_edit_impact(done, first.id, first.loser_id)
+        edited, _ = pb.edit_swiss_result(done, first.id, first.loser_id, policy)
+        _check_invariants(edited)
+        finished = _random_walk(edited, rng, False)
+        _check_invariants(finished)
+        assert pb.get_match(finished, first.id).winner_id == first.loser_id
+
+
+# --------------------------------------------------------------------------------------
+# The signup window: a DRAFT league reshaped as entrants arrive and scratch, then
+# published and played out — one unbroken history across every regenerate.
+# --------------------------------------------------------------------------------------
+
+
+def test_draft_signup_walk_then_full_season() -> None:
+    b = pb.generate_league(make_participants(4), state=pb.BracketState.DRAFT)
+    for n in (5, 6, 8):  # three more sign up...
+        b = pb.with_participants(b, make_participants(n))
+        assert b.state is pb.BracketState.DRAFT
+        _check_invariants(b)
+    b = pb.with_participants(b, make_participants(7))  # ...and one scratches
+    b = pb.publish_bracket(b)
+    b = _random_walk(b, random.Random(5), allow_unwind=True)
+    assert pb.is_complete(b)
+    assert [e.op for e in b.events[:6]] == [
+        "generate_league",
+        "with_participants",
+        "with_participants",
+        "with_participants",
+        "with_participants",
+        "publish_bracket",
+    ]
