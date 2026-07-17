@@ -64,20 +64,21 @@ class SwissEditPolicy(Enum):
 
 
 class WithdrawalPolicy(Enum):
-    """What happens to a withdrawn participant's matches that have not been played.
+    """What happens to a withdrawn participant's record when they stop competing.
 
     A team folding mid-season leaves a table where they played 12 of 18 games and everyone else
     played 18. Real competitions answer that three different ways, and which is right lives in the
     competition's own rulebook, not in anything the library can see — so the caller picks. Preview
     the consequences with :func:`~pybracket.withdrawal_impact` first.
 
-    Results already played always stand. (``EXPUNGE`` — erasing those too, as the EFL did to Bury
-    in 2019, which rewrites *other* participants' records — is planned but not built. See
-    WITHDRAWAL_DESIGN.md.)
+    The first two settle only the matches left unplayed; results already played stand. ``EXPUNGE``
+    is the one that reaches backwards, so it is the one to be careful with: it rewrites *other*
+    participants' records, and it only means anything where the precedent exists.
     """
 
     FORFEIT_REMAINING = "forfeit_remaining"  # Unplayed matches become FORFEIT wins for the opponent.
     VOID_REMAINING = "void_remaining"  # Unplayed matches become NOT_NEEDED; nobody is credited.
+    EXPUNGE = "expunge"  # Struck from the competition: they and all their matches leave the board.
 
 
 class BracketFormat(Enum):

@@ -18,6 +18,7 @@ from tests.helpers import lower_seed_wins, make_participants, simulate
 
 FORFEIT = WithdrawalPolicy.FORFEIT_REMAINING
 VOID = WithdrawalPolicy.VOID_REMAINING
+EXPUNGE = WithdrawalPolicy.EXPUNGE
 
 
 def _play_ready(b: Bracket) -> Bracket:
@@ -146,7 +147,7 @@ def test_void_remaining_credits_nobody() -> None:
     assert all(m.winner_id is None and m.advancement_type is None for m in theirs)
 
 
-@pytest.mark.parametrize("policy", [FORFEIT, VOID])
+@pytest.mark.parametrize("policy", [FORFEIT, VOID, EXPUNGE])
 def test_the_season_can_end_again(policy: WithdrawalPolicy) -> None:
     """A dropped team's fixtures sat READY forever, so is_complete() never returned True."""
     lg = pb.generate_league(make_participants(6))
@@ -324,7 +325,7 @@ def test_a_participant_with_nothing_left_to_play_is_a_noop() -> None:
 # --------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("policy", [FORFEIT, VOID])
+@pytest.mark.parametrize("policy", [FORFEIT, VOID, EXPUNGE])
 def test_reinstating_puts_the_board_back(policy: WithdrawalPolicy) -> None:
     lg = _play_matchweek(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, policy)
@@ -518,6 +519,259 @@ def test_withdrawal_never_invents_a_timestamp() -> None:
     b = pb.reinstate(b, 3)
 
     assert all(e.audit.at is None for e in b.events)
+
+
+# --------------------------------------------------------------------------------------
+# Expunge: the policy that reaches backwards
+# --------------------------------------------------------------------------------------
+
+
+def _table(b: Bracket) -> list[Any]:
+    return [s.participant_id for s in pb.get_standings(b)]
+
+
+@pytest.mark.parametrize("fmt", ["round_robin", "league"])
+def test_expunge_removes_them_and_every_match_they_appear_in(fmt: str) -> None:
+    gen = pb.generate_league if fmt == "league" else pb.generate_round_robin
+    b, _ = pb.withdraw(_play_matchweek(gen(make_participants(6))), 3, EXPUNGE)
+
+    assert [p.id for p in b.participants] == [1, 2, 4, 5, 6]
+    assert _matches_of(b, 3) == []
+
+
+def test_an_expunged_team_has_no_row_in_the_table() -> None:
+    """The Settled requirement, and the reason expunge removes rather than marks: a row is built
+    for every id in bracket.participants, so anything short of removal leaves them in the table."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+
+    assert 3 in _table(lg)
+    assert 3 not in _table(b)
+
+
+def test_expunge_takes_back_the_win_a_team_earned_against_them() -> None:
+    """The sharp edge: this rewrites a record belonging to somebody who did nothing wrong."""
+    lg = pb.generate_league(make_participants(4))
+    m = _matches_of(lg, 3)[0]
+    beat_them = _other(m, 3)
+    lg = pb.report_result(lg, m.id, beat_them)
+    lg = simulate(lg)
+
+    before = {s.participant_id: s.wins for s in pb.get_standings(lg)}
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    after = {s.participant_id: s.wins for s in pb.get_standings(b)}
+
+    assert after[beat_them] == before[beat_them] - 1
+
+
+def test_expunge_leaves_the_rest_of_the_season_alone() -> None:
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    others = {m.id: (m.winner_id, m.status) for m in lg.matches if not _in_match(m, 3)}
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+
+    assert {m.id: (m.winner_id, m.status) for m in b.matches} == others
+
+
+def _in_match(m: Any, pid: Any) -> bool:
+    return pid in (m.participant1_id, m.participant2_id)
+
+
+def test_the_rounds_stop_referencing_the_matches_that_left() -> None:
+    """Round.match_ids is a second index into the board, and a dangling id there is a crash
+    waiting for whoever renders a schedule."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+
+    live = {m.id for m in b.matches}
+    assert all(mid in live for r in b.rounds for mid in r.match_ids)
+
+
+def test_every_removed_match_comes_back_as_a_signal_carrying_its_metadata() -> None:
+    """The caller's rows for these are now orphaned, and signals are how they are told to scrub."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    theirs = _matches_of(lg, 3)
+    b, signals = pb.withdraw(lg, 3, EXPUNGE)
+
+    assert sorted(s.match_id for s in signals) == sorted(m.id for m in theirs)
+    assert all(s.metadata["withdrawal"] == "expunged" for s in signals)
+    assert all(s.metadata["matchweek"] for s in signals)
+
+
+def test_expunge_has_nothing_to_attach_stats_to() -> None:
+    lg = pb.generate_league(make_participants(4))
+    with pytest.raises(pb.InvalidResultError, match="erases the record"):
+        pb.withdraw(lg, 3, EXPUNGE, stats={"runs": (0, 9)})
+
+
+# --- Scope: where erasing a played result would not mean anything ---
+
+
+def _elimination(fmt: str) -> Bracket:
+    if fmt == "gauntlet":
+        return pb.generate_gauntlet(make_participants(8), style="single")
+    gen = getattr(pb, f"generate_{fmt}")
+    return gen(make_participants(8))  # type: ignore[no-any-return]
+
+
+@pytest.mark.parametrize("fmt", ["single_elim", "double_elim", "gauntlet"])
+def test_expunge_is_refused_for_elimination_and_names_the_alternative(fmt: str) -> None:
+    """You cannot un-play a bracket somebody advanced through: the slots the expunged entrant
+    vacated were filled by real people who then played real matches."""
+    with pytest.raises(pb.BracketStateError, match="FORFEIT_REMAINING"):
+        pb.withdraw(_elimination(fmt), 3, EXPUNGE)
+
+
+def test_expunge_is_refused_for_swiss_and_names_the_missing_policy() -> None:
+    b = _swiss_through_round(through=1)
+    with pytest.raises(pb.BracketStateError, match="SwissEditPolicy"):
+        pb.withdraw(b, 3, EXPUNGE)
+
+
+def test_the_preview_refuses_what_the_act_refuses() -> None:
+    """Rather than reporting an impact that could never happen."""
+    with pytest.raises(pb.BracketStateError):
+        pb.withdrawal_impact(pb.generate_single_elim(make_participants(8)), 3, EXPUNGE)
+
+
+# --- The preview ---
+
+
+def test_the_preview_counts_the_results_expunge_takes_back() -> None:
+    """Not free wins handed out, as with a forfeit — results taken away from people who played."""
+    lg = simulate(pb.generate_league(make_participants(4)))
+    impact = pb.withdrawal_impact(lg, 3, EXPUNGE)
+
+    assert impact.opponents_affected == {1: 1, 2: 1, 4: 1}
+    assert impact.played == [m.id for m in _matches_of(lg, 3)]
+
+
+def test_expunge_is_never_a_noop_even_with_nothing_left_to_play() -> None:
+    """A finished season is a no-op for the settling policies and not for this one: it still
+    takes them out of the field, which moves the table."""
+    lg = simulate(pb.generate_league(make_participants(4)))
+
+    assert pb.withdrawal_impact(lg, 3, FORFEIT).is_noop
+    assert not pb.withdrawal_impact(lg, 3, EXPUNGE).is_noop
+
+
+def test_the_preview_reports_where_everyone_else_lands_not_the_expunged() -> None:
+    """They have no rank afterwards, and 'removed' has no honest integer."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    impact = pb.withdrawal_impact(lg, 1, EXPUNGE)
+
+    assert impact.standings_delta
+    assert 1 not in impact.standings_delta
+
+
+# --- The snapshot ---
+
+
+def test_reinstating_gives_back_the_result_expunge_took() -> None:
+    lg = pb.generate_league(make_participants(4))
+    m = _matches_of(lg, 3)[0]
+    beat_them = _other(m, 3)
+    lg = pb.report_result(lg, m.id, beat_them, stats={"runs": (9, 2)})
+
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    back = pb.reinstate(b, 3)
+
+    restored = pb.get_match(back, m.id)
+    assert restored.winner_id == beat_them
+    assert restored.loser_id == 3
+    assert restored.stats == pb.get_match(lg, m.id).stats
+
+
+def test_the_snapshot_survives_the_callers_storage() -> None:
+    """The caller owns persistence, so a season will be saved between withdrawing and changing
+    their mind. Undo that only works in memory is undo that stops working when somebody saves."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+
+    reloaded = pb.bracket_from_json(pb.bracket_to_json(b))
+    assert _board(pb.reinstate(reloaded, 3)) == _board(lg)
+
+
+def test_restored_stat_keys_come_back_as_participant_ids_not_strings() -> None:
+    """JSON keys objects by string, and `_coerce_bracket_stat_ids` only walks bracket.matches on
+    load — never the snapshots parked in bracket.events. Without the coercion this restores
+    {"runs": {"1": 9.0}} against participant 1, and every stat tiebreaker silently reads zero."""
+    lg = pb.generate_league(make_participants(4))
+    m = _matches_of(lg, 3)[0]
+    lg = pb.report_result(lg, m.id, _other(m, 3), stats={"runs": (9, 2)})
+
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    back = pb.reinstate(pb.bracket_from_json(pb.bracket_to_json(b)), 3)
+
+    assert all(isinstance(k, int) for k in pb.get_match(back, m.id).stats["runs"])
+
+
+def test_an_expunged_team_can_withdraw_again_after_being_reinstated() -> None:
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    b = pb.reinstate(b, 3)
+    b, _ = pb.withdraw(b, 3, FORFEIT)
+
+    assert pb.get_participant(b, 3).withdrawn
+    assert [e.op for e in b.events][-3:] == ["withdraw", "reinstate", "withdraw"]
+
+
+def test_reinstating_over_a_readded_participant_is_refused() -> None:
+    """Restoring on top of them would add them a second time."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    b.participants.append(pb.Participant(id=3, seed=3, name="Team 3"))
+
+    with pytest.raises(pb.BracketStateError, match="a second time"):
+        pb.reinstate(b, 3)
+
+
+def test_reinstating_over_a_readded_match_is_refused() -> None:
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    gone = _matches_of(lg, 3)[0]
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    b.matches.append(copy.deepcopy(gone))
+
+    with pytest.raises(pb.BracketStateError, match="a second time"):
+        pb.reinstate(b, 3)
+
+
+def test_an_expunge_event_with_no_snapshot_is_refused() -> None:
+    """Nothing on the board can rebuild an erased result, so there is no falling back to a guess."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    b.events[-1].data.pop("snapshot")
+
+    with pytest.raises(pb.BracketStateError, match="no snapshot"):
+        pb.reinstate(b, 3)
+
+
+# --- Composition ---
+
+
+def test_expunging_one_team_and_forfeiting_another_composes_in_either_order() -> None:
+    """Including the match they played each other. Expunged means the games go, so 3's match
+    against 5 is gone from 5's record too, whichever decision the organizer made first."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+
+    first, _ = pb.withdraw(lg, 3, EXPUNGE)
+    first, _ = pb.withdraw(first, 5, FORFEIT)
+
+    second, _ = pb.withdraw(lg, 5, FORFEIT)
+    second, _ = pb.withdraw(second, 3, EXPUNGE)
+
+    assert _board(first) == _board(second)
+    assert _matches_of(first, 3) == []
+    assert pb.get_participant(first, 5).withdrawn
+
+
+def test_two_expunged_teams_can_each_be_reinstated() -> None:
+    """Each snapshot restores its own, so undoing them is not order-locked either."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    b, _ = pb.withdraw(b, 5, EXPUNGE)
+
+    assert _board(pb.reinstate(pb.reinstate(b, 5), 3)) == _board(lg)
+    assert _board(pb.reinstate(pb.reinstate(b, 3), 5)) == _board(lg)
 
 
 # --------------------------------------------------------------------------------------
