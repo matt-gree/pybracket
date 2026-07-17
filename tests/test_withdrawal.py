@@ -654,6 +654,20 @@ def test_expunge_is_never_a_noop_even_with_nothing_left_to_play() -> None:
     assert not pb.withdrawal_impact(lg, 3, EXPUNGE).is_noop
 
 
+def test_the_preview_lists_every_game_log_expunge_destroys_not_just_part_played_ones() -> None:
+    """The other policies discard only a series that was mid-flight, so their signals are the
+    whole story. Expunge takes finished series too, and reading it off the signals — which it
+    emits per removed match — would report every match as a voided series."""
+    lg = pb.set_best_of(pb.generate_league(make_participants(4)), 3)
+    m = _matches_of(lg, 3)[0]
+    lg = pb.report_game(lg, m.id, 3)
+    lg = pb.report_game(lg, m.id, 3)  # clinches the BO3: a finished series, not a partial one
+
+    assert pb.get_match(lg, m.id).status is pb.MatchStatus.COMPLETED
+    assert m.id not in pb.withdrawal_impact(lg, 3, FORFEIT).series_voided
+    assert pb.withdrawal_impact(lg, 3, EXPUNGE).series_voided == [m.id]
+
+
 def test_the_preview_reports_where_everyone_else_lands_not_the_expunged() -> None:
     """They have no rank afterwards, and 'removed' has no honest integer."""
     lg = _play_matchweek(pb.generate_league(make_participants(6)))
@@ -815,6 +829,25 @@ def test_a_withdrawn_team_does_not_qualify_and_the_next_finisher_is_promoted() -
     assert 2 not in _cut_ids(t)
     assert 5 in _cut_ids(t)  # skip-and-promote: the next finisher takes the slot
     assert len(_cut_ids(t)) == 4
+
+
+def test_expunging_leaves_the_entry_marked_but_the_phase_bracket_empty_of_them() -> None:
+    """The two lists say different things on purpose. The phase bracket is the board, and expunge
+    takes them off it; t.participants is the entry list, and the mark there is what stops them
+    qualifying — so it has to survive being struck from the season they were struck from."""
+    t = _play_season(_season_playoffs(n=8, cut=4))
+    t, _ = pb.withdraw_participant(t, 2, EXPUNGE)
+
+    assert next(p for p in t.participants if p.id == 2).withdrawn
+    assert 2 not in [p.id for p in t.phases[0].brackets[0].participants]
+    assert 2 not in _table(t.phases[0].brackets[0])
+
+
+def test_an_expunged_team_does_not_qualify_either() -> None:
+    t = _play_season(_season_playoffs(n=8, cut=4))
+    t, _ = pb.withdraw_participant(t, 2, EXPUNGE)
+
+    assert _cut_ids(pb.draft_phase(t, "playoffs")) == [1, 3, 4, 5]
 
 
 def test_promotion_lands_in_a_draft_the_organizer_can_still_overrule() -> None:
