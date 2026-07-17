@@ -243,13 +243,14 @@ them never-needed and credits nobody, leaving a table with uneven games played (
 you'd choose it — `Standing.withdrawn` is there so you can render it). Either way the season can
 finish, and results they already played always stand.
 
-A forfeit is a win and a loss and **nothing else** — the library names no stat. If your rulebook
-awards a nominal scoreline, pass it yourself; pairs are ordered `(withdrawn, opponent)` and are
-re-ordered into each match's own slots, since a withdrawing team is home in some fixtures and away
-in others:
+A forfeit is a win and a loss and **nothing else** — the library names no stat, and it has no
+opinion on what a forfeit should score. If your competition awards a nominal scoreline, that is
+your rulebook's convention and the numbers are yours; pairs are ordered `(withdrawn, opponent)`
+and are re-ordered into each match's own slots, since a withdrawing team is home in some fixtures
+and away in others:
 
 ```python
-bracket, _ = pb.withdraw(bracket, team, policy, stats={"goals": (0, 3)})
+bracket, _ = pb.withdraw(bracket, team, policy, stats={"runs": (0, 9)})
 ```
 
 In Swiss this is also what stops them being paired into every remaining round. Reversing it reads

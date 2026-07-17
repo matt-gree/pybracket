@@ -196,11 +196,12 @@ def withdraw(
     Results they already played always stand. Preview with :func:`withdrawal_impact` first.
 
     A forfeit is a win for the opponent and a loss for the withdrawn side, and nothing else — the
-    library names no stat. If a competition awards a nominal scoreline, pass it as ``stats``, whose
+    library names no stat, and it does not know what a forfeit "should" score. If a competition
+    awards a nominal scoreline, that is its own rulebook's convention: pass it as ``stats``, whose
     pairs are ordered ``(withdrawn, opponent)`` and re-ordered into each match's own slots::
 
         withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING)
-        withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING, stats={"goals": (0, 3)})
+        withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING, stats={"runs": (0, 9)})
 
     Returns the new bracket and a signal for every partial series the policy discarded, so the
     caller can scrub the game records behind them. Reverse it with :func:`reinstate`.

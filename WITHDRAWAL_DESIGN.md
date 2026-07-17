@@ -65,17 +65,26 @@ owes is to never do it silently, and to make each choice's consequences visible.
 ## A forfeit is a win and a loss, and nothing else
 
 Worth stating because an earlier draft of this document got it wrong, and the mistake is an easy
-one to make twice. That draft said a forfeit gives the opponent "3–0". That is football's rulebook
-speaking, and **the library names no stat** — a forfeit is an `AdvancementType.FORFEIT` win for
-the opponent and a loss for the withdrawn side. That is the entire fact the library holds.
+one to make twice — it *was* made twice. That draft said a forfeit gives the opponent "3–0"; the
+implementation then put `{"goals": (0, 3)}` back in as the illustrative example, in the README and
+in `withdraw`'s own docstring. Both are the same error wearing different clothes.
+
+**A 0–3 forfeit award is a holdover from traditional points-based scoring systems, and it is not
+this library's to know.** It is one league's convention, not a fact about forfeits, and hardcoding
+it anywhere — including in an example — is the library naming a stat and endorsing a rulebook.
+The library names no stat. A forfeit is an `AdvancementType.FORFEIT` win for the opponent and a
+loss for the withdrawn side. That is the entire fact the library holds.
+
+The lesson for anyone extending this: an example is not a neutral place to put a convention. It
+is read as the default, which is precisely how the mistake came back.
 
 If a competition awards a nominal scoreline, that is caller-supplied: `report_result` already
 takes an optional `stats=` (`engine.py:354`), defaulting to `None`. So `withdraw` takes an
-optional pass-through:
+optional pass-through, and the numbers in it are always the caller's:
 
 ```python
-withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING)                          # just W/L
-withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING, stats={"goals": (0, 3)}) # a rulebook's opinion
+withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING)                   # just W/L
+withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING, stats={"runs": (0, 9)})
 ```
 
 Default is no stats. Wins and losses are the whole of it unless the caller says otherwise.
@@ -83,7 +92,7 @@ Default is no stats. Wins and losses are the whole of it unless the caller says 
 **The ordering is not `report_result`'s.** That sugar is positional — `(participant1,
 participant2)` — and it cannot mean anything across a *set* of matches: a withdrawing team is
 participant1 in some fixtures and participant2 in others, so one fixed ordering would credit the
-withdrawn side with the opponent's goals in half of them. So `withdraw`'s pairs are ordered
+withdrawn side with the opponent's numbers in half of them. So `withdraw`'s pairs are ordered
 `(withdrawn, opponent)` and re-ordered into each match's own slots. The explicit per-id dict form
 is refused for the same reason: there is no single opponent id to key it by.
 

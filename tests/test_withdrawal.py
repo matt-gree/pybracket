@@ -184,16 +184,16 @@ def test_supplied_stats_follow_the_withdrawn_side_not_the_match_slot() -> None:
     """The trap: report_result's tuple sugar is (participant1, participant2).
 
     A withdrawing team is participant1 in some fixtures and participant2 in others, so a fixed
-    ordering would credit the withdrawn side with the opponent's goals in half of them.
+    ordering would credit the withdrawn side with the opponent's numbers in half of them.
     """
     lg = pb.generate_league(make_participants(4))
-    b, _ = pb.withdraw(lg, 3, FORFEIT, stats={"goals": (0, 3)})
+    b, _ = pb.withdraw(lg, 3, FORFEIT, stats={"runs": (0, 9)})
 
     theirs = _matches_of(b, 3)
     assert len({m.participant1_id for m in theirs}) > 1  # they are on both sides of the slot
     for m in theirs:
-        assert m.stats["goals"][3] == 0.0
-        assert m.stats["goals"][_other(m, 3)] == 3.0
+        assert m.stats["runs"][3] == 0.0
+        assert m.stats["runs"][_other(m, 3)] == 9.0
 
 
 def _other(m: Any, pid: Any) -> Any:
@@ -203,13 +203,13 @@ def _other(m: Any, pid: Any) -> Any:
 def test_a_per_id_stats_dict_is_refused() -> None:
     lg = pb.generate_league(make_participants(4))
     with pytest.raises(pb.InvalidResultError, match="differs from match to match"):
-        pb.withdraw(lg, 3, FORFEIT, stats={"goals": {3: 0, 1: 3}})
+        pb.withdraw(lg, 3, FORFEIT, stats={"runs": {3: 0, 1: 9}})
 
 
 def test_voiding_has_nothing_to_attach_stats_to() -> None:
     lg = pb.generate_league(make_participants(4))
     with pytest.raises(pb.InvalidResultError, match="credits nobody"):
-        pb.withdraw(lg, 3, VOID, stats={"goals": (0, 3)})
+        pb.withdraw(lg, 3, VOID, stats={"runs": (0, 9)})
 
 
 # --------------------------------------------------------------------------------------
