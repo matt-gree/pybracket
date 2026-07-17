@@ -385,6 +385,10 @@ def _report_result_unrecorded(
         raise BracketStateError(
             f"Match {match_id} is awaiting an opponent choice; call report_choice() first."
         )
+    if m.status is not MatchStatus.READY:
+        raise BracketStateError(
+            f"Match {match_id} is not ready to be played (status: {m.status.value})."
+        )
     if m.games:
         raise InvalidResultError(
             f"Match {match_id} has a per-game series log; report it via report_game()."
@@ -472,7 +476,9 @@ def report_game(
             f"Match {match_id} is awaiting an opponent choice; call report_choice() first."
         )
     if m.status is not MatchStatus.READY:
-        raise BracketStateError(f"Match {match_id} is not ready to be played.")
+        raise BracketStateError(
+            f"Match {match_id} is not ready to be played (status: {m.status.value})."
+        )
     if winner_id not in (m.participant1_id, m.participant2_id) or winner_id is None:
         raise InvalidResultError(
             f"winner_id {winner_id!r} is not a participant in match {match_id}."
@@ -563,7 +569,9 @@ def report_draw(
             f"Match {match_id} is awaiting an opponent choice; call report_choice() first."
         )
     if m.status is not MatchStatus.READY:
-        raise BracketStateError(f"Match {match_id} is not ready to be played.")
+        raise BracketStateError(
+            f"Match {match_id} is not ready to be played (status: {m.status.value})."
+        )
     if m.games:
         raise InvalidResultError(
             f"Match {match_id} has a per-game series log; report it via report_game()."
