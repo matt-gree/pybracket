@@ -3,11 +3,11 @@ from __future__ import annotations
 import pybracket as pb
 import pytest
 
-from tests.helpers import make_participants
+from tests.helpers import make_participants, simulate
 
 
-def _ops(bracket: pb.Bracket) -> list[str]:
-    return [e.op for e in bracket.events]
+def _ops(subject: pb.Bracket | pb.Tournament) -> list[str]:
+    return [e.op for e in subject.events]
 
 
 # --------------------------------------------------------------------------------------
@@ -188,3 +188,167 @@ def test_every_allowed_timestamp_survives_json(at: str | int | float | None) -> 
     m = pb.get_ready_matches(b)[0]
     b = pb.report_result(b, m.id, m.participant1_id, audit=pb.Audit(at=at))
     assert pb.bracket_from_json(pb.bracket_to_json(b)).events[-1].audit.at == at
+
+
+# --------------------------------------------------------------------------------------
+# Multi-stage: the tournament keeps its own log for phase-level acts
+# --------------------------------------------------------------------------------------
+
+
+def _pools_cut(cut_format: str = "single_elim") -> pb.Tournament:
+    return pb.generate_tournament(
+        make_participants(8),
+        phases=[
+            pb.PhaseSpec("pools", "round_robin", groups=2),
+            pb.PhaseSpec(
+                "cut",
+                cut_format,
+                entrants=pb.Qualification(sources=pb.top_of_each_group("pools", 2)),
+            ),
+        ],
+    )
+
+
+def _play(t: pb.Tournament, phase_id: str) -> None:
+    phase = next(p for p in t.phases if p.id == phase_id)
+    for i, bracket in enumerate(phase.brackets):
+        phase.brackets[i] = simulate(bracket, advance_swiss=phase.format == "swiss")
+
+
+def test_generating_a_tournament_is_the_origin_event() -> None:
+    t = _pools_cut()
+    assert _ops(t) == ["generate_tournament"]
+    assert t.events[0].seq == 1
+
+
+@pytest.mark.parametrize("cut_format", ["single_elim", "double_elim", "round_robin"])
+def test_a_phase_bracket_records_the_build_not_a_generate(cut_format: str) -> None:
+    """The open question, settled: nobody called generate_*, so the log must not claim they did.
+
+    Elim phases are built via build_single_elim/build_double_elim, which bypass the generate_*
+    wrappers that record the origin; round-robin phases go through generate_round_robin, which
+    records one. That asymmetry was an artifact of the call path, not a real difference — the
+    phase build is the *tournament's* act either way, so every phase bracket records it the same.
+    """
+    t = _pools_cut(cut_format)
+    _play(t, "pools")
+    t = pb.advance_phase(t, "cut")
+
+    cut = t.phases[1].brackets[0]
+    assert _ops(cut) == ["phase_build"]
+    assert cut.events[0].target == "cut"
+    assert not any(op.startswith("generate_") for op in _ops(cut))
+
+
+def test_the_field_phase_is_built_too() -> None:
+    """Phase 0 is not drafted, but it is still built by the tournament rather than a caller."""
+    t = _pools_cut()
+    for i, bracket in enumerate(t.phases[0].brackets):
+        assert _ops(bracket) == ["phase_build"]
+        assert bracket.events[0].target == "pools"
+        assert bracket.events[0].data["group"] == i
+
+
+def test_a_new_phase_starts_with_a_fresh_bracket_history() -> None:
+    """The cut is a new bracket; the pools' history belongs to the pools."""
+    t = _pools_cut()
+    _play(t, "pools")
+    t = pb.advance_phase(t, "cut")
+
+    assert len(_ops(t.phases[0].brackets[0])) > 1  # the pool was played
+    assert _ops(t.phases[1].brackets[0]) == ["phase_build"]
+
+
+def test_drafting_and_publishing_record_on_the_tournament() -> None:
+    t = _pools_cut()
+    _play(t, "pools")
+    t = pb.draft_phase(t, "cut", audit=pb.Audit(by="matt"))
+    t = pb.publish_phase(t, "cut")
+
+    assert _ops(t) == ["generate_tournament", "draft_phase", "publish_phase"]
+    assert t.events[1].target == "cut"
+    assert t.events[1].audit.by == "matt"
+
+
+def test_a_manual_reseed_is_visible_in_the_draft_event() -> None:
+    t = _pools_cut()
+    _play(t, "pools")
+    order = [p.id for p in pb.draft_phase(t, "cut").phases[1].brackets[0].participants]
+    t = pb.draft_phase(t, "cut", new_seed_order=list(reversed(order)))
+
+    assert t.events[-1].data["manual"] is True
+    assert t.events[-1].data["seed_order"] == list(reversed(order))
+
+
+def test_advance_phase_records_the_two_acts_it_performs() -> None:
+    """advance_phase is sugar for draft+publish, so both routes leave the same history.
+
+    Recording a single "advance_phase" event instead would make two tournaments with identical
+    boards unequal purely because of which convenience function got called.
+    """
+    t = _pools_cut()
+    _play(t, "pools")
+
+    stepwise = pb.publish_phase(pb.draft_phase(t, "cut"), "cut")
+    combined = pb.advance_phase(t, "cut")
+
+    assert _ops(combined) == ["generate_tournament", "draft_phase", "publish_phase"]
+    assert stepwise == combined
+
+
+def test_preview_and_revert_record() -> None:
+    t = _pools_cut()
+    t = pb.preview_phase(t, "cut")
+    t = pb.revert_phase(t, "cut")
+    assert _ops(t) == ["generate_tournament", "preview_phase", "revert_phase"]
+
+
+def test_editing_a_phase_result_records_on_both_logs() -> None:
+    """Two logs, two granularities: the tournament records the decision, the bracket the work."""
+    t = _pools_cut()
+    _play(t, "pools")
+
+    pool = t.phases[0].brackets[0]
+    m = pool.matches[0]
+    loser = (
+        m.participant2_id if m.winner_id == m.participant1_id else m.participant1_id
+    )
+    t = pb.edit_phase_result(t, "pools", m.id, loser, audit=pb.Audit(by="matt"))
+
+    assert _ops(t)[-1] == "edit_phase_result"
+    assert t.events[-1].target == "pools"
+    assert t.events[-1].data["match_id"] == m.id
+    assert _ops(t.phases[0].brackets[0])[-2:] == ["unwind_result", "report_result"]
+
+
+def test_unwinding_a_phase_result_records() -> None:
+    t = _pools_cut()
+    _play(t, "pools")
+    m = t.phases[0].brackets[0].matches[0]
+    t, _ = pb.unwind_phase_result(t, "pools", m.id)
+
+    assert _ops(t)[-1] == "unwind_phase_result"
+    assert t.events[-1].data["match_id"] == m.id
+
+
+def test_a_tournament_never_invents_a_timestamp() -> None:
+    t = _pools_cut()
+    _play(t, "pools")
+    t = pb.advance_phase(t, "cut")
+    assert all(e.audit.at is None for e in t.events)
+
+
+def test_tournament_history_survives_a_round_trip() -> None:
+    t = _pools_cut()
+    _play(t, "pools")
+    t = pb.advance_phase(t, "cut", audit=pb.Audit(by="matt", at=1563000000))
+
+    assert pb.tournament_from_dict(pb.tournament_to_dict(t)) == t
+    assert pb.tournament_from_json(pb.tournament_to_json(t)) == t
+
+
+def test_a_tournament_payload_without_events_loads_as_an_empty_history() -> None:
+    t = _pools_cut()
+    data = pb.tournament_to_dict(t)
+    del data["events"]
+    assert pb.tournament_from_dict(data).events == []

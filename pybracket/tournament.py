@@ -22,11 +22,13 @@ from .advancement.engine import (
 )
 from .advancement.placement import get_placements
 from .errors import BracketStateError, ValidationError
+from .events import record
 from .formats.double_elim import build_double_elim
 from .formats.gauntlet import generate_gauntlet
 from .formats.round_robin import generate_round_robin
 from .formats.single_elim import build_single_elim
 from .formats.swiss import edit_swiss_result, generate_swiss, unwind_swiss_result
+from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.enums import AdvancementType, BracketState, SwissEditPolicy
 from .models.participant import Participant
@@ -381,6 +383,21 @@ def _build_one(
     raise ValidationError(f"Unsupported phase format: {fmt!r}")
 
 
+def _stamp_origin(b: Bracket, phase: Phase, group: int, audit: Audit | None) -> None:
+    """Give a phase's bracket the one true origin event: the tournament built it.
+
+    Whatever the build path recorded is discarded first, because it is an artifact of the call
+    path rather than a fact about the bracket. Elimination phases go through ``build_single_elim``
+    / ``build_double_elim``, which record nothing; every other format goes through a ``generate_*``
+    wrapper, which records an origin claiming a caller generated it. Neither is true here — nobody
+    called ``generate_double_elim``, the tournament built the phase — and the asymmetry between
+    them was invisible and arbitrary. One ``phase_build``, naming the phase and group, for all.
+    """
+    b.events = []
+    record(b, "phase_build", target=phase.id,
+           data={"group": group, "format": phase.format}, audit=audit)
+
+
 def _build_brackets(
     seed_order: list[Participant],
     ranked_by_source: list[list[Participant]],
@@ -388,6 +405,7 @@ def _build_brackets(
     state: BracketState,
     *,
     repair: bool,
+    audit: Audit | None = None,
 ) -> list[Bracket]:
     reseeded = _reseed(seed_order)
     if len(reseeded) < 2:
@@ -397,23 +415,27 @@ def _build_brackets(
     if phase.format == "league":
         # A league owns its own divisions internally (one bracket), so cross-division games can
         # exist; ``groups`` is the division count, not a request for separate per-group brackets.
-        return [_build_league(reseeded, phase, state)]
-    if phase.groups > 1:
+        brackets = [_build_league(reseeded, phase, state)]
+    elif phase.groups > 1:
         assignment = snake_pool_assignment(reseeded, phase.groups)
-        return [
+        brackets = [
             _build_one(
                 phase.format, group, phase.config, state,
                 pool_index=i, ranked_by_source=None,
             )
             for i, group in enumerate(assignment)
         ]
-    return [
-        _build_one(
-            phase.format, reseeded, phase.config, state,
-            pool_index=None,
-            ranked_by_source=ranked_by_source if repair else None,
-        )
-    ]
+    else:
+        brackets = [
+            _build_one(
+                phase.format, reseeded, phase.config, state,
+                pool_index=None,
+                ranked_by_source=ranked_by_source if repair else None,
+            )
+        ]
+    for i, b in enumerate(brackets):
+        _stamp_origin(b, phase, i, audit)
+    return brackets
 
 
 def _build_league(parts: list[Participant], phase: Phase, state: BracketState) -> Bracket:
@@ -445,7 +467,10 @@ def _build_league(parts: list[Participant], phase: Phase, state: BracketState) -
 
 
 def generate_tournament(
-    participants: list[Participant], phases: list[PhaseSpec]
+    participants: list[Participant],
+    phases: list[PhaseSpec],
+    *,
+    audit: Audit | None = None,
 ) -> Tournament:
     """Build a multi-stage tournament. Phase 0 is seeded live from ``participants`` and
     published; every later phase carries its wiring but stays empty/``DRAFT`` until draftable.
@@ -476,7 +501,7 @@ def generate_tournament(
                 brackets=[], state=BracketState.PUBLISHED,
             )
             phase.brackets = _build_brackets(
-                field, [field], phase, BracketState.PUBLISHED, repair=False
+                field, [field], phase, BracketState.PUBLISHED, repair=False, audit=audit
             )
         else:
             for ref in spec.entrants.sources:
@@ -494,7 +519,9 @@ def generate_tournament(
         seen.add(spec.id)
         built.append(phase)
 
-    return Tournament(phases=built, participants=list(participants), config={})
+    t = Tournament(phases=built, participants=list(participants), config={})
+    record(t, "generate_tournament", data={"phases": ids}, audit=audit)
+    return t
 
 
 def _with_phase(t: Tournament, phase_id: str, builder: Any) -> Tournament:
@@ -505,7 +532,11 @@ def _with_phase(t: Tournament, phase_id: str, builder: Any) -> Tournament:
 
 
 def draft_phase(
-    t: Tournament, phase_id: str, new_seed_order: list[Any] | None = None
+    t: Tournament,
+    phase_id: str,
+    new_seed_order: list[Any] | None = None,
+    *,
+    audit: Audit | None = None,
 ) -> Tournament:
     """Resolve a phase's entrants from finished upstream results and build it in ``DRAFT``.
 
@@ -530,16 +561,23 @@ def draft_phase(
         repair = False
 
     brackets = _build_brackets(seed_order, ranked_by_source, phase, BracketState.DRAFT,
-                               repair=repair)
+                               repair=repair, audit=audit)
 
     def apply(p: Phase) -> None:
         p.brackets = brackets
         p.state = BracketState.DRAFT
 
-    return _with_phase(t, phase_id, apply)
+    new = _with_phase(t, phase_id, apply)
+    record(new, "draft_phase", target=phase_id,
+           data={"seed_order": [p.id for p in seed_order],
+                 "manual": new_seed_order is not None},
+           audit=audit)
+    return new
 
 
-def preview_phase(t: Tournament, phase_id: str) -> Tournament:
+def preview_phase(
+    t: Tournament, phase_id: str, *, audit: Audit | None = None
+) -> Tournament:
     """Build a preliminary ``DRAFT`` for a phase using placeholder qualifiers, before its
     sources have finished. Each bracket is flagged ``config["preview"] = True``."""
     phase = _phase(t, phase_id)
@@ -549,7 +587,7 @@ def preview_phase(t: Tournament, phase_id: str) -> Tournament:
     seed_order, ranked_by_source = _resolve(t, phase.entrants, preview=True)
     repair = phase.entrants.seeding == "snake"
     brackets = _build_brackets(seed_order, ranked_by_source, phase, BracketState.DRAFT,
-                               repair=repair)
+                               repair=repair, audit=audit)
     for b in brackets:
         b.config["preview"] = True
 
@@ -557,10 +595,14 @@ def preview_phase(t: Tournament, phase_id: str) -> Tournament:
         p.brackets = brackets
         p.state = BracketState.DRAFT
 
-    return _with_phase(t, phase_id, apply)
+    new = _with_phase(t, phase_id, apply)
+    record(new, "preview_phase", target=phase_id, audit=audit)
+    return new
 
 
-def publish_phase(t: Tournament, phase_id: str) -> Tournament:
+def publish_phase(
+    t: Tournament, phase_id: str, *, audit: Audit | None = None
+) -> Tournament:
     """Flip a ``DRAFT`` phase to ``PUBLISHED``, re-settling its bracket(s) for play."""
     phase = _phase(t, phase_id)
     if phase.state is not BracketState.DRAFT or not phase.brackets:
@@ -576,12 +618,20 @@ def publish_phase(t: Tournament, phase_id: str) -> Tournament:
             settle_initial(b)
         p.state = BracketState.PUBLISHED
 
-    return _with_phase(t, phase_id, apply)
+    new = _with_phase(t, phase_id, apply)
+    record(new, "publish_phase", target=phase_id, audit=audit)
+    return new
 
 
-def revert_phase(t: Tournament, phase_id: str) -> Tournament:
+def revert_phase(
+    t: Tournament, phase_id: str, *, audit: Audit | None = None
+) -> Tournament:
     """Tear a downstream phase back to empty/``DRAFT`` (the explicit teardown valve used
-    before unwinding a completed upstream result that changes who advances)."""
+    before unwinding a completed upstream result that changes who advances).
+
+    Note this discards the phase's brackets and their histories outright — the tournament log
+    keeps the fact of the teardown, but a reverted phase's play is gone. Re-drafting builds fresh.
+    """
     phase = _phase(t, phase_id)
     if phase.entrants is None:
         raise ValidationError(f"Phase {phase_id!r} is the field phase; it cannot be reverted.")
@@ -590,14 +640,29 @@ def revert_phase(t: Tournament, phase_id: str) -> Tournament:
         p.brackets = []
         p.state = BracketState.DRAFT
 
-    return _with_phase(t, phase_id, apply)
+    new = _with_phase(t, phase_id, apply)
+    record(new, "revert_phase", target=phase_id,
+           data={"discarded_brackets": len(phase.brackets)}, audit=audit)
+    return new
 
 
 def advance_phase(
-    t: Tournament, phase_id: str, new_seed_order: list[Any] | None = None
+    t: Tournament,
+    phase_id: str,
+    new_seed_order: list[Any] | None = None,
+    *,
+    audit: Audit | None = None,
 ) -> Tournament:
-    """Convenience: draft a phase from upstream results and publish it in one step."""
-    return publish_phase(draft_phase(t, phase_id, new_seed_order), phase_id)
+    """Convenience: draft a phase from upstream results and publish it in one step.
+
+    Records both acts, not one ``advance_phase`` act: this really is a draft and then a publish,
+    and both are public operations the caller could have made separately. Collapsing them to one
+    event would make two tournaments with identical boards compare unequal purely because of which
+    convenience function built them.
+    """
+    return publish_phase(
+        draft_phase(t, phase_id, new_seed_order, audit=audit), phase_id, audit=audit
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -676,6 +741,7 @@ def _apply_edit(
     advancement_type: AdvancementType,
     metadata: dict[str, Any] | None,
     swiss_policy: SwissEditPolicy | None = None,
+    audit: Audit | None = None,
 ) -> tuple[Tournament, list[UnwindSignal]]:
     new_t = copy.deepcopy(t)
     phase = _phase(new_t, phase_id)
@@ -688,9 +754,9 @@ def _apply_edit(
         )
         return new_t, signals
     _guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
-    unwound, signals = unwind_result(bracket, match_id)
+    unwound, signals = unwind_result(bracket, match_id, audit=audit)
     phase.brackets[group] = report_result(
-        unwound, match_id, new_winner_id, advancement_type, metadata
+        unwound, match_id, new_winner_id, advancement_type, metadata, audit=audit
     )
     return new_t, signals
 
@@ -746,6 +812,7 @@ def edit_phase_result(
     advancement_type: AdvancementType = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     swiss_policy: SwissEditPolicy | None = None,
+    audit: Audit | None = None,
 ) -> Tournament:
     """Correct a reported result in a phase (unwind + re-report), guarded against silently
     invalidating live downstream play.
@@ -770,8 +837,12 @@ def edit_phase_result(
             f"revert_phase {blocked} first, then retry."
         )
     new_t, _ = _apply_edit(
-        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, swiss_policy
+        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, swiss_policy,
+        audit,
     )
+    record(new_t, "edit_phase_result", target=phase_id,
+           data={"group": group, "match_id": match_id, "new_winner_id": new_winner_id},
+           audit=audit)
     return new_t
 
 
@@ -782,6 +853,7 @@ def unwind_phase_result(
     *,
     group: int = 0,
     swiss_policy: SwissEditPolicy | None = None,
+    audit: Audit | None = None,
 ) -> tuple[Tournament, list[UnwindSignal]]:
     """Unwind a reported result in a phase, leaving it incomplete.
 
@@ -807,7 +879,9 @@ def unwind_phase_result(
     bracket = phase.brackets[group]
     if bracket.format == "swiss" and swiss_policy is not None:
         phase.brackets[group], signals = unwind_swiss_result(bracket, match_id, swiss_policy)
-        return new_t, signals
-    _guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
-    phase.brackets[group], signals = unwind_result(bracket, match_id)
+    else:
+        _guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
+        phase.brackets[group], signals = unwind_result(bracket, match_id, audit=audit)
+    record(new_t, "unwind_phase_result", target=phase_id,
+           data={"group": group, "match_id": match_id}, audit=audit)
     return new_t, signals

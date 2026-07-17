@@ -64,6 +64,11 @@ for logic, do not modify.
   than mutate** — `_rebuild_league` and `reseed` call `generate_*`, which returns a *fresh*
   bracket with an empty history — so every regenerate path must call `carry_history`. Nothing in
   the code will remind you; `tests/test_audit_log.py` will.
+- **`Tournament.events` is a second, separate log** for phase-level acts, at a coarser grain: the
+  tournament records the decision (`edit_phase_result`), the phase's bracket records the work
+  (`unwind_result`, `report_result`). "One event per operation call" is *per log*. A phase
+  bracket's origin is always `phase_build`, never a `generate_*` — nobody called
+  `generate_double_elim`; the tournament built the phase (`_stamp_origin`).
 - **Serialized payloads are versioned.** `bracket_to_dict` / `tournament_to_dict` stamp
   `schema_version` (`utils/serialization.py`). Bump `SCHEMA_VERSION` whenever a change would make
   an older stored payload load *wrong* — a renamed or removed key, or a changed meaning — and not
@@ -96,10 +101,11 @@ changes. The first four are implemented; the last two are **proposed, and not bu
 - [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md) — `league` format, divisions, cross-division play,
   schedule-in-metadata, TO-supplied `fixtures=`, `with_*` transforms.
 - [MULTISTAGE_DESIGN.md](MULTISTAGE_DESIGN.md) — Tournament/Phase engine, qualification wiring.
-- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *partially implemented.* Append-only per-bracket
-  history, one event per operation call. Who/when/why ride along in a caller-supplied `Audit`: the
-  library never calls a clock (it could not then record a season that already happened) and treats
-  the actor id as opaque — no roles, no permissions. `Tournament.events` is not built yet.
+- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *partially implemented.* Append-only history on
+  every bracket and tournament, one event per operation call. Who/when/why ride along in a
+  caller-supplied `Audit`: the library never calls a clock (it could not then record a season that
+  already happened) and treats the actor id as opaque — no roles, no permissions. Still open: the
+  Swiss edit family records nothing, and `reinstate`/`EXPUNGE` are unbuilt.
 - [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *proposed.* Participant withdrawal and the
   caller-owned `WithdrawalPolicy`. Note the live bug it names: `advance_swiss_round` pairs from
   `bracket.participants` unconditionally, so a withdrawn player is paired into every later round.

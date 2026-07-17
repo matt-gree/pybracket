@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol
 
 from .models.audit import Audit, Event
 from .models.bracket import Bracket
@@ -8,26 +8,37 @@ from .models.bracket import Bracket
 __all__ = ["record", "carry_history"]
 
 
+class Logged(Protocol):
+    """Anything that keeps a history: a ``Bracket``, or a ``Tournament``.
+
+    They keep *separate* logs, at different granularities, and that is the point. A tournament
+    records the phase-level decision (``edit_phase_result``); the phase's bracket records the work
+    it took (``unwind_result``, then ``report_result``). Neither is a duplicate of the other.
+    """
+
+    events: list[Event]
+
+
 def record(
-    bracket: Bracket,
+    subject: Logged,
     op: str,
     *,
     target: Any = None,
     data: dict[str, Any] | None = None,
     audit: Audit | None = None,
 ) -> None:
-    """Append one event to a bracket's history, in place.
+    """Append one event to a bracket's or tournament's history, in place.
 
-    In place because every mutating operation already deep-copies the bracket before touching it;
+    In place because every mutating operation already deep-copies its subject before touching it;
     this is called on the copy, just before it is returned.
 
-    One event per *public operation call* — never per match the call happened to touch. An
-    ``unwind_result`` that cascades into a dozen matches is one decision by one person, so it is
+    One event per *public operation call*, per log — never per match the call happened to touch.
+    An ``unwind_result`` that cascades into a dozen matches is one decision by one person, so it is
     one event with the cascade in ``data``.
     """
-    bracket.events.append(
+    subject.events.append(
         Event(
-            seq=len(bracket.events) + 1,
+            seq=len(subject.events) + 1,
             op=op,
             target=target,
             data=dict(data) if data else {},

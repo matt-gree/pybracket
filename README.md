@@ -199,7 +199,18 @@ Who, when, and why are **yours** — the library never fills them in. It has no 
 library that stamped `now()` could not record a season that already happened, so `at` is whatever
 you pass (an ISO string, a unix int) and backfilling a 2019 season works like live play. `by` is
 an opaque id the library carries and never interprets — there are no roles and no permissions.
-The history serializes with the bracket. See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md).
+The history serializes with the bracket.
+
+A `Tournament` keeps its own log of phase-level acts, at a coarser grain — the tournament records
+the decision, the phase's bracket records the work it took:
+
+```python
+t = pb.advance_phase(t, "cut", audit=pb.Audit(by="matt"))
+[e.op for e in t.events]                        # -> [..., "draft_phase", "publish_phase"]
+[e.op for e in t.phases[1].brackets[0].events]  # -> ["phase_build"]
+```
+
+See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md).
 
 ### Correcting a result
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .audit import Event
 from .bracket import Bracket
 from .enums import BracketState
 from .participant import Participant
@@ -64,6 +65,10 @@ class Tournament:
     phases: list[Phase]
     participants: list[Participant]
     config: dict[str, Any] = field(default_factory=dict)
+    events: list[Event] = field(default_factory=list)
+    # Append-only history of *phase-level* acts (draft/publish/advance/revert/edit), which are no
+    # single bracket's doing. Per-bracket events stay on the phase's bracket. See
+    # AUDIT_LOG_DESIGN.md.
 
 
 @dataclass(frozen=True)

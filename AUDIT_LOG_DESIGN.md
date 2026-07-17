@@ -1,8 +1,8 @@
 # Audit log — design
 
-**Status: partially implemented.** `Audit`, `Event`, `Bracket.events`, serialization, and
-recording on every bracket-level operation are **done**. `Tournament.events` (the phase
-operations), `reinstate`, and `EXPUNGE`'s snapshot are **not** — see the order at the bottom.
+**Status: partially implemented.** `Audit`, `Event`, `Bracket.events`, `Tournament.events`,
+serialization, and recording on every bracket-level and phase-level operation are **done**.
+`reinstate` and `EXPUNGE`'s snapshot are **not** — see the order at the bottom.
 
 An append-only record of what has happened to a bracket. Prompted by
 [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md), where reversing a withdrawal turned out to need
@@ -175,12 +175,47 @@ code will remind anyone.
 
 ## Multi-stage
 
-`Tournament` needs its own `events` for phase-level operations (`draft_phase`, `publish_phase`,
-`advance_phase`, `edit_phase_result`), since those are not any single bracket's doing. Per-bracket
-events stay on the phase's bracket.
+`Tournament` has its own `events` for phase-level operations (`draft_phase`, `publish_phase`,
+`revert_phase`, `preview_phase`, `edit_phase_result`, `unwind_phase_result`), since those are not
+any single bracket's doing. Per-bracket events stay on the phase's bracket.
+
+**Two logs, two granularities, and that is the point.** `edit_phase_result` records one
+`edit_phase_result` on the tournament — the decision — and the phase's bracket records the
+`unwind_result` then `report_result` that carried it out. Neither duplicates the other: the
+tournament log answers "what did the organizer do", the bracket log answers "what happened to this
+board". "One event per public operation call" applies *per log*.
 
 A phase's brackets are *built*, not carried over, so a new phase starts with an empty log. That is
 correct: it is a new bracket, and the previous phase's history belongs to the previous phase.
+
+### The phase build is the tournament's act
+
+Every phase bracket's origin event is `phase_build`, naming the phase and group — never a
+`generate_*`. Nobody called `generate_double_elim`; the tournament built the phase, and the log
+should say the true thing.
+
+This also settles what was an open question here. The two build paths recorded differently for no
+reason anyone chose: elimination phases go through `build_single_elim`/`build_double_elim`, which
+record nothing, while every other format goes through a `generate_*` wrapper, which records an
+origin claiming a caller generated it. Removing the stamp reproduces it exactly — an elim phase
+bracket's log reads `[]`, a round-robin's reads `['generate_round_robin']`. Both were wrong, in
+opposite directions. `_stamp_origin` clears whatever the build path left and records one
+`phase_build` for all of them.
+
+### `advance_phase` records two events, not one
+
+It is sugar for `draft_phase` + `publish_phase`, and both of those are public operations the caller
+could have made separately. Collapsing them into a single `advance_phase` event would mean two
+tournaments with identical boards compare unequal purely because of which convenience function
+built them — so the two routes record the same history, and a test pins that.
+
+### Known gap: `revert_phase` destroys history
+
+Reverting a phase discards its brackets and their logs outright. The tournament log keeps the fact
+of the teardown (and how many brackets went), but the play itself is gone and nothing can restore
+it. That is acceptable because `revert_phase` is already the explicit teardown valve — the TO is
+told exactly that, and re-drafting builds fresh. Worth revisiting only if an `unrevert` is ever
+wanted, which would need the same kind of snapshot `EXPUNGE` does.
 
 ## Serialization and schema
 
@@ -226,11 +261,12 @@ additive and an old payload loads as an empty history, which is exactly right.
 
 ## Open questions
 
-- **`_build_one` builds elim phases via `build_single_elim` / `build_double_elim` directly**
-  (`tournament.py:367`), bypassing the `generate_*` wrappers that record the origin event. So an
-  elim phase bracket currently has no origin event while a round-robin phase does. Resolve when
-  `Tournament.events` lands: the phase build is the *tournament's* act, and should probably record
-  as such rather than pretend a caller generated it.
+- **The Swiss edit family does not record.** `advance_swiss_round`, `edit_swiss_result`,
+  `unwind_swiss_result`, and `unwind_swiss_game` take no `audit=` and append no event of their own,
+  though they are on the op list above. `edit_swiss_result` calls the public `report_result`, so the
+  bracket log ends up with a bare `report_result` and no trace of the policy that repaired the
+  later rounds — which is exactly the part a TO would need to explain. A step-1 gap, found while
+  wiring step 2.
 
 ## Order
 
@@ -238,6 +274,8 @@ additive and an old payload loads as an empty history, which is exactly right.
    bracket-level operation, and `generate_*`'s origin event.~~ **Done.** The
    regenerate-drops-the-log trap was pinned with a test first, and it caught all four transform
    paths.
-2. `Tournament.events` and the phase operations.
-3. Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.
-4. `EXPUNGE` and its snapshot, last, as already planned.
+2. ~~`Tournament.events` and the phase operations.~~ **Done.** Settled the `phase_build` origin
+   and `advance_phase`'s two events; found the Swiss gap above.
+3. The Swiss edit family records, closing that gap.
+4. Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.
+5. `EXPUNGE` and its snapshot, last, as already planned.

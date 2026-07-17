@@ -320,6 +320,7 @@ def tournament_to_dict(tournament: Tournament) -> dict[str, Any]:
         "participants": [_participant_to_dict(p) for p in tournament.participants],
         "config": _config_to_dict(tournament.config),
         "phases": [_phase_to_dict(p) for p in tournament.phases],
+        "events": [_event_to_dict(e) for e in tournament.events],
     }
 
 
@@ -330,6 +331,7 @@ def tournament_from_dict(data: dict[str, Any]) -> Tournament:
         phases=[_phase_from_dict(p) for p in data["phases"]],
         participants=[_participant_from_dict(p) for p in data["participants"]],
         config=_config_from_dict(data.get("config", {})),
+        events=[_event_from_dict(e) for e in data.get("events", [])],
     )
 
 
