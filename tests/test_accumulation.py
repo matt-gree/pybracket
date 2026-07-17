@@ -151,3 +151,24 @@ def test_dict_roundtrip_preserves_typed_stat_keys() -> None:
     rb = pb.bracket_from_dict(pb.bracket_to_dict(b))
     g = pb.get_match(rb, m.id).games[0]
     assert g.stats["runs"][p1] == 5.0  # key is still the int id, not "1"
+
+
+def test_standing_carries_stat_totals_for_display() -> None:
+    # RF/RA-style table columns come off the Standing directly — adding a display-only
+    # accumulator to the chain instead would join the sort key ahead of relational tiebreakers.
+    b = pb.generate_round_robin(make_participants(3))
+    while not pb.is_complete(b):
+        for m in pb.get_ready_matches(b):
+            b = pb.report_result(
+                b, m.id, m.participant1_id,
+                stats={"runs": {m.participant1_id: 5, m.participant2_id: 2}},
+            )
+    row = {s.participant_id: s for s in pb.get_standings(b)}
+    assert row[1].stat_totals["runs"] == {"for": 10.0, "against": 4.0}
+    assert row[3].stat_totals["runs"] == {"for": 4.0, "against": 10.0}
+
+
+def test_get_standings_names_unknown_subset_ids() -> None:
+    b = pb.generate_round_robin(make_participants(4))
+    with pytest.raises(pb.ParticipantNotFoundError, match="99"):
+        pb.get_standings(b, participant_ids=[1, 99])

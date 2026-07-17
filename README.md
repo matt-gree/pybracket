@@ -82,6 +82,7 @@ rr = pb.report_draw(rr, match_id)                # a no-winner result (standings
 
 # Ranked by points (auto-primary when a PointsSystem is set), then your chain.
 standings = pb.get_standings(rr)
+standings[0].stat_totals["runs"]   # -> {"for": 45.0, "against": 30.0} — table columns, no chain change
 ```
 
 See [SCORING_DESIGN.md](SCORING_DESIGN.md).

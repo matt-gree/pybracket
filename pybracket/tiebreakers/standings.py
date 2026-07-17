@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..errors import ParticipantNotFoundError
 from ..models.bracket import Bracket
 from ..models.match import Match
 from ..models.points import PointsSystem
@@ -108,6 +109,12 @@ def get_standings(
         if participant_ids is not None
         else [p.id for p in bracket.participants]
     )
+    known = {p.id for p in bracket.participants}
+    missing = [pid for pid in pids if pid not in known]
+    if missing:
+        raise ParticipantNotFoundError(
+            f"participant_ids {missing!r} are not in this bracket."
+        )
     ctx = StandingsContext(bracket.matches, pids, points_system=_points_system(bracket))
     chain = _build_chain(bracket)
     scalars = [tb for tb in chain if not isinstance(tb, RelationalTiebreaker)]
@@ -141,6 +148,15 @@ def get_standings(
                     points=ctx.points[pid],
                     advancement_type_counts=dict(ctx.adv_counts[pid]),
                     tiebreaker_scores=dict(score_map[pid]),
+                    stat_totals={
+                        name: {
+                            "for": ctx.stat_for[pid].get(name, 0.0),
+                            "against": ctx.stat_against[pid].get(name, 0.0),
+                        }
+                        for name in sorted(
+                            set(ctx.stat_for[pid]) | set(ctx.stat_against[pid])
+                        )
+                    },
                     withdrawn=pid in withdrawn_ids,
                 )
             )
