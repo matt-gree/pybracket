@@ -57,6 +57,13 @@ for logic, do not modify.
 - **Swiss pairings are not repaired silently.** Later Swiss rounds are paired *from standings*,
   which no next-match pointer links back to, so an unwind cannot cascade into them. Correcting a
   paired-past Swiss result raises unless the caller supplies a `SwissEditPolicy`.
+- **Every bracket carries an append-only history** (`Bracket.events`) — one event per public
+  operation call, never one per match touched. Who/when/why are the caller's, passed as an
+  `Audit`; the library has no clock and never invents a timestamp, so operations stay pure and a
+  season that already happened can still be recorded. **The trap: transforms regenerate rather
+  than mutate** — `_rebuild_league` and `reseed` call `generate_*`, which returns a *fresh*
+  bracket with an empty history — so every regenerate path must call `carry_history`. Nothing in
+  the code will remind you; `tests/test_audit_log.py` will.
 - **Serialized payloads are versioned.** `bracket_to_dict` / `tournament_to_dict` stamp
   `schema_version` (`utils/serialization.py`). Bump `SCHEMA_VERSION` whenever a change would make
   an older stored payload load *wrong* — a renamed or removed key, or a changed meaning — and not
@@ -89,10 +96,10 @@ changes. The first four are implemented; the last two are **proposed, and not bu
 - [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md) — `league` format, divisions, cross-division play,
   schedule-in-metadata, TO-supplied `fixtures=`, `with_*` transforms.
 - [MULTISTAGE_DESIGN.md](MULTISTAGE_DESIGN.md) — Tournament/Phase engine, qualification wiring.
-- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *proposed.* Append-only per-bracket history, one
-  event per operation call. Who/when/why ride along in a caller-supplied `Audit`: the library
-  never calls a clock (it could not then record a season that already happened) and treats the
-  actor id as opaque — no roles, no permissions.
+- [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md) — *partially implemented.* Append-only per-bracket
+  history, one event per operation call. Who/when/why ride along in a caller-supplied `Audit`: the
+  library never calls a clock (it could not then record a season that already happened) and treats
+  the actor id as opaque — no roles, no permissions. `Tournament.events` is not built yet.
 - [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *proposed.* Participant withdrawal and the
   caller-owned `WithdrawalPolicy`. Note the live bug it names: `advance_swiss_round` pairs from
   `bracket.participants` unconditionally, so a withdrawn player is paired into every later round.

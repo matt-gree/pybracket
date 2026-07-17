@@ -15,6 +15,8 @@ from ..advancement.engine import (
     settle_initial,
 )
 from ..errors import BracketStateError, MatchNotFoundError, SwissRoundIncompleteError
+from ..events import record
+from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.enums import (
     AdvancementType,
@@ -115,6 +117,7 @@ def generate_swiss(
     tiebreakers: list[Tiebreaker] | None = None,
     allow_bye: bool = True,
     state: BracketState = BracketState.PUBLISHED,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Generate a Swiss bracket and pair the first round (later rounds via advance_swiss_round).
 
@@ -150,6 +153,7 @@ def generate_swiss(
         config=config,
     )
     settle_initial(bracket)
+    record(bracket, "generate_swiss", audit=audit)
     return bracket
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .audit import Event
 from .enums import BracketState
 from .match import Match
 from .participant import Participant
@@ -26,3 +27,5 @@ class Bracket:
     #                 tiebreakers (list[str]), allow_bye (bool)
     #   gauntlet:     style ('single' | 'dual'), opponent_choice (bool),
     #                 choice_scope ('round' | 'semifinals')
+    events: list[Event] = field(default_factory=list)
+    # Append-only history: one entry per public operation call. See AUDIT_LOG_DESIGN.md.

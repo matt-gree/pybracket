@@ -4,6 +4,8 @@ from typing import Any, cast
 
 from ..advancement.engine import settle_initial
 from ..errors import ValidationError
+from ..events import record
+from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.enums import BracketSide, BracketState
 from ..models.match import Match
@@ -126,6 +128,7 @@ def generate_single_elim(
     protected_seeds: int = 0,
     bye_rounds: dict[int, int] | None = None,
     survivors: int | None = None,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Generate a single-elimination bracket.
 
@@ -161,7 +164,9 @@ def generate_single_elim(
             raise ValidationError(
                 "survivors (truncation) cannot be combined with bye_rounds."
             )
-        return _build_bye_rounds_single_elim(participants, bye_rounds, third_place_match)
+        bracket = _build_bye_rounds_single_elim(participants, bye_rounds, third_place_match)
+        record(bracket, "generate_single_elim", audit=audit)
+        return bracket
 
     ordered = sorted(participants, key=lambda p: p.seed)
     size = next_power_of_2(len(ordered))
@@ -177,13 +182,15 @@ def generate_single_elim(
         assert_protected_seeds(seed_at_slot, protected_seeds, size)
 
     slots = seed_slots(ordered, size)
-    return build_single_elim(
+    bracket = build_single_elim(
         slots,
         participants,
         third_place_match=third_place_match,
         config={"protected_seeds": protected_seeds},
         survivors=survivors,
     )
+    record(bracket, "generate_single_elim", audit=audit)
+    return bracket
 
 
 # --------------------------------------------------------------------------------------

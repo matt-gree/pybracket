@@ -10,6 +10,8 @@ from ..errors import (
     InvalidResultError,
     MatchNotFoundError,
 )
+from ..events import record
+from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.enums import AdvancementType, BracketSide, BracketState, MatchStatus
 from ..models.game import Game
@@ -357,12 +359,16 @@ def report_result(
     advancement_type: AdvancementType = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Report a match result directly, returning a new bracket with the result advanced.
 
     The match-level shortcut: records the decisive outcome with no per-game log. Optional
     ``stats`` are stored on ``Match.stats`` (same per-id shape as ``report_game``). To track
     each game of a best-of-N series, use ``report_game`` instead.
+
+    ``metadata`` is scratch stored on the *match*; ``audit`` is who/when/why for the *act*, and
+    lands in the bracket's history. See AUDIT_LOG_DESIGN.md.
     """
     _require_not_draft(bracket)
     if advancement_type not in REAL_RESULTS:
@@ -399,6 +405,17 @@ def report_result(
     if stats is not None:
         m.stats = _normalize_stats(stats, m.participant1_id, m.participant2_id)
     _settle_match_outcome(b, m, winner_id, loser_id, advancement_type, matches)
+    record(
+        b,
+        "report_result",
+        target=match_id,
+        data={
+            "winner_id": winner_id,
+            "loser_id": loser_id,
+            "advancement_type": advancement_type.value,
+        },
+        audit=audit,
+    )
     return b
 
 
@@ -409,6 +426,7 @@ def report_game(
     *,
     stats: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Report one game of a best-of-N series, returning a new bracket.
 
@@ -468,6 +486,13 @@ def report_game(
                 "enabled; use an odd best_of or enable draws."
             )
         _settle_match_draw(b, m)
+    record(
+        b,
+        "report_game",
+        target=match_id,
+        data={"game_number": len(m.games), "winner_id": winner_id, "decided": m.winner_id},
+        audit=audit,
+    )
     return b
 
 
@@ -489,6 +514,7 @@ def report_draw(
     *,
     stats: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Report a match as a draw (no winner), returning a new bracket.
 
@@ -528,6 +554,7 @@ def report_draw(
     if stats is not None:
         m.stats = _normalize_stats(stats, m.participant1_id, m.participant2_id)
     _settle_match_draw(b, m)
+    record(b, "report_draw", target=match_id, audit=audit)
     return b
 
 
@@ -711,6 +738,7 @@ def _guard_stale_swiss(bracket: Bracket, match_id: int, remedy: str = _SWISS_REM
 def unwind_result(
     bracket: Bracket,
     match_id: int,
+    audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Clear a result (and its whole series log) and cascade downstream.
 
@@ -719,7 +747,17 @@ def unwind_result(
     """
     _require_not_draft(bracket)
     _guard_stale_swiss(bracket, match_id)
-    return _unwind_result_unguarded(bracket, match_id)
+    b, signals = _unwind_result_unguarded(bracket, match_id)
+    # One event, not one per cleared match: the cascade is a consequence of a single decision by
+    # a single person, so it belongs in the event's data rather than spread across events.
+    record(
+        b,
+        "unwind_result",
+        target=match_id,
+        data={"cascaded": [s.match_id for s in signals if s.match_id != match_id]},
+        audit=audit,
+    )
+    return b, signals
 
 
 def _unwind_result_unguarded(
@@ -754,6 +792,7 @@ def _unwind_result_unguarded(
 def unwind_game(
     bracket: Bracket,
     match_id: int,
+    audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Remove the last game of a series, returning the new bracket and any unwind signals.
 
@@ -767,7 +806,15 @@ def unwind_game(
     ``unwind_swiss_game``. A mid-series pop decides nothing and is always allowed.
     """
     _require_not_draft(bracket)
-    return _unwind_game_unguarded(bracket, match_id, guard_swiss=True)
+    b, signals = _unwind_game_unguarded(bracket, match_id, guard_swiss=True)
+    record(
+        b,
+        "unwind_game",
+        target=match_id,
+        data={"cascaded": [s.match_id for s in signals if s.match_id != match_id]},
+        audit=audit,
+    )
+    return b, signals
 
 
 def _unwind_game_unguarded(

@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Any
 
 from ..advancement.engine import settle_initial
+from ..events import record
+from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.enums import BracketSide, BracketState
 from ..models.match import Match
@@ -38,6 +40,7 @@ def generate_round_robin(
     tiebreakers: list[Tiebreaker] | None = None,
     state: BracketState = BracketState.PUBLISHED,
     pool_index: int | None = None,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Generate a fully-scheduled round-robin bracket (all pairings created up front)."""
     validate_participants(participants)
@@ -86,4 +89,5 @@ def generate_round_robin(
         config=config,
     )
     settle_initial(bracket)
+    record(bracket, "generate_round_robin", audit=audit)
     return bracket

@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from ..advancement.engine import settle_initial
 from ..errors import ValidationError
+from ..events import record
+from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.enums import BracketSide, BracketState, MatchStatus
 from ..models.match import Match
@@ -244,6 +246,7 @@ def generate_gauntlet(
     opponent_choice: bool = False,
     choice_scope: Literal["round", "semifinals"] = "round",
     state: BracketState = BracketState.PUBLISHED,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Generate a single-sided (linear chain) or dual-sided (two-ladder) gauntlet.
 
@@ -259,10 +262,13 @@ def generate_gauntlet(
                 "opponent_choice is only supported for dual-sided gauntlets; a single-sided "
                 "gauntlet is a fixed ladder with no opponent to choose."
             )
-        return _build_single_gauntlet(participants, state)
-    if style == "dual":
-        return _build_dual_gauntlet(participants, opponent_choice, choice_scope, state)
-    raise ValidationError(f"Unknown gauntlet style: {style!r}")
+        bracket = _build_single_gauntlet(participants, state)
+    elif style == "dual":
+        bracket = _build_dual_gauntlet(participants, opponent_choice, choice_scope, state)
+    else:
+        raise ValidationError(f"Unknown gauntlet style: {style!r}")
+    record(bracket, "generate_gauntlet", audit=audit)
+    return bracket
 
 
 def _open_choice_when_ready(chooser: Match, other: Match) -> None:

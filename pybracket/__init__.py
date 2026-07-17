@@ -52,11 +52,13 @@ from .models import (
     ALL_PLACES,
     EACH_GROUP,
     AdvancementType,
+    Audit,
     Bracket,
     BracketFormat,
     BracketSide,
     BracketState,
     CrossDivision,
+    Event,
     Game,
     Match,
     MatchStatus,
@@ -139,6 +141,8 @@ __version__ = "0.1.0"
 __all__ = [
     # Models
     "AdvancementType",
+    "Audit",
+    "Event",
     "Bracket",
     "BracketFormat",
     "BracketSide",

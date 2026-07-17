@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .audit import Audit, Event
 from .bracket import Bracket
 from .cross_division import CrossDivision
 from .enums import (
@@ -31,6 +32,8 @@ from .tournament import (
 
 __all__ = [
     "AdvancementType",
+    "Audit",
+    "Event",
     "Bracket",
     "BracketFormat",
     "BracketSide",

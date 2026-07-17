@@ -7,6 +7,8 @@ from typing import Any
 
 from ..advancement.engine import PLAYED_RESULTS, settle_initial
 from ..errors import BracketStateError, ValidationError
+from ..events import record
+from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.cross_division import PAIRINGS, CrossDivision
 from ..models.enums import BracketSide, BracketState
@@ -280,6 +282,7 @@ def generate_league(
     tiebreakers: list[Tiebreaker] | None = None,
     fixtures: list[list[tuple[Any, Any]]] | None = None,
     state: BracketState = BracketState.PUBLISHED,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Generate a league: one or more divisions each playing a full intra-division round-robin.
 
@@ -400,6 +403,7 @@ def generate_league(
         config=config,
     )
     settle_initial(bracket)
+    record(bracket, "generate_league", audit=audit)
     return bracket
 
 
@@ -408,6 +412,7 @@ def with_fixtures(
     fixtures: list[list[tuple[Any, Any]]],
     *,
     from_matchweek: int = 1,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Replace a league's schedule from ``from_matchweek`` onward with a TO-supplied one.
 
@@ -478,6 +483,7 @@ def with_fixtures(
     b.config.pop("cross_division", None)
 
     settle_initial(b)
+    record(b, "with_fixtures", data={"from_matchweek": from_matchweek}, audit=audit)
     return b
 
 

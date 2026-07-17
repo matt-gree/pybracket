@@ -1,6 +1,8 @@
 # Audit log — design
 
-**Status: proposed.** Nothing below is implemented.
+**Status: partially implemented.** `Audit`, `Event`, `Bracket.events`, serialization, and
+recording on every bracket-level operation are **done**. `Tournament.events` (the phase
+operations), `reinstate`, and `EXPUNGE`'s snapshot are **not** — see the order at the bottom.
 
 An append-only record of what has happened to a bracket. Prompted by
 [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md), where reversing a withdrawal turned out to need
@@ -208,27 +210,34 @@ additive and an old payload loads as an empty history, which is exactly right.
 - **One event per public operation call** — see above. `unwind_result` records one event with its
   cascade in `data`; `generate_*` records the origin at `seq=1`.
 
+- **`reinstate` appends; it does not close the withdrawal event.** The log is append-only, and
+  "withdrawn in matchweek 12, reinstated on appeal in matchweek 15" is the true history — a closed
+  flag would erase the fact that it ever happened. Consequence to build against: `withdraw` events
+  need an already-reversed check that reads *forward* for a matching `reinstate`, rather than
+  reading a flag on the event itself.
+- **`bracket_to_dict` always includes events.** Every stored payload carries its whole history. The
+  caller owns persistence and can strip it. A `bracket_to_dict(b, events=False)` is additive if
+  that ever chafes.
+- **`Audit.at` is `str | int | float | None`, not `Any`.** A `datetime` would serialize only by
+  being coerced to a string, so it would come back as a `str` and the bracket would stop
+  round-tripping to itself. Narrowing the type moves the failure from `bracket_to_json` to the call
+  site, where mypy catches it and no value is silently rewritten. (`by` stays `Any`, matching
+  `Participant.id`, whose UUID case `_json_default` already handles.)
+
 ## Open questions
 
-- **Does `reinstate` record a new event, or close the withdrawal one?** A new event, almost
-  certainly — the log is append-only, and "withdrawn then reinstated on appeal" is the true
-  history. But then `withdraw` events need a "already reversed" check that reads forward for a
-  matching `reinstate`, rather than a flag on the event itself.
-- **Does `Bracket.events` belong in `bracket_to_dict`, or should it be separable?** Always-on
-  recording plus always-on serialization means every stored payload carries its whole history. The
-  caller owns persistence and can drop it — but "drop it" means walking the dict, which is
-  unfriendly. A `bracket_to_dict(b, events=False)` may be worth it.
-- **`Audit.at` typed `Any` and JSON.** `Participant.id` has the same contract and it is accepted
-  there, but a `datetime` in `at` will fail `bracket_to_json` in a way the caller only discovers at
-  serialization time. Worth a validation pass, or worth documenting loudly.
+- **`_build_one` builds elim phases via `build_single_elim` / `build_double_elim` directly**
+  (`tournament.py:367`), bypassing the `generate_*` wrappers that record the origin event. So an
+  elim phase bracket currently has no origin event while a round-robin phase does. Resolve when
+  `Tournament.events` lands: the phase build is the *tournament's* act, and should probably record
+  as such rather than pretend a caller generated it.
 
-## Proposed order
+## Order
 
-1. `Audit` + `Event` + `Bracket.events`, serialization, and recording on the report/unwind
-   operations. Pin the regenerate-drops-the-log trap with a test *first*, since it is the one that
-   will bite.
-2. The `audit=` parameter across the remaining mutating operations, and `generate_*`'s origin
-   event.
-3. `Tournament.events` and the phase operations.
-4. Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.
-5. `EXPUNGE` and its snapshot, last, as already planned.
+1. ~~`Audit` + `Event` + `Bracket.events`, serialization, `audit=` and recording on every
+   bracket-level operation, and `generate_*`'s origin event.~~ **Done.** The
+   regenerate-drops-the-log trap was pinned with a test first, and it caught all four transform
+   paths.
+2. `Tournament.events` and the phase operations.
+3. Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.
+4. `EXPUNGE` and its snapshot, last, as already planned.

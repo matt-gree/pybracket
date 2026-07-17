@@ -4,6 +4,8 @@ from typing import Any
 
 from ..advancement.engine import compute_occupant_counts, settle_initial
 from ..errors import ValidationError
+from ..events import record
+from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.enums import BracketSide, BracketState
 from ..models.match import Match
@@ -441,6 +443,7 @@ def generate_double_elim(
     bye_rounds: dict[int, int] | None = None,
     survivors: int | None = None,
     compact: bool = True,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Generate a double-elimination bracket with losers bracket and grand final.
 
@@ -471,7 +474,11 @@ def generate_double_elim(
             raise ValidationError(
                 "survivors (truncation) cannot be combined with bye_rounds."
             )
-        return _build_bye_rounds_double_elim(participants, bye_rounds, grand_final_reset, compact)
+        bracket = _build_bye_rounds_double_elim(
+            participants, bye_rounds, grand_final_reset, compact
+        )
+        record(bracket, "generate_double_elim", audit=audit)
+        return bracket
 
     if survivors is not None and protected_seeds:
         raise ValidationError(
@@ -490,7 +497,7 @@ def generate_double_elim(
         assert_protected_seeds(seed_at_slot, protected_seeds, size)
 
     slots = seed_slots(ordered, size)
-    return build_double_elim(
+    bracket = build_double_elim(
         slots,
         participants,
         grand_final_reset=grand_final_reset,
@@ -498,6 +505,8 @@ def generate_double_elim(
         compact=compact,
         survivors=survivors,
     )
+    record(bracket, "generate_double_elim", audit=audit)
+    return bracket
 
 
 def _build_bye_rounds_double_elim(

@@ -182,6 +182,25 @@ for option in pb.allowable_bye_options(14):
     print(option.rounds, option.label())  # e.g. "4×double, 6×single, 4 play in"
 ```
 
+### History (the audit log)
+
+Every bracket carries an append-only history — one event per operation call, starting with the
+`generate_*` that created it.
+
+```python
+bracket = pb.report_result(bracket, match_id, winner_id,
+                           audit=pb.Audit(by="matt", at="2026-07-16T14:03:00"))
+
+for event in bracket.events:
+    print(event.seq, event.op, event.target, event.audit.by)
+```
+
+Who, when, and why are **yours** — the library never fills them in. It has no clock on purpose: a
+library that stamped `now()` could not record a season that already happened, so `at` is whatever
+you pass (an ISO string, a unix int) and backfilling a 2019 season works like live play. `by` is
+an opaque id the library carries and never interprets — there are no roles and no permissions.
+The history serializes with the bracket. See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md).
+
 ### Correcting a result
 
 ```python

@@ -10,6 +10,8 @@ from .advancement.engine import (
     settle_initial,
 )
 from .errors import BracketStateError, ReseedError, ValidationError
+from .events import carry_history, record
+from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.cross_division import CrossDivision
 from .models.enums import BracketState, PairingMethod
@@ -27,7 +29,7 @@ __all__ = [
 ]
 
 
-def publish_bracket(bracket: Bracket) -> Bracket:
+def publish_bracket(bracket: Bracket, audit: Audit | None = None) -> Bracket:
     """Transition a standalone DRAFT bracket to PUBLISHED, locking it in for play.
 
     Re-settles the bracket — resolving construction-time byes and initial statuses and
@@ -43,6 +45,7 @@ def publish_bracket(bracket: Bracket) -> Bracket:
     # Re-establish any format-specific frontier (e.g. a gauntlet's opponent-choice round) that
     # settle_initial does not set up, mirroring generate_* and report_result.
     _apply_format_hooks(b)
+    record(b, "publish_bracket", audit=audit)
     return b
 
 
@@ -50,8 +53,18 @@ def _has_played(bracket: Bracket) -> bool:
     return any(m.advancement_type in PLAYED_RESULTS for m in bracket.matches)
 
 
-def reseed(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
+def reseed(
+    bracket: Bracket, new_seed_order: list[Any], audit: Audit | None = None
+) -> Bracket:
     """Reorder seeds and regenerate. Valid only before any match has been played."""
+    b = _reseed_rebuild(bracket, new_seed_order)
+    # Regenerated, not copied — so it starts with a fresh history unless we carry the old one.
+    carry_history(b, bracket)
+    record(b, "reseed", data={"new_seed_order": list(new_seed_order)}, audit=audit)
+    return b
+
+
+def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
     if bracket.state is not BracketState.DRAFT and _has_played(bracket):
         raise BracketStateError(
             "Cannot reseed a published bracket once matches have been played."
@@ -137,6 +150,7 @@ def set_best_of(
     bracket: Bracket,
     best_of: int,
     round_overrides: dict[int, int] | None = None,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Set best-of globally and/or per round. Only before the affected rounds begin.
 
@@ -174,6 +188,7 @@ def set_best_of(
     for r in b.rounds:
         if r.number in overrides:
             r.best_of = overrides[r.number]
+    record(b, "set_best_of", data={"best_of": best_of}, audit=audit)
     return b
 
 
@@ -215,7 +230,11 @@ def _rebuild_league(bracket: Bracket, **overrides: Any) -> Bracket:
         params["double"] = False
         params["cross_division"] = None
     params.update(overrides)
-    return generate_league(bracket.participants, state=bracket.state, **params)
+    new = generate_league(bracket.participants, state=bracket.state, **params)
+    # A transform *regenerates*: `new` is a fresh bracket with a fresh history, so without this
+    # every transform would silently erase everything that came before it.
+    carry_history(new, bracket)
+    return new
 
 
 def _reject_manual(bracket: Bracket, transform: str) -> None:
@@ -236,23 +255,35 @@ def _recover_fixtures(bracket: Bracket) -> list[list[tuple[Any, Any]]]:
     return [by_week[week] for week in sorted(by_week)]
 
 
-def with_home_away(league: Bracket) -> Bracket:
+def with_home_away(league: Bracket, audit: Audit | None = None) -> Bracket:
     """Rebuild a league as a home/away double round-robin (before any results)."""
     _reject_manual(league, "with_home_away")
-    return _rebuild_league(league, double=True)
+    b = _rebuild_league(league, double=True)
+    record(b, "with_home_away", audit=audit)
+    return b
 
 
-def with_best_of(league: Bracket, best_of: int) -> Bracket:
+def with_best_of(league: Bracket, best_of: int, audit: Audit | None = None) -> Bracket:
     """Rebuild a league with a new best-of for every match (before any results)."""
-    return _rebuild_league(league, best_of=best_of)
+    b = _rebuild_league(league, best_of=best_of)
+    record(b, "with_best_of", data={"best_of": best_of}, audit=audit)
+    return b
 
 
-def with_points(league: Bracket, points: PointsSystem) -> Bracket:
+def with_points(
+    league: Bracket, points: PointsSystem, audit: Audit | None = None
+) -> Bracket:
     """Rebuild a league with a points system — W/D/L points and draws (before any results)."""
-    return _rebuild_league(league, points=points)
+    b = _rebuild_league(league, points=points)
+    record(b, "with_points", audit=audit)
+    return b
 
 
-def with_cross_division(league: Bracket, cross_division: CrossDivision) -> Bracket:
+def with_cross_division(
+    league: Bracket, cross_division: CrossDivision, audit: Audit | None = None
+) -> Bracket:
     """Rebuild a league with inter-division play layered on (before any results)."""
     _reject_manual(league, "with_cross_division")
-    return _rebuild_league(league, cross_division=cross_division)
+    b = _rebuild_league(league, cross_division=cross_division)
+    record(b, "with_cross_division", audit=audit)
+    return b

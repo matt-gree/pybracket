@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from ..errors import ValidationError
+from ..models.audit import Audit, Event
 from ..models.bracket import Bracket
 from ..models.cross_division import CrossDivision
 from ..models.enums import (
@@ -51,6 +52,34 @@ def _check_schema_version(data: dict[str, Any]) -> None:
             f"Unsupported schema_version {version!r}: this pybracket reads up to "
             f"{SCHEMA_VERSION}. The payload was written by a newer version."
         )
+
+
+def _audit_to_dict(a: Audit) -> dict[str, Any]:
+    return {"by": a.by, "at": a.at, "note": dict(a.note)}
+
+
+def _audit_from_dict(d: dict[str, Any]) -> Audit:
+    return Audit(by=d.get("by"), at=d.get("at"), note=dict(d.get("note", {})))
+
+
+def _event_to_dict(e: Event) -> dict[str, Any]:
+    return {
+        "seq": e.seq,
+        "op": e.op,
+        "target": e.target,
+        "data": dict(e.data),
+        "audit": _audit_to_dict(e.audit),
+    }
+
+
+def _event_from_dict(d: dict[str, Any]) -> Event:
+    return Event(
+        seq=int(d["seq"]),
+        op=d["op"],
+        target=d.get("target"),
+        data=dict(d.get("data", {})),
+        audit=_audit_from_dict(d.get("audit", {})),
+    )
 
 
 def _participant_to_dict(p: Participant) -> dict[str, Any]:
@@ -218,6 +247,7 @@ def bracket_to_dict(bracket: Bracket) -> dict[str, Any]:
         "matches": [_match_to_dict(m) for m in bracket.matches],
         "rounds": [_round_to_dict(r) for r in bracket.rounds],
         "config": _config_to_dict(bracket.config),
+        "events": [_event_to_dict(e) for e in bracket.events],
     }
 
 
@@ -231,6 +261,7 @@ def bracket_from_dict(data: dict[str, Any]) -> Bracket:
         matches=[_match_from_dict(m) for m in data["matches"]],
         rounds=[_round_from_dict(r) for r in data["rounds"]],
         config=_config_from_dict(data.get("config", {})),
+        events=[_event_from_dict(e) for e in data.get("events", [])],
     )
     _coerce_bracket_stat_ids(bracket)
     return bracket
