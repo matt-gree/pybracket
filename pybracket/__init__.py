@@ -121,6 +121,8 @@ from .tournament import (
     top,
     top_of_each_group,
     unwind_phase_result,
+    withdraw_participant,
+    withdrawal_changes_advancement,
 )
 from .utils import (
     SCHEMA_VERSION,
@@ -238,6 +240,8 @@ __all__ = [
     # Withdrawal
     "WithdrawalImpact",
     "withdrawal_impact",
+    "withdraw_participant",
+    "withdrawal_changes_advancement",
     "withdraw",
     "reinstate",
     # Reseeding / config

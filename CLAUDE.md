@@ -119,9 +119,9 @@ changes. The first four are implemented; the last two are **proposed, and not bu
   already happened) and treats the actor id as opaque — no roles, no permissions. `reinstate` and
   `EXPUNGE`'s snapshot are unbuilt; everything else records.
 - [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *partially implemented.* `Participant.withdrawn`,
-  `FORFEIT_REMAINING`/`VOID_REMAINING`, `withdrawal_impact` and `reinstate` are built; the Swiss
-  re-pairing bug they existed to fix is gone. Tournament-level `withdraw_participant` and
-  `EXPUNGE` are not built, and Swiss `reinstate` raises once a later round is paired.
+  `FORFEIT_REMAINING`/`VOID_REMAINING`, `withdrawal_impact`, `reinstate`, and tournament-level
+  `withdraw_participant` + skip-and-promote are built; the Swiss re-pairing bug they existed to
+  fix is gone. `EXPUNGE` is not built, and Swiss `reinstate` raises once a later round is paired.
 
 ## Conventions
 

@@ -21,7 +21,7 @@ from .advancement.engine import (
     unwind_result,
 )
 from .advancement.placement import get_placements
-from .errors import BracketStateError, ValidationError
+from .errors import BracketStateError, ParticipantNotFoundError, ValidationError
 from .events import record
 from .formats.double_elim import build_double_elim
 from .formats.gauntlet import generate_gauntlet
@@ -30,7 +30,12 @@ from .formats.single_elim import build_single_elim
 from .formats.swiss import edit_swiss_result, generate_swiss, unwind_swiss_result
 from .models.audit import Audit
 from .models.bracket import Bracket
-from .models.enums import AdvancementType, BracketState, SwissEditPolicy
+from .models.enums import (
+    AdvancementType,
+    BracketState,
+    SwissEditPolicy,
+    WithdrawalPolicy,
+)
 from .models.participant import Participant
 from .models.tournament import (
     ALL_PLACES,
@@ -53,6 +58,7 @@ from .seeding.pool_seeding import (
 from .tiebreakers.standings import get_standings
 from .utils.math import next_power_of_2
 from .utils.validation import validate_participants
+from .withdrawal import withdraw
 
 __all__ = [
     "generate_tournament",
@@ -68,6 +74,8 @@ __all__ = [
     "edit_changes_advancement",
     "edit_phase_result",
     "unwind_phase_result",
+    "withdraw_participant",
+    "withdrawal_changes_advancement",
     "all_of",
     "top",
     "top_of_each_group",
@@ -239,7 +247,15 @@ def _source_finishers(
     real = not preview and phase_is_complete(phase)
     if real:
         by_id = {p.id: p for p in t.participants}
-        return [by_id[r.participant_id] for r in phase_results(t, phase_id, group)]
+        # Skip-and-promote: a participant who withdrew during the season does not qualify out of
+        # it, and the next finisher moves up — because ``_resolve`` selects by index into this
+        # list, so dropping 2nd place makes ``place=2`` resolve to whoever finished 3rd. Without
+        # this a team that folded in March still gets built into the playoff bracket in May.
+        return [
+            by_id[r.participant_id]
+            for r in phase_results(t, phase_id, group)
+            if not by_id[r.participant_id].withdrawn
+        ]
 
     # Placeholder path: size each group from its built bracket.
     if not phase.brackets:
@@ -888,4 +904,107 @@ def unwind_phase_result(
         phase.brackets[group], signals = unwind_result(bracket, match_id, audit=audit)
     record(new_t, "unwind_phase_result", target=phase_id,
            data={"group": group, "match_id": match_id}, audit=audit)
+    return new_t, signals
+
+
+# --------------------------------------------------------------------------------------
+# Withdrawal (WITHDRAWAL_DESIGN.md — multi-stage)
+# --------------------------------------------------------------------------------------
+
+
+def _holds(phase: Phase, participant_id: Any) -> bool:
+    return any(
+        p.id == participant_id for b in phase.brackets for p in b.participants
+    )
+
+
+def _apply_withdrawal(
+    t: Tournament,
+    participant_id: Any,
+    policy: WithdrawalPolicy,
+    stats: dict[str, Any] | None,
+    audit: Audit | None,
+) -> tuple[Tournament, list[UnwindSignal]]:
+    """Mark the entry and apply the policy to every built bracket holding them. No gate, no
+    tournament-level event — the caller of this owns both."""
+    new_t = copy.deepcopy(t)
+    signals: list[UnwindSignal] = []
+    for phase in new_t.phases:
+        for i, bracket in enumerate(phase.brackets):
+            if not any(p.id == participant_id for p in bracket.participants):
+                continue
+            # The public bracket-level withdraw, deliberately: the phase's bracket records the
+            # work in *its* log while the tournament records the decision in its own. Different
+            # logs, so this is not the composition trap — and it is what lets reinstate() find
+            # the withdrawal on the bracket it happened to.
+            phase.brackets[i], sig = withdraw(
+                bracket, participant_id, policy, stats=stats, audit=audit
+            )
+            signals.extend(sig)
+    next(p for p in new_t.participants if p.id == participant_id).withdrawn = True
+    return new_t, signals
+
+
+def withdrawal_changes_advancement(t: Tournament, participant_id: Any) -> list[str]:
+    """Live phases a withdrawal would invalidate (empty = safe to apply).
+
+    Being *in* one is the only way, which is worth arguing rather than asserting, because the
+    obvious worry does not survive contact: ``FORFEIT_REMAINING`` hands every remaining opponent a
+    free win, so surely it can reorder the table a downstream phase drew from and invalidate a
+    bracket that never held the departing team? It cannot. ``draft_phase`` refuses until every
+    source phase is *complete*, and a complete phase has no unplayed matches — so by the time a
+    dependent is live, a withdrawal has nothing left to forfeit there and can only change who is a
+    member. Hence no before/after re-resolve here, unlike :func:`edit_changes_advancement`, where
+    an edit really can move a complete source's ranks.
+
+    A preview is live but is built from placeholders, so it holds no real entrant and is never
+    invalidated — it is provisional by construction, and its own re-draft resolves it.
+    """
+    live = [
+        p
+        for p in t.phases
+        if p.entrants is not None and _is_live(p) and _holds(p, participant_id)
+    ]
+    return _live_downstream(t, [p.id for p in live])
+
+
+def withdraw_participant(
+    t: Tournament,
+    participant_id: Any,
+    policy: WithdrawalPolicy,
+    *,
+    stats: dict[str, Any] | None = None,
+    audit: Audit | None = None,
+) -> tuple[Tournament, list[UnwindSignal]]:
+    """Withdraw a participant from a tournament, applying ``policy`` to the phase in flight.
+
+    Marks the entry in ``t.participants`` and applies the policy to every built bracket holding
+    them, so the phase being played can finish. Later phases are not rebuilt here: when they are
+    drafted, the departing participant no longer qualifies and the next finisher is promoted into
+    their slot — as a ``DRAFT``, which the TO reviews and can reorder with
+    ``draft_phase(..., new_seed_order=[...])``. Promotion is a proposal, not a fait accompli.
+
+    Guarded like :func:`edit_phase_result`: if the withdrawal would invalidate a phase that is
+    already live, this raises and names the phases to ``revert_phase`` first. Silently rebuilding
+    a bracket people are playing in is the thing this library exists not to do. Preview the gate
+    with :func:`withdrawal_changes_advancement`.
+    """
+    p = next((x for x in t.participants if x.id == participant_id), None)
+    if p is None:
+        raise ParticipantNotFoundError(f"Participant {participant_id!r} is not in this tournament.")
+    if p.withdrawn:
+        raise BracketStateError(f"Participant {participant_id!r} has already withdrawn.")
+
+    blocked = withdrawal_changes_advancement(t, participant_id)
+    if blocked:
+        raise BracketStateError(
+            f"Withdrawing {participant_id!r} changes who advances into live phase(s) {blocked}; "
+            f"revert_phase them first, then retry."
+        )
+
+    new_t, signals = _apply_withdrawal(t, participant_id, policy, stats, audit)
+    record(new_t, "withdraw_participant", target=participant_id,
+           data={"policy": policy.value,
+                 "phases": [p.id for p in t.phases if _holds(p, participant_id)]},
+           audit=audit)
     return new_t, signals

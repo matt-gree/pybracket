@@ -261,6 +261,20 @@ and nothing else — it raises rather than clobbering a result you have correcte
 bracket = pb.reinstate(bracket, team, audit=pb.Audit(by="matt"))
 ```
 
+In a multi-stage tournament, withdraw from the tournament instead: it applies the policy to the
+phase in flight and marks the entry, so the departing team no longer qualifies out of it.
+
+```python
+t, signals = pb.withdraw_participant(t, team, pb.WithdrawalPolicy.VOID_REMAINING)
+t = pb.draft_phase(t, "playoffs")   # the next finisher is promoted into the vacated slot
+```
+
+Backfill is skip-and-promote, and it lands in a `DRAFT` — a proposal you review, not a fait
+accompli. Override it with `draft_phase(t, "playoffs", new_seed_order=[...])` as usual. If the
+withdrawal would invalidate a phase that is *already* live, it raises and names the phases to
+`revert_phase` first, rather than rebuilding a bracket out from under people; preview that with
+`pb.withdrawal_changes_advancement(t, team)`.
+
 ### Serialization
 
 ```python

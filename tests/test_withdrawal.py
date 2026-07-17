@@ -7,6 +7,7 @@ from the board and no ranking code learns a new input.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import pybracket as pb
@@ -465,32 +466,20 @@ def test_reseeding_carries_the_flag() -> None:
     assert pb.get_participant(b, 3).withdrawn
 
 
-def test_the_flag_survives_a_phase_boundary() -> None:
-    """The other rebuild site, and the easier one to miss.
+def test_the_flag_survives_a_phase_build() -> None:
+    """The third rebuild site, and the easiest to miss.
 
     Building a phase reseeds its entrants 1..N, constructing each Participant field by field — so
-    a field nobody remembered to name is silently dropped on the way into the next bracket. That
-    is the kind of thing that passes review and fails in a season, so it is pinned here even
-    though tournament-level withdrawal is not built yet.
+    a field nobody remembered to name is silently dropped on the way into the bracket. Phase 0 is
+    seeded from the raw field rather than from a phase's finishers, so it is the path that still
+    hands a withdrawn entrant to _reseed (a later phase skips them instead; see the leak test).
     """
-    t = pb.generate_tournament(
-        make_participants(8),
-        phases=[
-            pb.PhaseSpec("pools", "round_robin", groups=2),
-            pb.PhaseSpec(
-                "cut",
-                "single_elim",
-                entrants=pb.Qualification(sources=pb.top_of_each_group("pools", 2)),
-            ),
-        ],
-    )
-    for i, bracket in enumerate(t.phases[0].brackets):
-        t.phases[0].brackets[i] = simulate(bracket)
-    next(p for p in t.participants if p.id == 1).withdrawn = True
+    field = make_participants(4)
+    field[0].withdrawn = True
 
-    t = pb.draft_phase(t, "cut")
+    t = pb.generate_tournament(field, phases=[pb.PhaseSpec("rr", "round_robin")])
 
-    assert pb.get_participant(t.phases[1].brackets[0], 1).withdrawn
+    assert pb.get_participant(t.phases[0].brackets[0], 1).withdrawn
 
 
 def test_standings_carry_the_flag_so_a_table_needs_no_second_lookup() -> None:
@@ -529,3 +518,170 @@ def test_withdrawal_never_invents_a_timestamp() -> None:
     b = pb.reinstate(b, 3)
 
     assert all(e.audit.at is None for e in b.events)
+
+
+# --------------------------------------------------------------------------------------
+# Multi-stage: the qualification leak, and the gate
+# --------------------------------------------------------------------------------------
+
+
+def _season_playoffs(n: int = 8, cut: int = 4) -> pb.Tournament:
+    return pb.generate_tournament(
+        make_participants(n),
+        phases=[
+            pb.PhaseSpec("season", "league"),
+            pb.PhaseSpec(
+                "playoffs",
+                "single_elim",
+                entrants=pb.Qualification(sources=pb.top("season", cut)),
+            ),
+        ],
+    )
+
+
+def _play_season(t: pb.Tournament) -> pb.Tournament:
+    t = copy.deepcopy(t)
+    t.phases[0].brackets[0] = simulate(t.phases[0].brackets[0])
+    return t
+
+
+def _cut_ids(t: pb.Tournament) -> list[Any]:
+    return [p.id for p in t.phases[1].brackets[0].participants]
+
+
+def test_a_withdrawn_team_does_not_qualify_and_the_next_finisher_is_promoted() -> None:
+    """The leak: _source_finishers resolved qualifiers by id out of t.participants, so a team
+    that folded in March was still built into the playoff bracket in May."""
+    t = _season_playoffs(n=8, cut=4)
+    t, _ = pb.withdraw_participant(t, 2, VOID)
+    t = _play_season(t)
+
+    t = pb.draft_phase(t, "playoffs")
+
+    assert 2 not in _cut_ids(t)
+    assert 5 in _cut_ids(t)  # skip-and-promote: the next finisher takes the slot
+    assert len(_cut_ids(t)) == 4
+
+
+def test_promotion_lands_in_a_draft_the_organizer_can_still_overrule() -> None:
+    """Promotion is a proposal, not a fait accompli — draft_phase is the review hook that already
+    existed, so backfill needed no new surface."""
+    t = _play_season(_season_playoffs(n=8, cut=4))
+    t, _ = pb.withdraw_participant(t, 2, VOID)
+
+    auto = pb.draft_phase(t, "playoffs")
+    assert auto.phases[1].state is pb.BracketState.DRAFT
+    assert _cut_ids(auto) == [1, 3, 4, 5]
+
+    manual = pb.draft_phase(t, "playoffs", new_seed_order=[5, 4, 3, 1])
+    assert _cut_ids(manual) == [5, 4, 3, 1]
+    assert [p.seed for p in manual.phases[1].brackets[0].participants] == [1, 2, 3, 4]
+
+
+def test_withdrawing_applies_the_policy_to_the_phase_in_flight() -> None:
+    t = _season_playoffs()
+    t, _ = pb.withdraw_participant(t, 2, FORFEIT)
+
+    season = t.phases[0].brackets[0]
+    theirs = [m for m in season.matches if 2 in (m.participant1_id, m.participant2_id)]
+    assert all(m.advancement_type is pb.AdvancementType.FORFEIT for m in theirs)
+    assert pb.is_complete(simulate(season))
+
+
+def test_the_entry_is_marked_on_the_tournament_and_the_phase_bracket() -> None:
+    t = _season_playoffs()
+    t, _ = pb.withdraw_participant(t, 2, VOID)
+
+    assert next(p for p in t.participants if p.id == 2).withdrawn
+    assert pb.get_participant(t.phases[0].brackets[0], 2).withdrawn
+
+
+def test_withdrawing_is_refused_while_a_dependent_phase_is_live() -> None:
+    """Silently rebuilding a bracket people are playing in is what this library exists not to do."""
+    t = pb.advance_phase(_play_season(_season_playoffs()), "playoffs")
+
+    with pytest.raises(pb.BracketStateError, match="revert_phase"):
+        pb.withdraw_participant(t, 2, VOID)
+
+
+def test_reverting_the_dependent_unblocks_the_withdrawal() -> None:
+    t = pb.advance_phase(_play_season(_season_playoffs()), "playoffs")
+    t = pb.revert_phase(t, "playoffs")
+
+    t, _ = pb.withdraw_participant(t, 2, VOID)
+    assert next(p for p in t.participants if p.id == 2).withdrawn
+
+
+def test_a_non_qualifier_can_withdraw_with_the_playoffs_live() -> None:
+    """The gate blocks being *in* a live phase, not merely withdrawing while one exists.
+
+    The worry this pins off: a forfeit hands opponents free wins, so could it reorder the table
+    the playoffs drew from and invalidate a bracket that never held the team? No — the playoffs
+    could not be live unless the season were already complete, and a complete season has nothing
+    left to forfeit. So the team that finished last can still walk away.
+    """
+    t = pb.advance_phase(_play_season(_season_playoffs(n=8, cut=4)), "playoffs")
+    assert 8 not in _cut_ids(t)
+
+    assert pb.withdrawal_changes_advancement(t, 8) == []
+    t, _ = pb.withdraw_participant(t, 8, FORFEIT)
+    assert next(p for p in t.participants if p.id == 8).withdrawn
+    assert _cut_ids(t) == _cut_ids(pb.advance_phase(_play_season(_season_playoffs()), "playoffs"))
+
+
+def test_a_preview_is_never_invalidated() -> None:
+    """It is built from placeholders, so it holds no real entrant — provisional by construction."""
+    t = pb.preview_phase(_season_playoffs(), "playoffs")
+
+    assert pb.withdrawal_changes_advancement(t, 2) == []
+    t, _ = pb.withdraw_participant(t, 2, FORFEIT)
+    assert next(p for p in t.participants if p.id == 2).withdrawn
+
+
+def test_the_gate_names_the_phases_and_touches_nothing() -> None:
+    t = pb.advance_phase(_play_season(_season_playoffs()), "playoffs")
+    before = pb.tournament_to_dict(t)
+
+    assert pb.withdrawal_changes_advancement(t, 2) == ["playoffs"]
+    assert pb.tournament_to_dict(t) == before
+
+
+def test_withdrawing_twice_from_a_tournament_is_refused() -> None:
+    t = _season_playoffs()
+    t, _ = pb.withdraw_participant(t, 2, VOID)
+
+    with pytest.raises(pb.BracketStateError, match="already withdrawn"):
+        pb.withdraw_participant(t, 2, VOID)
+
+
+def test_withdrawing_a_stranger_from_a_tournament_is_refused() -> None:
+    with pytest.raises(pb.ParticipantNotFoundError):
+        pb.withdraw_participant(_season_playoffs(), 99, VOID)
+
+
+def test_the_tournament_records_the_decision_and_the_bracket_records_the_work() -> None:
+    """One event per operation call, *per log* — the two logs are at different granularities."""
+    t = _season_playoffs()
+    t, _ = pb.withdraw_participant(t, 2, FORFEIT, audit=pb.Audit(by="matt", note="folded"))
+
+    assert [e.op for e in t.events][-1:] == ["withdraw_participant"]
+    assert t.events[-1].target == 2
+    assert t.events[-1].data["policy"] == "forfeit_remaining"
+    assert t.events[-1].audit.by == "matt"
+    assert [e.op for e in t.phases[0].brackets[0].events][-1:] == ["withdraw"]
+
+
+def test_a_tournament_withdrawal_is_reinstatable_on_the_phase_bracket() -> None:
+    """Because the work was recorded on the bracket it happened to, reinstate finds it there."""
+    t = _season_playoffs()
+    t, _ = pb.withdraw_participant(t, 2, FORFEIT)
+
+    back = pb.reinstate(t.phases[0].brackets[0], 2)
+    assert not pb.get_participant(back, 2).withdrawn
+
+
+def test_the_tournament_never_invents_a_timestamp() -> None:
+    t = _season_playoffs()
+    t, _ = pb.withdraw_participant(t, 2, VOID)
+
+    assert all(e.audit.at is None for e in t.events)

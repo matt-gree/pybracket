@@ -1,8 +1,8 @@
 # Participant withdrawal — design
 
-**Status: partially implemented.** `Participant.withdrawn`, `FORFEIT_REMAINING`,
-`VOID_REMAINING`, `withdrawal_impact` and `reinstate` are **done** (step 3). Tournament-level
-`withdraw_participant` (step 4) and `EXPUNGE` (step 5) are **not**. Sections below still
+**Status: partially implemented.** Steps 3 and 4 are **done**: `Participant.withdrawn`,
+`FORFEIT_REMAINING`, `VOID_REMAINING`, `withdrawal_impact`, `reinstate`, and tournament-level
+`withdraw_participant` + skip-and-promote. `EXPUNGE` (step 5) is **not**. Sections below still
 describing unbuilt work say so.
 
 A participant who stops competing part-way through: a team folding mid-season, a player dropping
@@ -40,9 +40,10 @@ dropped team's remaining fixtures sit `READY` forever and `is_complete()` never 
 **Elimination survives it.** A withdrawn entrant occupies exactly one live match; report a forfeit
 and the bracket carries on correctly. Single elim, double elim, and gauntlet need nothing here.
 
-**Multi-stage leaks.** `_source_finishers` (`tournament.py:239`) resolves qualifiers by id out of
-`t.participants`, so a team that withdrew during the season still qualifies for the playoffs and
-gets built into the next phase's bracket.
+**Multi-stage leaks.** `_source_finishers` resolved qualifiers by id out of `t.participants`, so a
+team that withdrew during the season still qualified for the playoffs and got built into the next
+phase's bracket. **Fixed in step 4** — it now filters the withdrawn out, which *is*
+skip-and-promote, because `_resolve` selects by index into that list.
 
 ## Why the library will not just pick
 
@@ -287,10 +288,15 @@ Nothing else here depends on it. `Participant.withdrawn`, `FORFEIT_REMAINING` an
 `VOID_REMAINING` need no log — they are a flag plus materialized matches, building no competing
 history mechanism the log would have to absorb. Every other step needs nothing from it.
 
-## Multi-stage
+## Multi-stage — **done**
 
 `withdraw_participant(tournament, ...)` applies the policy to the phase in flight, marks the entry
 in `t.participants`, and stops the qualification leak at `_source_finishers`.
+
+It uses the *public* bracket-level `withdraw` to do the work, deliberately: the phase's bracket
+records `withdraw` in its own log while the tournament records `withdraw_participant` in its own.
+Different logs, so this is not the composition trap — and it is what lets `reinstate` find the
+withdrawal on the bracket it actually happened to.
 
 **Backfill: skip-and-promote, into a draft the TO can edit.** A team withdrawing from 2nd place in
 the league had a playoff slot; the next finisher takes it. But the TO gets the final say, and the
@@ -299,8 +305,23 @@ mechanism for that already exists — `draft_phase(t, phase, new_seed_order=[...
 and a TO who wants something other than straight promotion reorders or replaces it there. No new
 surface needed.
 
-For a phase already **published**, raise. Silently rebuilding a bracket people are playing in is
-the kind of thing this library exists not to do; the caller re-drafts deliberately.
+For a phase already **live**, raise — and note this is *live*, not *published*, which is what this
+section originally said. A built `DRAFT` is a seeding decision the TO has already made, and
+silently rebuilding it would discard a manual `new_seed_order` just as surely as rebuilding a
+published bracket would disrupt play. So the rule is the one `edit_phase_result` already uses, and
+`withdraw_participant` reuses its gate wholesale: raise, name the phases to `revert_phase`, and
+let the caller re-draft deliberately. `withdrawal_changes_advancement` previews it.
+
+**The gate needs no before/after re-resolve, and the argument is worth keeping** — the obvious
+worry is that `FORFEIT_REMAINING` hands every remaining opponent a free win, so it could reorder
+the table a downstream phase drew from and invalidate a bracket that never held the departing
+team. It cannot. `draft_phase` refuses until every source phase is *complete*, and a complete
+phase has no unplayed matches — so by the time a dependent is live, a withdrawal has nothing left
+to forfeit there and can only change who is a *member*. Being in a live phase is therefore the
+only way to invalidate one. (`edit_changes_advancement` does re-resolve, because an edit really
+can move a complete source's ranks. Copying its shape here would have been dead code pretending
+to protect something.) A preview is live but holds placeholders, so it is never invalidated — it
+is provisional by construction.
 
 Note there is no record carry-over between phases (a stated non-goal), so a withdrawal in phase 1
 has no arithmetic effect on phase 0's table. It only changes who is *in* phase 1.
@@ -366,5 +387,8 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
    `reinstate` on the log.~~ **Done.** Fixed the Swiss re-pairing bug. Settled the stats ordering
    (not `report_result`'s) and found a third field-by-field rebuild site the traps section had
    missed; left Swiss reinstate-after-pairing raising.
-4. Tournament-level `withdraw_participant`, skip-and-promote into a draft.
+4. ~~Tournament-level `withdraw_participant`, skip-and-promote into a draft.~~ **Done.**
+   Reused `edit_phase_result`'s gate rather than inventing one, and narrowed "raise for a
+   published phase" to "raise for a *live* one". Established that the gate needs no before/after
+   re-resolve (above).
 5. `EXPUNGE`, league and round-robin only, with its snapshot.
