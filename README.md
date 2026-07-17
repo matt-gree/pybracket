@@ -221,6 +221,45 @@ for signal in signals:
     scrub_game_record(signal.metadata)
 ```
 
+### Withdrawal
+
+A competitor who stops competing part-way through — a team folding mid-season, a player dropping
+out after round 3. What should happen to the matches they had left to play depends on your
+competition's rulebook, so you pick; preview it first.
+
+```python
+impact = pb.withdrawal_impact(bracket, team, pb.WithdrawalPolicy.FORFEIT_REMAINING)
+impact.unplayed             # -> match ids the policy would settle
+impact.opponents_affected   # -> {opponent_id: free wins gained}
+impact.standings_delta      # -> {id: (rank before, rank after)}, for a confirmation screen
+
+bracket, signals = pb.withdraw(
+    bracket, team, pb.WithdrawalPolicy.FORFEIT_REMAINING, audit=pb.Audit(by="matt")
+)
+```
+
+`FORFEIT_REMAINING` concedes their remaining matches to each opponent; `VOID_REMAINING` marks
+them never-needed and credits nobody, leaving a table with uneven games played (which is why
+you'd choose it — `Standing.withdrawn` is there so you can render it). Either way the season can
+finish, and results they already played always stand.
+
+A forfeit is a win and a loss and **nothing else** — the library names no stat. If your rulebook
+awards a nominal scoreline, pass it yourself; pairs are ordered `(withdrawn, opponent)` and are
+re-ordered into each match's own slots, since a withdrawing team is home in some fixtures and away
+in others:
+
+```python
+bracket, _ = pb.withdraw(bracket, team, policy, stats={"goals": (0, 3)})
+```
+
+In Swiss this is also what stops them being paired into every remaining round. Reversing it reads
+the withdrawal back out of the bracket's history, so it puts back exactly what the policy settled
+and nothing else — it raises rather than clobbering a result you have corrected since:
+
+```python
+bracket = pb.reinstate(bracket, team, audit=pb.Audit(by="matt"))
+```
+
 ### Serialization
 
 ```python

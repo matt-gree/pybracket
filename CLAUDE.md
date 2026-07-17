@@ -73,6 +73,14 @@ for logic, do not modify.
   non-recording internal instead: `_report_result_unrecorded`, `_advance_round_unrecorded`,
   `_unwind_result_unguarded`. This is what keeps `edit_swiss_result` one event carrying its
   `SwissEditPolicy`, rather than a bare `report_result` plus an `advance_swiss_round` nobody called.
+- **Withdrawal is a flag plus materialized matches, and nothing else.** `Participant.withdrawn`
+  is a blessed channel (forward-looking state — "do not pair this player in round 5" is a fact
+  about a round that does not exist yet, so no `Match` can carry it), but it *only* stops future
+  pairings. Everything the `WithdrawalPolicy` decided is written into the matches, so standings
+  keep re-deriving from the board and no ranking code learns a new input. **The trap: three
+  places rebuild a `Participant` field by field** — `_reseed` (tournament.py), `_reseed_rebuild`
+  (operations.py), `_participant_from_dict` — and each silently drops a field nobody named.
+  `tests/test_withdrawal.py` pins all three.
 - **Serialized payloads are versioned.** `bracket_to_dict` / `tournament_to_dict` stamp
   `schema_version` (`utils/serialization.py`). Bump `SCHEMA_VERSION` whenever a change would make
   an older stored payload load *wrong* — a renamed or removed key, or a changed meaning — and not
@@ -110,10 +118,10 @@ changes. The first four are implemented; the last two are **proposed, and not bu
   caller-supplied `Audit`: the library never calls a clock (it could not then record a season that
   already happened) and treats the actor id as opaque — no roles, no permissions. `reinstate` and
   `EXPUNGE`'s snapshot are unbuilt; everything else records.
-- [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *proposed.* Participant withdrawal and the
-  caller-owned `WithdrawalPolicy`. Note the live bug it names: `advance_swiss_round` pairs from
-  `bracket.participants` unconditionally, so a withdrawn player is paired into every later round.
-  Depends on the audit log for `reinstate`.
+- [WITHDRAWAL_DESIGN.md](WITHDRAWAL_DESIGN.md) — *partially implemented.* `Participant.withdrawn`,
+  `FORFEIT_REMAINING`/`VOID_REMAINING`, `withdrawal_impact` and `reinstate` are built; the Swiss
+  re-pairing bug they existed to fix is gone. Tournament-level `withdraw_participant` and
+  `EXPUNGE` are not built, and Swiss `reinstate` raises once a later round is paired.
 
 ## Conventions
 

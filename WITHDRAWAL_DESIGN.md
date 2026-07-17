@@ -1,6 +1,9 @@
 # Participant withdrawal — design
 
-**Status: proposed.** Nothing below is implemented.
+**Status: partially implemented.** `Participant.withdrawn`, `FORFEIT_REMAINING`,
+`VOID_REMAINING`, `withdrawal_impact` and `reinstate` are **done** (step 3). Tournament-level
+`withdraw_participant` (step 4) and `EXPUNGE` (step 5) are **not**. Sections below still
+describing unbuilt work say so.
 
 A participant who stops competing part-way through: a team folding mid-season, a player dropping
 out of a Swiss event after round 3, an entrant disqualified between phases. The library currently
@@ -22,7 +25,9 @@ ids = [p.id for p in b.participants]              # formats/swiss.py:180
 pairings, bye_id = pair_fn(b.participants, ...)   # formats/swiss.py:195
 ```
 
-unconditionally. A withdrawn player is paired into *every* remaining round. The caller forfeits
+unconditionally. **Fixed in step 3** — `_advance_round_unrecorded` now pairs the field that has
+not withdrawn — but the shape of the bug is worth keeping, because it is what the flag exists
+for. A withdrawn player was paired into *every* remaining round. The caller forfeits
 each one as it appears, and each forfeit is a real result — `_REAL` in `tiebreakers/base.py:12`
 counts `FORFEIT` — so the withdrawn player keeps accruing a record, and whoever draws them gets a
 free win. Worse, those phantom results distort **Buchholz** for everyone the player ever faced:
@@ -75,6 +80,13 @@ withdraw(b, team, WithdrawalPolicy.FORFEIT_REMAINING, stats={"goals": (0, 3)}) #
 
 Default is no stats. Wins and losses are the whole of it unless the caller says otherwise.
 
+**The ordering is not `report_result`'s.** That sugar is positional — `(participant1,
+participant2)` — and it cannot mean anything across a *set* of matches: a withdrawing team is
+participant1 in some fixtures and participant2 in others, so one fixed ordering would credit the
+withdrawn side with the opponent's goals in half of them. So `withdraw`'s pairs are ordered
+`(withdrawn, opponent)` and re-ordered into each match's own slots. The explicit per-id dict form
+is refused for the same reason: there is no single opponent id to key it by.
+
 ## Where the state lives
 
 This is the load-bearing decision, and the invariants force most of it.
@@ -112,10 +124,12 @@ somewhere `Participant` isn't — a caller reading a standings row has no way to
 
 ### Two traps this creates
 
-1. **`_reseed` drops unknown fields.** `tournament.py:334` rebuilds participants field-by-field
-   (`Participant(id=..., seed=n, name=..., stats=dict(p.stats))`). A new field is silently lost
-   crossing a phase boundary. It must be carried explicitly, and pinned by a test — this is the
-   kind of thing that passes review and fails in a season.
+1. **Every field-by-field rebuild drops unknown fields.** There are **three**, not the one this
+   doc originally named: `_reseed` in `tournament.py` (crossing a phase boundary), `_reseed_rebuild`
+   in `operations.py` (`reseed()` regenerates rather than mutates), and `_participant_from_dict`.
+   A new field is silently lost at each. All three carry it explicitly and all three are pinned by
+   a test — the phase-boundary one is not reachable until step 4, and is pinned anyway, because
+   this is the kind of thing that passes review and fails in a season.
 2. **`_participant_from_dict` defaults it.** `utils/serialization.py:61` uses `d.get(...)`, so old
    payloads load fine.
 
@@ -193,17 +207,22 @@ A pure preview, mirroring `swiss_edit_impact`, so the choice is informed before 
 | --- | --- |
 | `unplayed` | match ids the policy would forfeit or void |
 | `played` | match ids already played against them (non-empty ⇒ `EXPUNGE` rewrites others' records) |
-| `opponents_affected` | ids whose record `EXPUNGE` would change, and by how much |
+| `opponents_affected` | ids whose record the policy changes, and by how much (the free wins `FORFEIT_REMAINING` hands out; empty for `VOID_REMAINING`, which credits nobody) |
+| `series_voided` | match ids with a part-played series the policy would discard |
 | `standings_delta` | before/after positions, for a confirmation screen |
 
 `swiss_edit_impact` has a caught-in-review bug worth not repeating: an early version probed
 policies against a **shared** bracket, so one probe's mutation poisoned the next. Probe against
 throwaway copies.
 
-## Reinstate — deferred to the audit log
+As built, the preview and the act *are the same code*: both call `_apply`, which works on its own
+copy, and `withdraw` is `_apply` plus the history entry. So they cannot drift, and the shared-
+bracket bug has nowhere to live.
 
-TO decisions should be reversible, so `reinstate(bracket, participant_id)` is wanted. It is **not
-in the first cut**, because it turns out to need something the board does not carry.
+## Reinstate — reads the log, not the board
+
+**Built.** TO decisions should be reversible, so `reinstate(bracket, participant_id)` landed with
+step 3 — once the audit log existed to carry what the board could not.
 
 To undo a withdrawal you must know *which matches the withdrawal touched*. Nothing distinguishes
 them:
@@ -224,10 +243,22 @@ league's fixtures all pre-exist and can be played out of order, so a *postponed*
 may still be unplayed when a team withdraws after matchweek 3. `withdraw` forfeits it; a
 "round > 3" rule never finds it again.
 
-So reinstate waits for the audit log, which is the natural home for "what did this operation
+So reinstate reads its withdrawal off the audit log, which is the natural home for "what did this operation
 change" and closes both cases exactly. This is what makes the log load-bearing rather than
 speculative: it is the thing standing between the TO and reversibility — and it is why the log was
 pulled forward ahead of this work. See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md).
+
+It refuses rather than guesses in three cases: the participant has no withdrawal on record (a
+hand-set flag is not a record); a match the withdrawal touched has been reported or edited since
+(reinstating would clobber the organizer's later correction); or the match is gone entirely,
+because `with_fixtures` rebuilt the tail under it.
+
+**Known gap: Swiss, once a later round is paired.** Reinstating hands an opponent's forfeit win
+back, which moves the standings those rounds were paired from — and no pointer links back to
+them. That is the `SwissEditPolicy` problem again, not a new one, so `reinstate` raises and names
+it. The fix is a `swiss_policy=` parameter with the same shape as `edit_swiss_result`'s; `SWAP`
+would be the odd one out, since there is no pair to trade. Not built: reinstating *before* the
+next pairing works, and that is the common case.
 
 Note this also settles `withdrawn` as a **bool**: the log carries the "when", so a round number on
 the participant would be a second copy of it.
@@ -293,9 +324,10 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
 
 ## Settled
 
-- **Standings display.** A withdrawn participant must appear under `FORFEIT_REMAINING` (they have
-  a record) and must not under `EXPUNGE` (they don't). Under `VOID_REMAINING` it is a display
-  choice: expose `Standing.withdrawn` and let the caller decide. The library renders nothing.
+- **Standings display — built.** A withdrawn participant appears under `FORFEIT_REMAINING` (they
+  have a record) and must not under `EXPUNGE` (they don't). Under `VOID_REMAINING` it is a display
+  choice, so `Standing.withdrawn` mirrors the flag and the caller decides. The library renders
+  nothing.
 - **Multiple withdrawals compose** — meaning they don't interfere. Expunging team A and forfeiting
   team B in the same league, *including the match they played each other*, gives the same answer in
   either order. The rule: expunged means the games go, so A's match against B is gone from B's
@@ -305,11 +337,13 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
 
 ## Still open
 
-- **Byes and parity.** In an odd-sized Swiss field, a withdrawal flips the parity, so the bye
-  recipient set changes from the round of withdrawal onward. `_bye_recipients` reads history; the
-  interaction with "a player who already had a bye shouldn't get another" needs tracing. This may
-  have teeth.
-- **The audit log** (above) — planned; its own doc, needed before `EXPUNGE` only.
+- **Byes and parity — no teeth after all.** A withdrawal does flip the parity of an odd-sized
+  Swiss field, so the bye moves from the round of withdrawal onward. But the pairing functions
+  take the field as an argument and `_bye_recipients` reads it off match history, which the
+  withdrawal does not rewrite: a smaller field is simply a field, and "already had a bye" still
+  reads true for whoever had one. Pinned by a test.
+- **Swiss `reinstate` after a later round is paired** — raises; see above.
+- **`EXPUNGE`** — step 5, and the only thing left that the audit log was a prerequisite for.
 
 ## Proposed order
 
@@ -319,7 +353,9 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
    this work, so withdrawal lands reversible in one piece rather than arriving twice. Pre-release,
    so there are no users to keep waiting on the Swiss bug fix, and no one-way doors is worth more
    than shipping it a bit sooner.
-3. `Participant.withdrawn` + `FORFEIT_REMAINING` + `VOID_REMAINING` + `withdrawal_impact`, league
-   and Swiss — **this is what fixes the Swiss re-pairing bug** — plus `reinstate` on the log.
+3. ~~`Participant.withdrawn` + `FORFEIT_REMAINING` + `VOID_REMAINING` + `withdrawal_impact`, plus
+   `reinstate` on the log.~~ **Done.** Fixed the Swiss re-pairing bug. Settled the stats ordering
+   (not `report_result`'s) and found a third field-by-field rebuild site the traps section had
+   missed; left Swiss reinstate-after-pairing raising.
 4. Tournament-level `withdraw_participant`, skip-and-promote into a draft.
 5. `EXPUNGE`, league and round-robin only, with its snapshot.

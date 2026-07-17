@@ -465,6 +465,34 @@ def test_reseeding_carries_the_flag() -> None:
     assert pb.get_participant(b, 3).withdrawn
 
 
+def test_the_flag_survives_a_phase_boundary() -> None:
+    """The other rebuild site, and the easier one to miss.
+
+    Building a phase reseeds its entrants 1..N, constructing each Participant field by field — so
+    a field nobody remembered to name is silently dropped on the way into the next bracket. That
+    is the kind of thing that passes review and fails in a season, so it is pinned here even
+    though tournament-level withdrawal is not built yet.
+    """
+    t = pb.generate_tournament(
+        make_participants(8),
+        phases=[
+            pb.PhaseSpec("pools", "round_robin", groups=2),
+            pb.PhaseSpec(
+                "cut",
+                "single_elim",
+                entrants=pb.Qualification(sources=pb.top_of_each_group("pools", 2)),
+            ),
+        ],
+    )
+    for i, bracket in enumerate(t.phases[0].brackets):
+        t.phases[0].brackets[i] = simulate(bracket)
+    next(p for p in t.participants if p.id == 1).withdrawn = True
+
+    t = pb.draft_phase(t, "cut")
+
+    assert pb.get_participant(t.phases[1].brackets[0], 1).withdrawn
+
+
 def test_standings_carry_the_flag_so_a_table_needs_no_second_lookup() -> None:
     lg = pb.generate_league(make_participants(4))
     b, _ = pb.withdraw(lg, 3, VOID)

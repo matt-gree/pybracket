@@ -292,5 +292,7 @@ None outstanding. `reinstate` and `EXPUNGE` will raise their own — see WITHDRA
    and `advance_phase`'s two events; found the Swiss gap below.
 3. ~~The Swiss edit family records, closing that gap.~~ **Done**, and it surfaced the composition
    trap above — the log now carries the `SwissEditPolicy`, which was the point.
-4. Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.
+4. ~~Withdrawal (`WITHDRAWAL_DESIGN.md` step 3) records its event, and `reinstate` lands with it.~~
+   **Done.** `reinstate` reads its withdrawal back off the log — the first thing to *consume* the
+   history rather than only append to it, which is what the log was pulled ahead for.
 5. `EXPUNGE` and its snapshot, last, as already planned.
