@@ -326,10 +326,16 @@ naming the leaver is handed to the newcomer, the leaver is marked `withdrawn` (w
 their future Swiss pairings), and one `substitute` event records the handoff. Like everything else
 in this document, it writes only to the board: the ranking engine learns nothing, so both
 identities appear in standings and placements — the leaver frozen at the handoff, the newcomer
-accumulating from zero — which is exactly the "both on the leaderboard" a TO expects. The other
-convention (a stand-in inherits the record) is an identity claim about a persistent team, so it is
-deliberately *not* an operation: the caller keeps the participant id and renames it in their own
-store.
+accumulating from zero — which is exactly the "both on the leaderboard" a TO expects.
+
+The other convention — the stand-in **inherits the record** — is continuity, and it is served by
+*not* substituting: a participant id names an entry, not a person, so the new player takes over
+the entry's remaining matches and its run at the standings stays live (a fresh 0–0 late in a
+season could never contend, which is why leagues that care about the race use this convention).
+The record never *transfers* — that would mean falsifying played results or teaching the ranker
+about identity — the entry's record simply continues. `rename_participant` (operations.py) is the
+audited bookkeeping of that handoff: display name follows the new player, one event in the
+history, who/why in the `Audit.note`. Both conventions are implemented; neither is the default.
 
 Consequences that fall out rather than being coded:
 

@@ -9,7 +9,12 @@ from .advancement.engine import (
     _draws_allowed,
     settle_initial,
 )
-from .errors import BracketStateError, ReseedError, ValidationError
+from .errors import (
+    BracketStateError,
+    ParticipantNotFoundError,
+    ReseedError,
+    ValidationError,
+)
 from .events import carry_history, record
 from .models.audit import Audit
 from .models.bracket import Bracket
@@ -20,6 +25,7 @@ from .models.points import PointsSystem
 
 __all__ = [
     "publish_bracket",
+    "rename_participant",
     "reseed",
     "set_best_of",
     "with_participants",
@@ -262,6 +268,45 @@ def set_best_of(
         if r.number in overrides:
             r.best_of = overrides[r.number]
     record(b, "set_best_of", data={"best_of": best_of}, audit=audit)
+    return b
+
+
+def rename_participant(
+    bracket: Bracket,
+    participant_id: Any,
+    name: str,
+    *,
+    audit: Audit | None = None,
+) -> Bracket:
+    """Relabel an entry mid-competition, record intact — the continuity half of substitution.
+
+    A participant id names an *entry* in the competition, not a person; the library never knew
+    who was playing. When the rulebook says the record belongs to the slot — a new player takes
+    over an entry at the tail end of a league and inherits its run at the standings — nothing on
+    the board changes: the entry keeps playing its remaining matches under the same id, record
+    intact. This op adds the bookkeeping that makes that a real handoff: the display name follows
+    the new player, and one audited event lands in the history (put who came in and why in
+    ``Audit.note``). When records are personal rather than the slot's, use
+    :func:`~pybracket.substitute` instead — that one splits the record at the handoff and shows
+    both identities.
+    """
+    if not name:
+        raise ValidationError("Participant name cannot be empty.")
+    if not any(p.id == participant_id for p in bracket.participants):
+        raise ParticipantNotFoundError(
+            f"Participant {participant_id!r} is not in this bracket."
+        )
+    b = copy.deepcopy(bracket)
+    p = next(x for x in b.participants if x.id == participant_id)
+    old = p.name
+    p.name = name
+    record(
+        b,
+        "rename_participant",
+        target=participant_id,
+        data={"from": old, "to": name},
+        audit=audit,
+    )
     return b
 
 

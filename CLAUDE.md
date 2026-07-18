@@ -91,7 +91,10 @@ for logic, do not modify.
   newcomer and marks the leaver withdrawn — records split at the handoff, both identities on the
   table, the ranker never learns "substitution". It is not a withdrawal (no matches settled by
   policy, so `reinstate` refuses); substituting a withdrawn participant's own id back *in*
-  reactivates them instead of duplicating.
+  reactivates them instead of duplicating. The rival convention — the stand-in *inherits* the
+  record — is continuity, served by NOT substituting: an id names an entry, not a person, so the
+  new player takes over the entry's matches and its run stays live; `rename_participant`
+  (operations.py) is the audited bookkeeping. Records never transfer between ids.
   **The trap: three places rebuild a `Participant` field by field** — `_reseed` (tournament.py),
   `_reseed_rebuild` (operations.py), `_participant_from_dict` — and each silently drops a field
   nobody named. `tests/test_withdrawal.py` pins all three.

@@ -235,3 +235,49 @@ def test_guards() -> None:
     draft = pb.generate_league(make_participants(4), state=pb.BracketState.DRAFT)
     with pytest.raises(pb.BracketStateError, match="with_participants"):
         pb.substitute(draft, 1, _sub(11, seed=61))
+
+
+# --------------------------------------------------------------------------------------
+# The continuity convention: rename_participant. When the record belongs to the slot, the
+# entry keeps playing under its id — the new player inherits the run at the standings —
+# and the rename is the audited bookkeeping of the handoff.
+# --------------------------------------------------------------------------------------
+
+
+def test_record_continuity_new_player_inherits_the_run() -> None:
+    # A strong player drops at the tail end; the incoming player takes over the ENTRY, so
+    # the combined record stays live and can still win the league — the convention
+    # substitute() deliberately does not implement.
+    lg = pb.generate_league(make_participants(6), double=True)
+    matches = [
+        m for m in lg.matches if 2 in (m.participant1_id, m.participant2_id)
+    ]
+    for m in matches[:-1]:  # entry 2 wins everything up to its final fixture
+        lg = pb.report_result(lg, m.id, 2)
+
+    lg = pb.rename_participant(
+        lg, 2, "Bobby (for Alice)", audit=pb.Audit(by="to-1", note={"reason": "handoff"})
+    )
+    ev = lg.events[-1]
+    assert ev.op == "rename_participant" and ev.target == 2
+    assert ev.data == {"from": "P2", "to": "Bobby (for Alice)"}
+
+    for m in pb.get_ready_matches(lg):
+        cur = pb.get_match(lg, m.id)
+        winner = 2 if 2 in (cur.participant1_id, cur.participant2_id) else cur.participant1_id
+        lg = pb.report_result(lg, m.id, winner)
+    assert pb.is_complete(lg)
+    top = pb.get_standings(lg)[0]
+    assert top.participant_id == 2  # the entry's run survived the handoff
+    assert pb.get_participant(lg, 2).name == "Bobby (for Alice)"
+
+    data = pb.bracket_to_dict(lg)
+    assert pb.bracket_to_dict(pb.bracket_from_dict(data)) == data
+
+
+def test_rename_guards() -> None:
+    lg = pb.generate_league(make_participants(4))
+    with pytest.raises(pb.ValidationError, match="empty"):
+        pb.rename_participant(lg, 1, "")
+    with pytest.raises(pb.ParticipantNotFoundError):
+        pb.rename_participant(lg, 1234, "Nobody")

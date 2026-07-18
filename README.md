@@ -340,9 +340,23 @@ A substitution is not a withdrawal — no matches were settled by a policy, so t
 `reinstate` to undo. To bring a substituted-out player back, substitute in the other direction:
 pass their existing (withdrawn) `Participant` as the replacement and they are reactivated, resuming
 their old row. A series the leaver was mid-way through is voided game by game so the newcomer
-starts it fresh, with a signal per voided series exactly as `withdraw` gives you. And if your
-rulebook says a stand-in *inherits* the record instead, that's an identity claim about a persistent
-team, not a board operation: keep the same participant id and rename it in your own store.
+starts it fresh, with a signal per voided series exactly as `withdraw` gives you.
+
+The other rulebook — the stand-in **inherits the record** — is the continuity convention, and it
+works the opposite way: don't substitute. A participant id names an *entry* in the competition,
+not a person, so the new player simply takes over the entry's remaining matches and its run at the
+standings stays live — the right choice when a fresh 0–0 record late in a season could never
+contend. `rename_participant` is the audited bookkeeping of that handoff: the display name follows
+the new player and one event lands in the history, with who came in and why riding in the note.
+
+```python
+bracket = pb.rename_participant(
+    bracket, entry, "Bobby (for Alice)", audit=pb.Audit(by="matt", note={"reason": "handoff"})
+)
+```
+
+Which convention applies is your rulebook's call, per event — the library implements both and
+defaults to neither.
 
 In a multi-stage tournament, withdraw from the tournament instead: it applies the policy to the
 phase in flight and marks the entry, so the departing team no longer qualifies out of it.

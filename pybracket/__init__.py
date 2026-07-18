@@ -79,6 +79,7 @@ from .models import (
 )
 from .operations import (
     publish_bracket,
+    rename_participant,
     reseed,
     set_best_of,
     with_best_of,
@@ -249,6 +250,7 @@ __all__ = [
     "reinstate",
     # Reseeding / config
     "publish_bracket",
+    "rename_participant",
     "reseed",
     "set_best_of",
     # League transforms
