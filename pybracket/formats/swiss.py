@@ -17,6 +17,7 @@ from ..advancement.engine import (
 from ..errors import (
     BracketStateError,
     MatchNotFoundError,
+    ParticipantNotFoundError,
     SwissRoundIncompleteError,
     ValidationError,
 )
@@ -27,6 +28,7 @@ from ..models.enums import (
     AdvancementType,
     BracketSide,
     BracketState,
+    ByeCredit,
     MatchStatus,
     PairingMethod,
     SwissEditPolicy,
@@ -111,6 +113,7 @@ def _build_round(
     pairings: list[tuple[Any, Any]],
     bye_id: Any | None,
     total_rounds: int,
+    awarded: list[tuple[Any, ByeCredit]] | None = None,
 ) -> None:
     match_ids: list[int] = []
     for a, b in pairings:
@@ -119,6 +122,11 @@ def _build_round(
         match_ids.append(m.id)
     if bye_id is not None:
         m = make_match(id_gen(), round_number, BracketSide.WINNERS, bye_id, None)
+        matches.append(m)
+        match_ids.append(m.id)
+    for pid, credit in awarded or []:
+        m = make_match(id_gen(), round_number, BracketSide.WINNERS, pid, None)
+        m.bye_credit = credit
         matches.append(m)
         match_ids.append(m.id)
     rounds.append(
@@ -197,13 +205,8 @@ def generate_swiss(
     return bracket
 
 
-def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
-    """``advance_swiss_round`` without the history entry.
-
-    The edit policies re-pair by looping this. That re-pairing is a *consequence* of the one
-    decision the caller made (edit with REGENERATE), not a series of acts they performed, so it
-    must not litter the log with ``advance_swiss_round`` entries nobody asked for.
-    """
+def _advance_guards(bracket: Bracket) -> tuple[int, int]:
+    """Shared preconditions for pairing the next round. Returns (current_round, total_rounds)."""
     if bracket.format != "swiss":
         raise BracketStateError("advance_swiss_round() requires a Swiss bracket.")
     if bracket.state is BracketState.DRAFT:
@@ -224,14 +227,69 @@ def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
         )
     if current_round >= total_rounds:
         raise BracketStateError("All Swiss rounds have already been generated.")
+    return current_round, total_rounds
 
+
+def _normalize_awards(
+    bracket: Bracket, byes: dict[Any, ByeCredit | str] | None
+) -> list[tuple[Any, ByeCredit]]:
+    """Validate an awarded-byes request against the field; coerce string credits."""
+    if not byes:
+        return []
+    known = {p.id: p for p in bracket.participants}
+    out: list[tuple[Any, ByeCredit]] = []
+    for pid, credit in byes.items():
+        if pid not in known:
+            raise ParticipantNotFoundError(f"Participant {pid!r} is not in this bracket.")
+        if known[pid].withdrawn:
+            raise ValidationError(
+                f"Participant {pid!r} is withdrawn; a withdrawn player is not paired and "
+                "needs no bye. reinstate() brings them back."
+            )
+        out.append((pid, ByeCredit(credit) if isinstance(credit, str) else credit))
+    return out
+
+
+def _guard_win_bye_repeats(
+    bracket: Bracket, awarded: list[tuple[Any, ByeCredit]], active_ids: list[Any]
+) -> None:
+    """A WIN-credit bye repeated while someone has never had one is the unfair repeat.
+
+    DRAW/ZERO awards are requested absences — a player may legitimately sit out twice —
+    so only the full-point repeat is guarded.
+    """
+    had_bye = _bye_recipients(bracket.matches)
+    never_byed = [pid for pid in active_ids if pid not in had_bye]
+    repeats = [
+        pid for pid, credit in awarded if credit is ByeCredit.WIN and pid in had_bye
+    ]
+    if repeats and never_byed:
+        raise ValidationError(
+            f"Participants {repeats!r} already received a bye while others have not; "
+            "pass allow_repeats=True to award a second full-point bye anyway."
+        )
+
+
+def _advance_round_unrecorded(
+    bracket: Bracket,
+    awarded: list[tuple[Any, ByeCredit]] | None = None,
+) -> Bracket:
+    """``advance_swiss_round`` without the history entry.
+
+    The edit policies re-pair by looping this. That re-pairing is a *consequence* of the one
+    decision the caller made (edit with REGENERATE), not a series of acts they performed, so it
+    must not litter the log with ``advance_swiss_round`` entries nobody asked for.
+    """
+    current_round, total_rounds = _advance_guards(bracket)
     b = copy.deepcopy(bracket)
+    awarded = awarded or []
+    sitting_out = {pid for pid, _ in awarded}
     # Pair the field that is still competing. A withdrawn player must not be paired into a round
     # they will never play: every such pairing becomes a forfeit that counts as a real result, so
     # the departed player keeps accruing a record and — worse — their score becomes noise in the
     # Buchholz of everyone they ever faced. Their played results stay on the board and still count
     # for their opponents; they are simply not scheduled again. See WITHDRAWAL_DESIGN.md.
-    active = [p for p in b.participants if not p.withdrawn]
+    active = [p for p in b.participants if not p.withdrawn and p.id not in sitting_out]
     ids = [p.id for p in active]
     points = _points_system(b)
     ctx = StandingsContext(b.matches, ids, points_system=points, bye_scores_win=True)
@@ -271,16 +329,110 @@ def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
     next_id = max(m.id for m in b.matches) + 1
     id_gen = IdGen(start=next_id)
     _build_round(
-        b.matches, b.rounds, id_gen, current_round + 1, pairings, bye_id, total_rounds
+        b.matches, b.rounds, id_gen, current_round + 1, pairings, bye_id, total_rounds,
+        awarded=awarded,
     )
     settle_initial(b)
     return b
 
 
-def advance_swiss_round(bracket: Bracket, *, audit: Audit | None = None) -> Bracket:
-    """Generate the next Swiss round's pairings. Raises if the current round is incomplete."""
-    b = _advance_round_unrecorded(bracket)
-    record(b, "advance_swiss_round", data={"round_number": _max_round(b)}, audit=audit)
+def _manual_round_unrecorded(
+    bracket: Bracket,
+    pairings: list[tuple[Any, Any]],
+    awarded: list[tuple[Any, ByeCredit]],
+    allow_repeats: bool,
+) -> Bracket:
+    """Build the next round from TO-supplied pairings instead of the pairing algorithm."""
+    current_round, total_rounds = _advance_guards(bracket)
+
+    for a, b_id in pairings:
+        if a == b_id:
+            raise ValidationError(f"Participant {a!r} cannot be paired against themselves.")
+    named = [pid for pair in pairings for pid in pair] + [pid for pid, _ in awarded]
+    by_id = {p.id: p for p in bracket.participants}
+    unknown = [pid for pid in named if pid not in by_id]
+    if unknown:
+        raise ParticipantNotFoundError(f"Participants {unknown!r} are not in this bracket.")
+    withdrawn = sorted({pid for pid in named if by_id[pid].withdrawn}, key=str)
+    if withdrawn:
+        raise ValidationError(
+            f"Participants {withdrawn!r} are withdrawn and cannot be paired; "
+            "reinstate() brings a player back."
+        )
+    counts = Counter(named)
+    doubled = sorted((pid for pid, n in counts.items() if n > 1), key=str)
+    if doubled:
+        raise ValidationError(
+            f"Participants {doubled!r} appear more than once in the round."
+        )
+    active_ids = [p.id for p in bracket.participants if not p.withdrawn]
+    missing = sorted((pid for pid in active_ids if pid not in counts), key=str)
+    if missing:
+        raise ValidationError(
+            f"Participants {missing!r} are active but not in the round: give each a "
+            "pairing, or a bye via byes= (an odd field needs one)."
+        )
+
+    if not allow_repeats:
+        played = _played_pairs(bracket.matches)
+        rematches = [pair for pair in pairings if frozenset(pair) in played]
+        if rematches:
+            raise ValidationError(
+                f"Pairings {rematches!r} are rematches; pass allow_repeats=True to "
+                "schedule them anyway."
+            )
+        _guard_win_bye_repeats(bracket, awarded, active_ids)
+
+    b = copy.deepcopy(bracket)
+    id_gen = IdGen(start=max(m.id for m in b.matches) + 1)
+    _build_round(
+        b.matches, b.rounds, id_gen, current_round + 1, list(pairings), None, total_rounds,
+        awarded=awarded,
+    )
+    settle_initial(b)
+    return b
+
+
+def advance_swiss_round(
+    bracket: Bracket,
+    *,
+    pairings: list[tuple[Any, Any]] | None = None,
+    byes: dict[Any, ByeCredit | str] | None = None,
+    allow_repeats: bool = False,
+    audit: Audit | None = None,
+) -> Bracket:
+    """Generate the next Swiss round's pairings. Raises if the current round is incomplete.
+
+    ``byes`` awards named players a bye for the round instead of pairing them —
+    ``ByeCredit.WIN`` (full point), ``DRAW`` (the chess half-point bye), or ``ZERO``
+    (absence, no credit) — and the algorithm pairs everyone else as usual.
+
+    ``pairings`` overrides the pairing algorithm entirely: the round is built exactly as
+    given (with ``byes`` covering anyone not paired). This is the escape hatch for pairing
+    rules the library does not model — club avoidance, protected pairings, an external
+    FIDE engine: compute the pairings however you like and hand them in, e.g.
+    ``advance_swiss_round(b, pairings=my_pairing_fn(b))``. Every active player must appear
+    exactly once across ``pairings`` and ``byes``. Rematches and repeated full-point byes
+    are refused unless ``allow_repeats=True``; Swiss-invariant enforcement stays on by
+    default even when the TO is driving.
+
+    Awarded byes sit on the board like any bye, so a later ``edit_swiss_result`` with a
+    REGENERATE policy re-pairs the rounds it drops *algorithmically* — re-award if wanted.
+    """
+    awarded = _normalize_awards(bracket, byes)
+    if pairings is None:
+        if not allow_repeats:
+            active_ids = [p.id for p in bracket.participants if not p.withdrawn]
+            _guard_win_bye_repeats(bracket, awarded, active_ids)
+        b = _advance_round_unrecorded(bracket, awarded=awarded)
+    else:
+        b = _manual_round_unrecorded(bracket, pairings, awarded, allow_repeats)
+    data: dict[str, Any] = {"round_number": _max_round(b)}
+    if pairings is not None:
+        data["manual"] = True
+    if awarded:
+        data["byes"] = [[pid, credit.value] for pid, credit in awarded]
+    record(b, "advance_swiss_round", data=data, audit=audit)
     return b
 
 

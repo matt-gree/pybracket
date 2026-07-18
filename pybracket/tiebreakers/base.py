@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from ..models.enums import AdvancementType, MatchStatus
+from ..models.enums import AdvancementType, ByeCredit, MatchStatus
 from ..models.match import Match
 from ..models.points import PointsSystem
 
@@ -67,7 +67,14 @@ class StandingsContext:
         known = set(self.participant_ids)
         for m in matches:
             if m.status is MatchStatus.BYE and m.winner_id in known:
-                if self.bye_scores_win:
+                # An awarded bye carries its own credit; a structural bye scores the
+                # format's default (Swiss: a win; round robin / elimination: nothing).
+                if m.bye_credit is not None:
+                    if m.bye_credit is ByeCredit.WIN:
+                        self.wins[m.winner_id] += 1
+                    elif m.bye_credit is ByeCredit.DRAW:
+                        self.draws[m.winner_id] += 1
+                elif self.bye_scores_win:
                     self.wins[m.winner_id] += 1
                 self._bump_adv(m.winner_id, AdvancementType.BYE)
                 continue

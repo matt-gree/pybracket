@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .enums import AdvancementType, BracketSide, MatchStatus
+from .enums import AdvancementType, BracketSide, ByeCredit, MatchStatus
 from .game import Game
 
 __all__ = ["Match"]
@@ -30,6 +30,9 @@ class Match:
     # Per-game series log (empty when the match was reported with report_result).
     stats: dict[str, dict[Any, float]] = field(default_factory=dict)
     # Match-level stat contributions when no game log is kept: {stat_name: {participant_id: v}}.
+    bye_credit: ByeCredit | None = None
+    # Set only on *awarded* byes (requested half-point byes, late-entry credit): what this
+    # bye scores for its recipient. None = structural bye, scored by the format's default.
 
     @property
     def series_score(self) -> tuple[int, int]:

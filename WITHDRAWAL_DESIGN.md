@@ -374,10 +374,17 @@ nothing left to enter. One event (`add_participant`, target = the id,
 `joined_after_round` in data). A withdrawn id is refused with a pointer — coming *back*
 is `reinstate`, and handing the schedule on is `substitute`; entering is neither.
 
-Deliberately unbuilt: credit for missed rounds (lichess-style half-point byes). The FIDE
-default is zero, it keeps the board honest (no phantom points a round never produced), and
-a TO who wants entry credit can report a forfeit-win in the entrant's favor once paired.
-Revisit only if a real organizer asks.
+Credit for missed rounds — first left unbuilt, then built once the general mechanism
+existed: **awarded byes**. `Match.bye_credit` (`ByeCredit.WIN`/`DRAW`/`ZERO`) puts the
+credit on a real bye match, so the board stays the source of truth and the standings
+engine learns nothing new — a `DRAW` credit is one more draw in the record, mapping to
+any points scale (chess ½, football 1). `add_participant(bye_credit=)` awards one per
+missed round; `advance_swiss_round(byes={pid: credit})` is the same mechanism for a
+*requested* bye (the chess "I can't make round 3" flow), sitting the player out of the
+pairing for that round. A structural bye carries no credit and scores the format default.
+Awarded byes count as byes for the pairing-allocated-bye exclusion (FIDE C.04.2); only a
+repeated full-point award is guarded (`allow_repeats=`) — a player may legitimately
+request two half-point absences.
 
 ## The audit log — now a prerequisite
 

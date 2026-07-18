@@ -19,7 +19,7 @@ from .events import carry_history, record
 from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.cross_division import CrossDivision
-from .models.enums import BracketState, PairingMethod
+from .models.enums import BracketState, ByeCredit, PairingMethod
 from .models.participant import Participant
 from .models.points import PointsSystem
 from .utils.validation import validate_participants
@@ -240,16 +240,26 @@ def with_participants(
 
 
 def add_participant(
-    bracket: Bracket, participant: Participant, audit: Audit | None = None
+    bracket: Bracket,
+    participant: Participant,
+    bye_credit: ByeCredit | None = None,
+    audit: Audit | None = None,
 ) -> Bracket:
     """Enter a participant into a Swiss event that has already started (FIDE-style late entry).
 
     Swiss is the one format that can absorb a newcomer mid-event: later rounds are paired
     lazily from standings, so the entrant simply joins the field the next
-    ``advance_swiss_round`` pairs. The rounds they missed score zero — the FIDE default for
-    late entries — so they start from the bottom score group; the standings engine needs no
-    new input, a smaller record is simply a smaller record. The entrant's seed is the
-    caller's, subject to the usual uniqueness rules.
+    ``advance_swiss_round`` pairs. By default the rounds they missed score zero — the FIDE
+    default for late entries — so they start from the bottom score group; the standings
+    engine needs no new input, a smaller record is simply a smaller record. The entrant's
+    seed is the caller's, subject to the usual uniqueness rules.
+
+    ``bye_credit`` awards the entrant a bye *for each round they missed* instead:
+    ``ByeCredit.DRAW`` is the common TO courtesy (a half-point per missed round, lichess
+    style), ``WIN`` full credit, ``ZERO`` an on-the-board record of the absence with no
+    score. The credit lives on real bye matches in those rounds, so standings keep
+    re-deriving from the board — and, per FIDE, a player holding any bye is passed over
+    for the pairing-allocated bye later.
 
     Every other format's schedule is fully generated up front, so there is no future round
     for a newcomer to join: reshape those fields with :func:`with_participants` while
@@ -286,13 +296,24 @@ def add_participant(
 
     b = copy.deepcopy(bracket)
     b.participants.append(copy.deepcopy(participant))
-    record(
-        b,
-        "add_participant",
-        target=participant.id,
-        data={"joined_after_round": current_round},
-        audit=audit,
-    )
+    data: dict[str, Any] = {"joined_after_round": current_round}
+    if bye_credit is not None:
+        from .formats.base import make_match
+        from .models.enums import BracketSide
+
+        next_id = max(m.id for m in b.matches) + 1
+        credited: list[int] = []
+        for r in sorted(b.rounds, key=lambda r: r.number):
+            m = make_match(next_id, r.number, BracketSide.WINNERS, participant.id, None)
+            m.bye_credit = bye_credit
+            b.matches.append(m)
+            r.match_ids.append(m.id)
+            credited.append(r.number)
+            next_id += 1
+        settle_initial(b)
+        data["bye_credit"] = bye_credit.value
+        data["credited_rounds"] = credited
+    record(b, "add_participant", target=participant.id, data=data, audit=audit)
     return b
 
 

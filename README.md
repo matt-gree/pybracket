@@ -76,8 +76,20 @@ sw = pb.generate_swiss(players,
 # top half of the seeding carries a virtual win in pairing scores (never in standings)
 
 # A latecomer can join a started event (FIDE late entry): the next advance_swiss_round
-# pairs them, and the rounds they missed score zero.
-sw = pb.add_participant(sw, pb.Participant(id=99, name="Late Larry", seed=17))
+# pairs them, and the rounds they missed score zero — or award them a half point per
+# missed round (the common TO courtesy) with bye_credit=.
+sw = pb.add_participant(sw, pb.Participant(id=99, name="Late Larry", seed=17),
+                        bye_credit=pb.ByeCredit.DRAW)
+
+# Requested byes (chess-style): a player sits a round out for credit the TO chooses —
+# WIN (full point), DRAW (the half-point bye), ZERO (recorded absence). Everyone else
+# pairs normally.
+sw = pb.advance_swiss_round(sw, byes={4: pb.ByeCredit.DRAW})
+
+# Manual pairings: the escape hatch for pairing rules the library doesn't model (club
+# avoidance, protected pairings, an external FIDE engine). Compute them however you like
+# and hand them in as data; validation still guards coverage and rematches.
+sw = pb.advance_swiss_round(sw, pairings=my_pairing_fn(sw), byes={9: pb.ByeCredit.ZERO})
 ```
 
 For MTG events, rank by the MTR Appendix C chain instead of Buchholz — averages with 0.33

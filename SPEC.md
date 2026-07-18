@@ -546,8 +546,19 @@ def bracket_from_json(json_str: str) -> Bracket
   points system is set). Pairing-only — standings never see the virtual point. Simplified
   from FIDE C.04.5; the Baku fade-out is not modelled.
 - **Late entry**: `add_participant` joins a newcomer to a started Swiss event; the next
-  `advance_swiss_round` pairs them, and missed rounds score zero (FIDE default). Refused
+  `advance_swiss_round` pairs them, and missed rounds score zero (FIDE default) — or
+  `bye_credit=` awards a bye per missed round (`ByeCredit.WIN`/`DRAW`/`ZERO`). Refused
   once the final round is paired. Other formats reshape pre-play via `with_participants`.
+- **Requested byes**: `advance_swiss_round(byes={pid: ByeCredit})` sits named players out
+  of the round on awarded byes — full point, half point (draw-equivalent, so it maps to
+  any points scale), or zero. The credit lives on the bye match (`Match.bye_credit`);
+  structural byes carry none and score the format default. Any bye holder is passed over
+  for the pairing-allocated bye later (FIDE C.04.2).
+- **Manual pairings**: `advance_swiss_round(pairings=[(a, b), ...])` builds the round
+  exactly as given — the escape hatch for pairing rules the library does not model
+  (mirrors `generate_league(fixtures=)`). Every active player must appear exactly once
+  across `pairings` and `byes`; rematches and repeated full-point byes are refused unless
+  `allow_repeats=True`.
 - **Odd player bye**: each round, the lowest-ranked player who has not yet received a bye
   gets one. Track bye history in `Standing`. The bye **scores as a win** (FIDE full-point
   bye; MTG scores it 2-0): it counts toward `Standing.wins` and toward the score later

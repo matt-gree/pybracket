@@ -12,6 +12,7 @@ from ..models.enums import (
     AdvancementType,
     BracketSide,
     BracketState,
+    ByeCredit,
     MatchStatus,
     PairingMethod,
 )
@@ -175,12 +176,15 @@ def _match_to_dict(m: Match) -> dict[str, Any]:
         "metadata": dict(m.metadata),
         "games": [_game_to_dict(g) for g in m.games],
         "stats": _stats_to_dict(m.stats),
+        **({"bye_credit": m.bye_credit.value} if m.bye_credit is not None else {}),
     }
 
 
 def _match_from_dict(d: dict[str, Any]) -> Match:
     adv = d.get("advancement_type")
+    credit = d.get("bye_credit")
     return Match(
+        bye_credit=ByeCredit(credit) if credit else None,
         id=d["id"],
         round_number=d["round_number"],
         bracket_side=BracketSide(d["bracket_side"]),

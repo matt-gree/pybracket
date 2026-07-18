@@ -46,6 +46,21 @@ class BracketState(Enum):
     COMPLETE = "complete"  # All matches resolved
 
 
+class ByeCredit(Enum):
+    """What an *awarded* bye scores for its recipient (``Match.bye_credit``).
+
+    ``WIN`` is a full-point bye (what a structural Swiss bye scores), ``DRAW`` is the
+    chess half-point bye (draw-equivalent, so it maps to any points scale), ``ZERO``
+    marks the absence on the board without scoring anything. A bye match with no
+    ``bye_credit`` is structural — the format decides what it scores (Swiss: a win;
+    round robin and elimination: nothing).
+    """
+
+    WIN = "win"
+    DRAW = "draw"
+    ZERO = "zero"
+
+
 class PairingMethod(Enum):
     MONRAD = "monrad"
     DUTCH = "dutch"
