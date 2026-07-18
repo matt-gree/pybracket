@@ -102,7 +102,10 @@ which is why win-count, game-differential, and run-differential are the *same* m
   `Standing` gains `draws` and `points`.
 - Optional `PointsSystem(win=3, draw=1, loss=0, draws_allowed=True)` in the bracket/phase config.
   No points system → rank by record (today's behaviour). With one → standings rank by `points`,
-  then the tiebreaker chain.
+  then the tiebreaker chain. Every standings generator takes it directly —
+  `generate_league(points=)`, `generate_swiss(points=)`, `generate_round_robin(points=)` — and a
+  `PhaseSpec` carries it as `config["points_system"]` (object or spec dict) for any standings
+  format. Swiss additionally *pairs* by points when one is set.
 - Draws are valid only for standings formats and only when `draws_allowed`; elimination refuses
   them (§2).
 

@@ -28,6 +28,7 @@ from ..models.enums import (
 )
 from ..models.match import Match
 from ..models.participant import Participant
+from ..models.points import PointsSystem
 from ..models.round import Round
 from ..naming.round_names import swiss_round_name
 from ..pairing.dutch import dutch_pairings
@@ -116,10 +117,15 @@ def generate_swiss(
     pairing_method: PairingMethod = PairingMethod.DUTCH,
     tiebreakers: list[Tiebreaker] | None = None,
     allow_bye: bool = True,
+    points: PointsSystem | None = None,
     state: BracketState = BracketState.PUBLISHED,
     audit: Audit | None = None,
 ) -> Bracket:
     """Generate a Swiss bracket and pair the first round (later rounds via advance_swiss_round).
+
+    With a ``points`` system, standings rank by points, later rounds pair by points, and
+    ``report_draw`` is permitted (chess-style 1/½/0: ``PointsSystem(win=1, draw=0.5)``).
+    Without one, ranking and pairing use raw win counts and draws are refused.
 
     Pass ``state=BracketState.DRAFT`` to build the bracket (round 1 paired) without locking it
     for play, so a tournament phase can review/reseed before ``publish_phase``.
@@ -134,6 +140,8 @@ def generate_swiss(
         "tiebreakers": serialize_tiebreakers(tb),
         "allow_bye": allow_bye,
     }
+    if points is not None:
+        config["points_system"] = points
 
     scores = {p.id: 0.0 for p in participants}
     pair_fn = _pairing_fn(pairing_method)

@@ -9,6 +9,7 @@ from ..models.bracket import Bracket
 from ..models.enums import BracketSide, BracketState
 from ..models.match import Match
 from ..models.participant import Participant
+from ..models.points import PointsSystem
 from ..models.round import Round
 from ..naming.round_names import round_robin_round_name
 from ..tiebreakers.base import Tiebreaker
@@ -38,11 +39,16 @@ def circle_method_rounds(participant_ids: list[Any]) -> list[list[tuple[Any, Any
 def generate_round_robin(
     participants: list[Participant],
     tiebreakers: list[Tiebreaker] | None = None,
+    points: PointsSystem | None = None,
     state: BracketState = BracketState.PUBLISHED,
     pool_index: int | None = None,
     audit: Audit | None = None,
 ) -> Bracket:
-    """Generate a fully-scheduled round-robin bracket (all pairings created up front)."""
+    """Generate a fully-scheduled round-robin bracket (all pairings created up front).
+
+    With a ``points`` system, standings rank by points and ``report_draw`` is permitted;
+    without one, ranking is by record and draws are refused.
+    """
     validate_participants(participants)
     id_gen = IdGen()
     pairings_by_round = circle_method_rounds([p.id for p in participants])
@@ -77,6 +83,8 @@ def generate_round_robin(
     config: dict[str, Any] = {}
     if tiebreakers is not None:
         config["tiebreakers"] = serialize_tiebreakers(tiebreakers)
+    if points is not None:
+        config["points_system"] = points
     if pool_index is not None:
         config["pool_index"] = pool_index
 

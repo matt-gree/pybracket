@@ -88,12 +88,13 @@ class PhaseSpec:
     Format options ride in ``config`` under the same keys the ``generate_*`` builders take:
 
     - any standings format: ``tiebreakers`` (a list of ``Tiebreaker`` objects or their specs)
+      and ``points_system`` (a ``PointsSystem`` or its spec dict)
     - swiss: ``rounds``, ``pairing_method``, ``allow_bye``
     - single_elim: ``third_place_match``, ``survivors``
     - double_elim: ``grand_final_reset``, ``survivors``
     - gauntlet: ``style``, ``opponent_choice``, ``choice_scope``
-    - league: ``double``, ``best_of``, ``points_system``, ``cross_division`` — but a league's
-      divisions are ``groups=N`` (they label one shared bracket, not N sub-brackets)
+    - league: ``double``, ``best_of``, ``cross_division`` — but a league's divisions are
+      ``groups=N`` (they label one shared bracket, not N sub-brackets)
 
     For every non-league format, ``groups=N`` builds N parallel sub-brackets (pools).
     """

@@ -38,6 +38,7 @@ from .models.enums import (
     WithdrawalPolicy,
 )
 from .models.participant import Participant
+from .models.points import PointsSystem
 from .models.tournament import (
     ALL_PLACES,
     EACH_GROUP,
@@ -384,6 +385,16 @@ def _config_tiebreakers(config: dict[str, Any]) -> list[Tiebreaker] | None:
     return deserialize_tiebreakers(specs) if specs else None
 
 
+def _config_points(config: dict[str, Any]) -> PointsSystem | None:
+    """The points system a phase config carries — live object or its serialized spec."""
+    ps = config.get("points_system")
+    if isinstance(ps, PointsSystem):
+        return ps
+    if isinstance(ps, dict):
+        return PointsSystem.from_spec(ps)
+    return None
+
+
 def _build_one(
     fmt: str,
     parts: list[Participant],
@@ -395,7 +406,11 @@ def _build_one(
 ) -> Bracket:
     if fmt == "round_robin":
         return generate_round_robin(
-            parts, tiebreakers=_config_tiebreakers(config), state=state, pool_index=pool_index
+            parts,
+            tiebreakers=_config_tiebreakers(config),
+            points=_config_points(config),
+            state=state,
+            pool_index=pool_index,
         )
     if fmt == "swiss":
         pm = config.get("pairing_method", PairingMethod.DUTCH)
@@ -405,6 +420,7 @@ def _build_one(
             pairing_method=PairingMethod(pm) if isinstance(pm, str) else pm,
             tiebreakers=_config_tiebreakers(config),
             allow_bye=bool(config.get("allow_bye", True)),
+            points=_config_points(config),
             state=state,
         )
     if fmt == "gauntlet":
@@ -496,11 +512,7 @@ def _build_brackets(
 
 def _build_league(parts: list[Participant], phase: Phase, state: BracketState) -> Bracket:
     from .formats.league import generate_league
-    from .models.points import PointsSystem
 
-    ps = phase.config.get("points_system")
-    if isinstance(ps, dict):
-        ps = PointsSystem.from_spec(ps)
     cd = phase.config.get("cross_division")
     if isinstance(cd, dict):
         from .models.cross_division import CrossDivision
@@ -511,7 +523,7 @@ def _build_league(parts: list[Participant], phase: Phase, state: BracketState) -
         divisions=max(1, phase.groups),
         double=bool(phase.config.get("double", False)),
         best_of=int(phase.config.get("best_of", 1)),
-        points=ps,
+        points=_config_points(phase.config),
         cross_division=cd,
         tiebreakers=_config_tiebreakers(phase.config),
         state=state,
