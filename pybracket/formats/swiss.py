@@ -14,7 +14,12 @@ from ..advancement.engine import (
     _unwind_result_unguarded,
     settle_initial,
 )
-from ..errors import BracketStateError, MatchNotFoundError, SwissRoundIncompleteError
+from ..errors import (
+    BracketStateError,
+    MatchNotFoundError,
+    SwissRoundIncompleteError,
+    ValidationError,
+)
 from ..events import record
 from ..models.audit import Audit
 from ..models.bracket import Bracket
@@ -31,6 +36,7 @@ from ..models.participant import Participant
 from ..models.points import PointsSystem
 from ..models.round import Round
 from ..naming.round_names import swiss_round_name
+from ..pairing.buchholz import buchholz_fold_pairings
 from ..pairing.dutch import dutch_pairings
 from ..pairing.monrad import monrad_pairings
 from ..tiebreakers.base import StandingsContext, Tiebreaker
@@ -64,7 +70,21 @@ PairingFn = Callable[
 
 
 def _pairing_fn(method: PairingMethod) -> PairingFn:
-    return dutch_pairings if method is PairingMethod.DUTCH else monrad_pairings
+    # BUCHHOLZ resolves to Dutch here because this covers round 1 only: no games have been
+    # played, so no schedule has a difficulty yet, and the CS2 shape opens with a seed split.
+    # advance_swiss_round routes BUCHHOLZ to the fold pairer for every later round.
+    return monrad_pairings if method is PairingMethod.MONRAD else dutch_pairings
+
+
+def _accelerated(
+    scores: dict[Any, float], participants: list[Participant], bump: float
+) -> dict[Any, float]:
+    """FIDE-style acceleration (simplified): the top half of the field by seed carries one
+    virtual win in *pairing* scores — standings never see it — so the strong meet earlier
+    and fewer perfect scores survive. Constant for the configured rounds; the FIDE Baku
+    fade-out is not modelled."""
+    top = sorted(participants, key=lambda p: p.seed)[: (len(participants) + 1) // 2]
+    return {**scores, **{p.id: scores.get(p.id, 0.0) + bump for p in top}}
 
 
 def _played_pairs(matches: list[Match]) -> set[frozenset[Any]]:
@@ -118,6 +138,7 @@ def generate_swiss(
     tiebreakers: list[Tiebreaker] | None = None,
     allow_bye: bool = True,
     points: PointsSystem | None = None,
+    accelerated_rounds: int = 0,
     state: BracketState = BracketState.PUBLISHED,
     audit: Audit | None = None,
 ) -> Bracket:
@@ -127,10 +148,17 @@ def generate_swiss(
     ``report_draw`` is permitted (chess-style 1/½/0: ``PointsSystem(win=1, draw=0.5)``).
     Without one, ranking and pairing use raw win counts and draws are refused.
 
+    ``accelerated_rounds=N`` applies FIDE-style accelerated pairing for the first N rounds:
+    the top half of the field by seed carries one virtual win in pairing scores (scaled to
+    ``points.win`` when a points system is set), so round 1 pairs quarter 1 against quarter
+    2 instead of halving the whole field. Standings never see the virtual points.
+
     Pass ``state=BracketState.DRAFT`` to build the bracket (round 1 paired) without locking it
     for play, so a tournament phase can review/reseed before ``publish_phase``.
     """
     validate_participants(participants)
+    if accelerated_rounds < 0:
+        raise ValidationError(f"accelerated_rounds must be >= 0, got {accelerated_rounds}.")
     total_rounds = rounds if rounds is not None else recommend_swiss_rounds(len(participants))
     tb = tiebreakers if tiebreakers is not None else _default_swiss_tiebreakers()
 
@@ -142,8 +170,12 @@ def generate_swiss(
     }
     if points is not None:
         config["points_system"] = points
+    if accelerated_rounds > 0:
+        config["accelerated_rounds"] = accelerated_rounds
 
     scores = {p.id: 0.0 for p in participants}
+    if accelerated_rounds >= 1:
+        scores = _accelerated(scores, participants, points.win if points else 1.0)
     pair_fn = _pairing_fn(pairing_method)
     pairings, bye_id = pair_fn(participants, scores, set(), set(), allow_bye)
 
@@ -209,18 +241,32 @@ def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
         if points is not None
         else {pid: float(ctx.wins[pid]) for pid in ids}
     )
+    if current_round + 1 <= int(b.config.get("accelerated_rounds", 0)):
+        scores = _accelerated(scores, active, points.win if points else 1.0)
 
     method = PairingMethod(b.config["pairing_method"]) if isinstance(
         b.config["pairing_method"], str
     ) else b.config["pairing_method"]
-    pair_fn = _pairing_fn(method)
-    pairings, bye_id = pair_fn(
-        active,
-        scores,
-        _played_pairs(b.matches),
-        _bye_recipients(b.matches),
-        bool(b.config.get("allow_bye", True)),
-    )
+    if method is PairingMethod.BUCHHOLZ:
+        tb = BuchholzTiebreaker()
+        difficulty = {pid: tb.score(pid, ctx) for pid in ids}
+        pairings, bye_id = buchholz_fold_pairings(
+            active,
+            scores,
+            _played_pairs(b.matches),
+            _bye_recipients(b.matches),
+            bool(b.config.get("allow_bye", True)),
+            difficulty=difficulty,
+        )
+    else:
+        pair_fn = _pairing_fn(method)
+        pairings, bye_id = pair_fn(
+            active,
+            scores,
+            _played_pairs(b.matches),
+            _bye_recipients(b.matches),
+            bool(b.config.get("allow_bye", True)),
+        )
 
     next_id = max(m.id for m in b.matches) + 1
     id_gen = IdGen(start=next_id)

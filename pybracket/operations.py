@@ -179,6 +179,7 @@ def _regenerate(bracket: Bracket, participants: list[Participant]) -> Bracket:
             tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
             allow_bye=bool(cfg.get("allow_bye", True)),
             points=PointsSystem.coerce(cfg.get("points_system")),
+            accelerated_rounds=int(cfg.get("accelerated_rounds", 0)),
             state=bracket.state,
         )
     if fmt == "gauntlet":

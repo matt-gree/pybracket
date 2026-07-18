@@ -49,6 +49,9 @@ class BracketState(Enum):
 class PairingMethod(Enum):
     MONRAD = "monrad"
     DUTCH = "dutch"
+    BUCHHOLZ = "buchholz"
+    # The CS2-Major Swiss: round 1 splits by seed like DUTCH; later rounds order each score
+    # group by Buchholz (hardest schedule first) and pair the group's ends inward.
 
 
 class SwissEditPolicy(Enum):

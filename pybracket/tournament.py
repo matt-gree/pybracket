@@ -417,6 +417,7 @@ def _build_one(
             tiebreakers=_config_tiebreakers(config),
             allow_bye=bool(config.get("allow_bye", True)),
             points=_config_points(config),
+            accelerated_rounds=int(config.get("accelerated_rounds", 0)),
             state=state,
         )
     if fmt == "gauntlet":

@@ -89,7 +89,7 @@ class PhaseSpec:
 
     - any standings format: ``tiebreakers`` (a list of ``Tiebreaker`` objects or their specs)
       and ``points_system`` (a ``PointsSystem`` or its spec dict)
-    - swiss: ``rounds``, ``pairing_method``, ``allow_bye``
+    - swiss: ``rounds``, ``pairing_method``, ``allow_bye``, ``accelerated_rounds``
     - round_robin: ``times`` (2 = every pair meets twice, Challonge's "Round Robin 2x")
     - single_elim: ``third_place_match``, ``survivors``
     - double_elim: ``grand_final_reset``, ``survivors``

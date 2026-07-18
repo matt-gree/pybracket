@@ -88,6 +88,79 @@ def test_bye_recipient_pairs_into_the_winners_group(method: PairingMethod) -> No
     assert opponent in winners, "bye recipient was paired against a round-1 loser"
 
 
+def test_buchholz_method_opens_with_a_seed_split_then_folds_groups() -> None:
+    """CS2-Major shape: round 1 is a Dutch seed split (1v5, 2v6, ...); round 2 orders each
+    score group by Buchholz and pairs its ends inward. After a chalk round 1 every Buchholz
+    ties at zero, so the fold is by seed: winners (1,4),(2,3), losers (5,8),(6,7).
+    """
+    bracket = pb.generate_swiss(
+        make_participants(8), rounds=3, pairing_method=PairingMethod.BUCHHOLZ
+    )
+    r1 = {
+        frozenset((m.participant1_id, m.participant2_id))
+        for m in bracket.matches
+        if m.round_number == 1
+    }
+    assert r1 == {frozenset(p) for p in [(1, 5), (2, 6), (3, 7), (4, 8)]}
+    bracket = _play_round(bracket)
+    bracket = pb.advance_swiss_round(bracket)
+    r2 = {
+        frozenset((m.participant1_id, m.participant2_id))
+        for m in bracket.matches
+        if m.round_number == 2
+    }
+    assert r2 == {frozenset(p) for p in [(1, 4), (2, 3), (5, 8), (6, 7)]}
+
+
+def test_buchholz_method_full_run_no_rematches() -> None:
+    bracket = _run_full_swiss(16, PairingMethod.BUCHHOLZ)
+    pairs = [
+        frozenset((m.participant1_id, m.participant2_id))
+        for m in bracket.matches
+        if m.participant1_id is not None and m.participant2_id is not None
+    ]
+    assert len(pairs) == len(set(pairs)), "a pairing was repeated"
+    assert pb.is_complete(bracket)
+
+
+def test_accelerated_rounds_pair_within_halves_then_release() -> None:
+    """FIDE acceleration: with the top half carrying a virtual win, round 1 pairs quarter 1
+    vs quarter 2 and quarter 3 vs quarter 4 instead of halving the whole field. From round
+    2 (acceleration over) scores are real again — and standings never saw the virtual win.
+    """
+    bracket = pb.generate_swiss(make_participants(8), rounds=3, accelerated_rounds=1)
+    r1 = {
+        frozenset((m.participant1_id, m.participant2_id))
+        for m in bracket.matches
+        if m.round_number == 1
+    }
+    assert r1 == {frozenset(p) for p in [(1, 3), (2, 4), (5, 7), (6, 8)]}
+    bracket = _play_round(bracket)
+    for s in pb.get_standings(bracket):
+        assert s.wins + s.losses == 1  # real results only, no phantom virtual points
+    bracket = pb.advance_swiss_round(bracket)
+    winners = {1, 2, 5, 6}  # _play_round gives each match to the lower id
+    r2_groups = [
+        {m.participant1_id, m.participant2_id}
+        for m in bracket.matches
+        if m.round_number == 2
+    ]
+    for pair in r2_groups:
+        assert pair <= winners or pair <= (set(range(1, 9)) - winners)
+
+
+def test_accelerated_rounds_survive_serialization_and_regenerate() -> None:
+    bracket = pb.generate_swiss(make_participants(8), rounds=3, accelerated_rounds=2)
+    assert pb.bracket_from_json(pb.bracket_to_json(bracket)).config["accelerated_rounds"] == 2
+    grown = pb.with_participants(bracket, make_participants(10))
+    assert grown.config["accelerated_rounds"] == 2
+
+
+def test_accelerated_rounds_must_be_non_negative() -> None:
+    with pytest.raises(pb.ValidationError):
+        pb.generate_swiss(make_participants(8), accelerated_rounds=-1)
+
+
 def test_advance_raises_when_round_incomplete() -> None:
     bracket = pb.generate_swiss(make_participants(8))
     with pytest.raises(pb.SwissRoundIncompleteError):
