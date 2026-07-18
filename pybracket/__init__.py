@@ -78,6 +78,7 @@ from .models import (
     WithdrawalPolicy,
 )
 from .operations import (
+    add_participant,
     publish_bracket,
     rename_participant,
     reseed,
@@ -252,6 +253,7 @@ __all__ = [
     "substitute",
     "reinstate",
     # Reseeding / config
+    "add_participant",
     "publish_bracket",
     "rename_participant",
     "reseed",

@@ -356,6 +356,29 @@ Consequences that fall out rather than being coded:
   unused seed (the leaver keeps theirs); in a `DRAFT` bracket the op refuses and points at
   `with_participants`, because before play there is nothing to hand over.
 
+## Late entry — the door swings both ways (**done**)
+
+The same lazy pairing that makes withdrawal cheap in Swiss makes *arrival* cheap:
+`add_participant(bracket, participant, audit=)` (operations.py) appends a newcomer to a
+started Swiss event, and the next `advance_swiss_round` pairs them, because "the field" is
+re-read from `bracket.participants` every time a round is paired. The rounds they missed
+score zero — the FIDE default for late entries — which needs no engine change at all: a
+smaller record is simply a smaller record, and the entrant lands in the bottom score group.
+
+Swiss-only, by the same reasoning as the rest of this document run backward: every other
+format's schedule is fully generated up front, so there is no future round for a newcomer
+to join — those fields are reshaped with `with_participants` while nothing has been played
+(also the right tool for a Swiss round 1 with no results yet, since it re-pairs round 1
+rather than benching the newcomer). Refused once the final round is paired: there is
+nothing left to enter. One event (`add_participant`, target = the id,
+`joined_after_round` in data). A withdrawn id is refused with a pointer — coming *back*
+is `reinstate`, and handing the schedule on is `substitute`; entering is neither.
+
+Deliberately unbuilt: credit for missed rounds (lichess-style half-point byes). The FIDE
+default is zero, it keeps the board honest (no phantom points a round never produced), and
+a TO who wants entry credit can report a forfeit-win in the entrant's favor once paired.
+Revisit only if a real organizer asks.
+
 ## The audit log — now a prerequisite
 
 See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md). It was briefly listed as a non-goal in `CLAUDE.md`;

@@ -22,8 +22,10 @@ from .models.cross_division import CrossDivision
 from .models.enums import BracketState, PairingMethod
 from .models.participant import Participant
 from .models.points import PointsSystem
+from .utils.validation import validate_participants
 
 __all__ = [
+    "add_participant",
     "publish_bracket",
     "rename_participant",
     "reseed",
@@ -207,8 +209,14 @@ def with_participants(
     choose and cannot rewrite — regenerate it with ``generate_league(..., fixtures=...)``.
     """
     if bracket.state is not BracketState.DRAFT and _has_played(bracket):
+        hint = (
+            " For a started Swiss event, late entry is add_participant()."
+            if bracket.format == "swiss"
+            else ""
+        )
         raise BracketStateError(
             "Cannot change the field of a published bracket once matches have been played."
+            + hint
         )
     _reject_manual(bracket, "with_participants")
 
@@ -225,6 +233,63 @@ def with_participants(
             "added": [p.id for p in field if p.id not in old_ids],
             "removed": [p.id for p in bracket.participants if p.id not in new_ids],
         },
+        audit=audit,
+    )
+    return b
+
+
+def add_participant(
+    bracket: Bracket, participant: Participant, audit: Audit | None = None
+) -> Bracket:
+    """Enter a participant into a Swiss event that has already started (FIDE-style late entry).
+
+    Swiss is the one format that can absorb a newcomer mid-event: later rounds are paired
+    lazily from standings, so the entrant simply joins the field the next
+    ``advance_swiss_round`` pairs. The rounds they missed score zero — the FIDE default for
+    late entries — so they start from the bottom score group; the standings engine needs no
+    new input, a smaller record is simply a smaller record. The entrant's seed is the
+    caller's, subject to the usual uniqueness rules.
+
+    Every other format's schedule is fully generated up front, so there is no future round
+    for a newcomer to join: reshape those fields with :func:`with_participants` while
+    nothing has been played. That is also the right tool for a Swiss whose round 1 has no
+    results yet — it re-pairs round 1 to include the newcomer instead of benching them.
+    """
+    if bracket.format != "swiss":
+        raise BracketStateError(
+            "Late entry requires a Swiss bracket: other formats' schedules are fully "
+            "generated up front. Reshape the field with with_participants() before play."
+        )
+    if bracket.state is BracketState.DRAFT:
+        raise BracketStateError(
+            "This bracket is still DRAFT; grow the field with with_participants() instead."
+        )
+    existing = next((p for p in bracket.participants if p.id == participant.id), None)
+    if existing is not None:
+        if existing.withdrawn:
+            raise ValidationError(
+                f"Participant {participant.id!r} is already in this bracket, withdrawn. "
+                "reinstate() brings them back; substitute() re-points their remaining "
+                "schedule to someone else."
+            )
+        raise ValidationError(f"Participant {participant.id!r} is already in this bracket.")
+    if participant.withdrawn:
+        raise ValidationError("A late entrant must join active, not withdrawn.")
+    current_round = max((m.round_number for m in bracket.matches), default=0)
+    if current_round >= int(bracket.config["rounds"]):
+        raise BracketStateError(
+            "The final Swiss round is already paired; there is no future round to enter."
+        )
+    merged = [*bracket.participants, participant]
+    validate_participants(merged)
+
+    b = copy.deepcopy(bracket)
+    b.participants.append(copy.deepcopy(participant))
+    record(
+        b,
+        "add_participant",
+        target=participant.id,
+        data={"joined_after_round": current_round},
         audit=audit,
     )
     return b
