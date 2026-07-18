@@ -194,7 +194,7 @@ def _advance_round_unrecorded(bracket: Bracket) -> Bracket:
     active = [p for p in b.participants if not p.withdrawn]
     ids = [p.id for p in active]
     points = _points_system(b)
-    ctx = StandingsContext(b.matches, ids, points_system=points)
+    ctx = StandingsContext(b.matches, ids, points_system=points, bye_scores_win=True)
     # Pair by points when a PointsSystem is configured (so draws count), else by raw win count.
     scores = (
         {pid: ctx.points[pid] for pid in ids}

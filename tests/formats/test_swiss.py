@@ -52,6 +52,42 @@ def test_bye_rotation_no_double_byes(method: PairingMethod) -> None:
     assert len(bye_recipients) == len(set(bye_recipients)), "a player received two byes"
 
 
+def test_bye_scores_as_a_win_in_standings() -> None:
+    """The decade-old Challonge complaint, pinned the right way round: a Swiss bye is a
+    full-point win (FIDE full-point bye; MTG scores a bye 2-0), not a zero. No opponent is
+    recorded, so Buchholz/head-to-head never see it.
+    """
+    bracket = pb.generate_swiss(make_participants(5), rounds=3)
+    bye_pid = next(m.winner_id for m in bracket.matches if m.status is MatchStatus.BYE)
+    bracket = _play_round(bracket)
+    standing = next(s for s in pb.get_standings(bracket) if s.participant_id == bye_pid)
+    assert standing.wins == 1
+    assert standing.losses == 0
+    assert standing.advancement_type_counts.get(pb.AdvancementType.BYE) == 1
+
+
+@pytest.mark.parametrize("method", [PairingMethod.MONRAD, PairingMethod.DUTCH])
+def test_bye_recipient_pairs_into_the_winners_group(method: PairingMethod) -> None:
+    """Round 2 must treat the round-1 bye recipient as a 1-0 player. With 7 players the
+    1-win group is even (three winners plus the bye recipient) and none of them have met,
+    so the recipient's round-2 opponent must be a round-1 winner — under the old
+    bye-scores-zero behaviour they sat in the 0-win group and drew a round-1 loser.
+    """
+    bracket = pb.generate_swiss(make_participants(7), rounds=3, pairing_method=method)
+    bye_pid = next(m.winner_id for m in bracket.matches if m.status is MatchStatus.BYE)
+    bracket = _play_round(bracket)
+    winners = {m.winner_id for m in bracket.matches if m.status is MatchStatus.COMPLETED}
+    bracket = pb.advance_swiss_round(bracket)
+    opponent = next(
+        m.participant2_id if m.participant1_id == bye_pid else m.participant1_id
+        for m in bracket.matches
+        if m.round_number == 2
+        and m.participant2_id is not None
+        and bye_pid in (m.participant1_id, m.participant2_id)
+    )
+    assert opponent in winners, "bye recipient was paired against a round-1 loser"
+
+
 def test_advance_raises_when_round_incomplete() -> None:
     bracket = pb.generate_swiss(make_participants(8))
     with pytest.raises(pb.SwissRoundIncompleteError):

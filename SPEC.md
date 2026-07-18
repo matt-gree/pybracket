@@ -536,7 +536,11 @@ def bracket_from_json(json_str: str) -> Bracket
     color preferences (irrelevant for most games but structure is needed), and avoids
     rematches. This is the reference algorithm — implement it precisely per the handbook.
 - **Odd player bye**: each round, the lowest-ranked player who has not yet received a bye
-  gets one. Track bye history in `Standing`.
+  gets one. Track bye history in `Standing`. The bye **scores as a win** (FIDE full-point
+  bye; MTG scores it 2-0): it counts toward `Standing.wins` and toward the score later
+  rounds are paired from, but records no opponent, so Buchholz and head-to-head never see
+  it. This is Swiss-specific — a round-robin bye is the circle method's rest slot and an
+  elimination bye is seed placement; neither scores.
 - **Rounds are generated lazily**: `advance_swiss_round()` generates the next round after
   the previous is complete. The `Bracket` accumulates rounds over time.
 - **Tiebreakers**: implement Buchholz (sum of opponents' win counts) and truncated Buchholz
@@ -638,7 +642,7 @@ These are tracked separately via `AdvancementType` on each `Match`:
 | Type | Meaning | Counts as win? |
 |---|---|---|
 | `RESULT` | Normal match played | Yes |
-| `BYE` | No opponent existed at generation time | No (excluded from record) |
+| `BYE` | No opponent existed at generation time | Swiss: yes (full-point bye, no opponent recorded). Other formats: no (structural). |
 | `FORFEIT` | Opponent no-showed or withdrew mid-match | Yes (win by forfeit) |
 | `WALKOVER` | Opponent disqualified | Yes (win by walkover) |
 

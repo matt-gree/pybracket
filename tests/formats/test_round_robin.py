@@ -43,6 +43,18 @@ def test_odd_field_has_one_bye_per_round() -> None:
     assert sorted(bye_participants) == [1, 2, 3, 4, 5]
 
 
+def test_odd_field_bye_does_not_score_as_a_win() -> None:
+    """A round-robin bye is the circle method's rest slot, not a result — every player sits
+    out exactly once, and scoring those as wins would inflate the whole table by one. Only
+    Swiss scores its byes (see ``StandingsContext.bye_scores_win``).
+    """
+    bracket = simulate(pb.generate_round_robin(make_participants(5)))
+    standings = pb.get_standings(bracket)
+    assert sum(s.wins for s in standings) == 10  # C(5,2) real matches, nothing more
+    for s in standings:
+        assert s.wins + s.losses == 4
+
+
 def test_full_simulation_winner() -> None:
     bracket = pb.generate_round_robin(make_participants(4))
     bracket = simulate(bracket)

@@ -22,6 +22,12 @@ class StandingsContext:
     ``stat_against`` are keyed by participant id then stat name; ``count`` is the number of
     games (or, for match-level results, matches) a participant played — the denominator for
     per-game averages. Everything is re-derived from the matches, so edits self-correct.
+
+    ``bye_scores_win`` is the format's call: Swiss scores a bye as a win (FIDE full-point
+    bye; MTG scores it 2-0) so the recipient is not punished for the field being odd, while a
+    round-robin bye is the circle method's rest slot and an elimination bye is seed placement —
+    neither a win. A scored bye still appends no opponent, so opponent-derived tiebreaks
+    (Buchholz, head-to-head) never see it.
     """
 
     def __init__(
@@ -29,9 +35,11 @@ class StandingsContext:
         matches: list[Match],
         participant_ids: list[Any],
         points_system: PointsSystem | None = None,
+        bye_scores_win: bool = False,
     ) -> None:
         self.participant_ids = list(participant_ids)
         self.points_system = points_system
+        self.bye_scores_win = bye_scores_win
         self.wins: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.losses: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.draws: dict[Any, int] = dict.fromkeys(participant_ids, 0)
@@ -59,6 +67,8 @@ class StandingsContext:
         known = set(self.participant_ids)
         for m in matches:
             if m.status is MatchStatus.BYE and m.winner_id in known:
+                if self.bye_scores_win:
+                    self.wins[m.winner_id] += 1
                 self._bump_adv(m.winner_id, AdvancementType.BYE)
                 continue
             if m.status is not MatchStatus.COMPLETED:

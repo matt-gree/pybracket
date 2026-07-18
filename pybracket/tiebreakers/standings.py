@@ -115,7 +115,12 @@ def get_standings(
         raise ParticipantNotFoundError(
             f"participant_ids {missing!r} are not in this bracket."
         )
-    ctx = StandingsContext(bracket.matches, pids, points_system=_points_system(bracket))
+    ctx = StandingsContext(
+        bracket.matches,
+        pids,
+        points_system=_points_system(bracket),
+        bye_scores_win=bracket.format == "swiss",
+    )
     chain = _build_chain(bracket)
     scalars = [tb for tb in chain if not isinstance(tb, RelationalTiebreaker)]
     relationals = [tb for tb in chain if isinstance(tb, RelationalTiebreaker)]
