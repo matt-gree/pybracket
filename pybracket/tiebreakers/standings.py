@@ -12,6 +12,12 @@ from .base import RelationalTiebreaker, StandingsContext, Tiebreaker
 from .buchholz import BuchholzTiebreaker
 from .head_to_head import HeadToHeadTiebreaker
 from .mini_league import MiniLeagueTiebreaker
+from .mtg import (
+    MTR_FLOOR,
+    GameWinPercentage,
+    OpponentGameWinPercentage,
+    OpponentMatchWinPercentage,
+)
 from .stat_tiebreaker import StatTiebreaker
 from .win_count import WinCountTiebreaker
 
@@ -56,6 +62,12 @@ def deserialize_tiebreakers(
             )
         elif kind == "mini_league":
             chain.append(MiniLeagueTiebreaker())
+        elif kind == "opp_match_win_pct":
+            chain.append(OpponentMatchWinPercentage(floor=float(spec.get("floor", MTR_FLOOR))))
+        elif kind == "game_win_pct":
+            chain.append(GameWinPercentage(floor=float(spec.get("floor", MTR_FLOOR))))
+        elif kind == "opp_game_win_pct":
+            chain.append(OpponentGameWinPercentage(floor=float(spec.get("floor", MTR_FLOOR))))
         elif kind == "stat":
             tb = StatTiebreaker(
                 stat_key=spec["stat_key"],

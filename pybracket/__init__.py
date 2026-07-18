@@ -97,8 +97,11 @@ from .seeding import (
 from .tiebreakers import (
     AccumulatedTiebreaker,
     BuchholzTiebreaker,
+    GameWinPercentage,
     HeadToHeadTiebreaker,
     MiniLeagueTiebreaker,
+    OpponentGameWinPercentage,
+    OpponentMatchWinPercentage,
     StatTiebreaker,
     Tiebreaker,
     WinCountTiebreaker,
@@ -268,6 +271,9 @@ __all__ = [
     "StatTiebreaker",
     "AccumulatedTiebreaker",
     "MiniLeagueTiebreaker",
+    "OpponentMatchWinPercentage",
+    "GameWinPercentage",
+    "OpponentGameWinPercentage",
     # Utilities
     "SCHEMA_VERSION",
     "next_power_of_2",
