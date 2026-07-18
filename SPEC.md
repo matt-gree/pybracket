@@ -280,7 +280,10 @@ class Bracket:
     #   single_elim:  third_place_match (bool)
     #   double_elim:  grand_final_reset (bool)
     #   swiss:        rounds (int), pairing_method (PairingMethod),
-    #                 tiebreakers (list[str]), allow_bye (bool)
+    #                 tiebreakers (list[str]), allow_bye (bool),
+    #                 accelerated_rounds (int)
+    #   round_robin:  times (int; 2 = every pair meets twice)
+    #   any standings format: points_system (PointsSystem)
     #   pools:        num_pools (int), advancement_count (int),
     #                 bracket_format (str), snake_shuffle (bool)
     #   gauntlet:     style ('single' | 'dual'), opponent_choice (bool),
@@ -535,6 +538,16 @@ def bracket_from_json(json_str: str) -> Bracket
   - **Dutch (FIDE)**: implement per FIDE Handbook C.04.3. Handles floats, downfloats,
     color preferences (irrelevant for most games but structure is needed), and avoids
     rematches. This is the reference algorithm — implement it precisely per the handbook.
+  - **Buchholz (esports/CS-Major)**: round 1 splits by seed like Dutch; later rounds order
+    each score group by Buchholz (hardest schedule first, seed breaking ties) and pair the
+    group's ends inward, with the same no-rematch backtracking and downfloats.
+- **Accelerated pairing**: `accelerated_rounds=N` gives the top half of the field by seed
+  one virtual win in pairing scores for the first N rounds (scaled to `points.win` when a
+  points system is set). Pairing-only — standings never see the virtual point. Simplified
+  from FIDE C.04.5; the Baku fade-out is not modelled.
+- **Late entry**: `add_participant` joins a newcomer to a started Swiss event; the next
+  `advance_swiss_round` pairs them, and missed rounds score zero (FIDE default). Refused
+  once the final round is paired. Other formats reshape pre-play via `with_participants`.
 - **Odd player bye**: each round, the lowest-ranked player who has not yet received a bye
   gets one. Track bye history in `Standing`. The bye **scores as a win** (FIDE full-point
   bye; MTG scores it 2-0): it counts toward `Standing.wins` and toward the score later

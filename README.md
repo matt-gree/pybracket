@@ -61,6 +61,37 @@ bracket = pb.generate_swiss(players, pairing_method=pb.PairingMethod.DUTCH)
 bracket = pb.advance_swiss_round(bracket)
 ```
 
+A bye scores as a win (FIDE's full-point bye; MTG scores it 2-0): the recipient pairs and
+ranks as a 1-0 player, with no opponent recorded, so Buchholz never sees it.
+
+The knobs, all serializable and all valid as `PhaseSpec` config keys:
+
+```python
+sw = pb.generate_swiss(players,
+    points=pb.PointsSystem(win=1, draw=0.5, loss=0),        # chess scoring; enables draws
+    pairing_method=pb.PairingMethod.BUCHHOLZ,               # CS2-Major: fold score groups
+    accelerated_rounds=2)                                    # FIDE acceleration, rounds 1-2
+
+# hardest-schedule-vs-easiest within each score group, seed split in round 1
+# top half of the seeding carries a virtual win in pairing scores (never in standings)
+
+# A latecomer can join a started event (FIDE late entry): the next advance_swiss_round
+# pairs them, and the rounds they missed score zero.
+sw = pb.add_participant(sw, pb.Participant(id=99, name="Late Larry", seed=17))
+```
+
+For MTG events, rank by the MTR Appendix C chain instead of Buchholz — averages with 0.33
+floors, which diverge from Buchholz sums as soon as drops make match counts unequal:
+
+```python
+sw = pb.generate_swiss(players, tiebreakers=[
+    pb.WinCountTiebreaker(),
+    pb.OpponentMatchWinPercentage(),   # OMW%
+    pb.GameWinPercentage(),            # GW%  (needs report_game per-game results)
+    pb.OpponentGameWinPercentage(),    # OGW%
+])
+```
+
 ### Best-of series, points & tiebreakers
 
 Track each game of a best-of-N match (not just the series winner), award points with draws,
@@ -72,12 +103,14 @@ bracket = pb.set_best_of(bracket, 3)
 bracket = pb.report_game(bracket, match_id, winner_id, stats={"runs": (7, 3)})
 pb.get_match(bracket, match_id).series_score   # -> (games_p1, games_p2)
 
-# Standings formats can carry points + draws:
-rr = pb.generate_round_robin(players, tiebreakers=[
-    pb.AccumulatedTiebreaker("runs", "diff"),   # run differential, then ...
-    pb.HeadToHeadTiebreaker(),                   # relational: breaks remaining ties
-])
-rr.config["points_system"] = pb.PointsSystem(win=3, draw=1, loss=0)
+# Standings formats can carry points + draws (league, swiss, and round robin all take points=):
+rr = pb.generate_round_robin(players,
+    points=pb.PointsSystem(win=3, draw=1, loss=0),
+    times=2,                                     # every pair meets twice ("Round Robin 2x")
+    tiebreakers=[
+        pb.AccumulatedTiebreaker("runs", "diff"),   # run differential, then ...
+        pb.HeadToHeadTiebreaker(),                   # relational: breaks remaining ties
+    ])
 rr = pb.report_draw(rr, match_id)                # a no-winner result (standings only)
 
 # Ranked by points (auto-primary when a PointsSystem is set), then your chain.
@@ -163,6 +196,11 @@ t = pb.publish_phase(t, "cut")
 t = pb.advance_phase(t, "cut")                       # or do draft + publish in one step
 ```
 
+The lifecycle in one sentence: phase 0 is born `PUBLISHED` — it is the field phase, there
+is nothing upstream to review, and `draft_phase` on it raises — while every later phase
+waits as an unbuilt `DRAFT` until its sources complete and one `advance_phase` call (or
+`draft_phase` + `publish_phase`, if the organizer wants the review step) brings it live.
+
 Format options ride in `config` under the same keys the `generate_*` builders take — e.g.
 `pb.PhaseSpec("swiss", "swiss", config={"rounds": 5, "tiebreakers": [pb.BuchholzTiebreaker()]})`.
 `tiebreakers` accepts the same objects as the standalone generators (or their serialized spec
@@ -173,6 +211,39 @@ so write `pb.PhaseSpec("season", "league", groups=2)`, not `config={"divisions":
 This generalizes to any chain — Swiss → top-cut, pools → pools → bracket, or the high/low
 merge where one pool seeds everyone and another cuts to its top-N (`pb.all_of("pools#0") +
 pb.top("pools#1", 4)`). See `MULTISTAGE_DESIGN.md`.
+
+### Recipes the market runs
+
+Setups real platforms run, expressed as compositions — each one is pinned as a test in
+[tests/test_market_parity.py](tests/test_market_parity.py):
+
+- **GSL groups** (Toornament "Bracket Groups"): `PhaseSpec("groups", "double_elim",
+  groups=4, config={"survivors": 2})`, playoff entrants `top_of_each_group("groups", 2)`.
+- **Amateur / redemption bracket** (start.gg needs a support ticket for this): two phases
+  off one pool source — the pro bracket takes `top_of_each_group("pools", 2)`, the amateur
+  bracket takes `[SlotRef("pools", k, EACH_GROUP) for k in (3, 4)]`.
+- **Classification 5th–8th**: a second single-elim phase with
+  `entrants=Qualification(sources=pb.places("main", 5, 8))`.
+- **Double round-robin pools with a playoff**: one league phase — `PhaseSpec("season",
+  "league", groups=4, config={"double": True})` — then `top_of_each_group("season", 2)`.
+  (For a standalone table, `generate_round_robin(..., times=2)`.)
+
+**CS-Major Swiss (3 wins through, 3 losses out)** is a loop, not a config: qualify or
+eliminate by withdrawing at the threshold — `VOID_REMAINING` is forward-looking, so played
+results stand and standings stay honest — and pair whoever is still competing:
+
+```python
+b = pb.generate_swiss(teams, rounds=5, pairing_method=pb.PairingMethod.BUCHHOLZ)
+for round_number in range(1, 6):
+    ...  # play the round's ready matches
+    for s in pb.get_standings(b):
+        if not pb.get_participant(b, s.participant_id).withdrawn and 3 in (s.wins, s.losses):
+            b, _ = pb.withdraw(b, s.participant_id, pb.WithdrawalPolicy.VOID_REMAINING)
+    if any(not p.withdrawn for p in b.participants):
+        b = pb.advance_swiss_round(b)
+```
+
+Sixteen teams come out 8 qualified / 8 eliminated in 3–5 matches each, no rematches.
 
 ### Multi-round byes (single elimination)
 
