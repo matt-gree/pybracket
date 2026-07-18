@@ -854,3 +854,14 @@ def test_league_phase_divisions_config_rejected() -> None:
             make_participants(8),
             phases=[PhaseSpec("season", "league", config={"divisions": 2})],
         )
+
+
+def test_round_robin_phase_times_reaches_the_pools() -> None:
+    t = generate_tournament(
+        make_participants(8),
+        phases=[PhaseSpec("pools", "round_robin", groups=2, config={"times": 2})],
+    )
+    for bracket in t.phases[0].brackets:
+        # 4 per pool, double cycle: C(4,2) * 2 = 12 matches over 6 rounds.
+        assert len(bracket.matches) == 12
+        assert len(bracket.rounds) == 6

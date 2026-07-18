@@ -404,6 +404,7 @@ def _build_one(
             parts,
             tiebreakers=_config_tiebreakers(config),
             points=_config_points(config),
+            times=int(config.get("times", 1)),
             state=state,
             pool_index=pool_index,
         )

@@ -139,6 +139,7 @@ def _regenerate(bracket: Bracket, participants: list[Participant]) -> Bracket:
             participants,
             tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
             points=PointsSystem.coerce(cfg.get("points_system")),
+            times=int(cfg.get("times", 1)),
             state=bracket.state,
             pool_index=int(pool_index) if pool_index is not None else None,
         )

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..advancement.engine import settle_initial
+from ..errors import ValidationError
 from ..events import record
 from ..models.audit import Audit
 from ..models.bracket import Bracket
@@ -40,6 +41,7 @@ def generate_round_robin(
     participants: list[Participant],
     tiebreakers: list[Tiebreaker] | None = None,
     points: PointsSystem | None = None,
+    times: int = 1,
     state: BracketState = BracketState.PUBLISHED,
     pool_index: int | None = None,
     audit: Audit | None = None,
@@ -48,10 +50,24 @@ def generate_round_robin(
 
     With a ``points`` system, standings rank by points and ``report_draw`` is permitted;
     without one, ranking is by record and draws are refused.
+
+    ``times`` repeats the full cycle (Challonge's "Round Robin 2x/3x"): every pair meets
+    ``times`` times, with round numbers continuing across cycles. Even-numbered cycles flip
+    each pairing's orientation, for callers who read ``participant1_id`` as the home side.
     """
     validate_participants(participants)
+    if times < 1:
+        raise ValidationError(f"times must be >= 1, got {times}.")
     id_gen = IdGen()
-    pairings_by_round = circle_method_rounds([p.id for p in participants])
+    base = circle_method_rounds([p.id for p in participants])
+    pairings_by_round = [
+        [
+            (b, a) if cycle % 2 == 1 and a is not None and b is not None else (a, b)
+            for a, b in pairings
+        ]
+        for cycle in range(times)
+        for pairings in base
+    ]
 
     matches: list[Match] = []
     rounds: list[Round] = []
@@ -85,6 +101,8 @@ def generate_round_robin(
         config["tiebreakers"] = serialize_tiebreakers(tiebreakers)
     if points is not None:
         config["points_system"] = points
+    if times != 1:
+        config["times"] = times
     if pool_index is not None:
         config["pool_index"] = pool_index
 
