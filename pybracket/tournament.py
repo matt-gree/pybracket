@@ -387,12 +387,7 @@ def _config_tiebreakers(config: dict[str, Any]) -> list[Tiebreaker] | None:
 
 def _config_points(config: dict[str, Any]) -> PointsSystem | None:
     """The points system a phase config carries — live object or its serialized spec."""
-    ps = config.get("points_system")
-    if isinstance(ps, PointsSystem):
-        return ps
-    if isinstance(ps, dict):
-        return PointsSystem.from_spec(ps)
-    return None
+    return PointsSystem.coerce(config.get("points_system"))
 
 
 def _build_one(

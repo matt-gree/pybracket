@@ -56,6 +56,22 @@ def test_survivors_truncation_survives_the_regenerate() -> None:
     assert q2.config["truncated_to"] == 4
 
 
+def test_points_system_survives_the_regenerate() -> None:
+    """The rebuild-from-config trap, config edition: regenerating swiss/round robin used to
+    drop points_system (and round robin its pool_index) because nobody passed them back to
+    the generator. League always preserved both; these must too.
+    """
+    ps = pb.PointsSystem(win=2, draw=1, loss=0)
+    sw = pb.generate_swiss(make_participants(4), rounds=3, points=ps)
+    sw2 = pb.with_participants(sw, make_participants(6))
+    assert sw2.config.get("points_system") == ps
+
+    rr = pb.generate_round_robin(make_participants(4), points=ps, pool_index=2)
+    rr2 = pb.with_participants(rr, make_participants(5))
+    assert rr2.config.get("points_system") == ps
+    assert rr2.config.get("pool_index") == 2
+
+
 def test_duplicate_ids_are_refused() -> None:
     b = pb.generate_round_robin(make_participants(4))
     doubled = make_participants(4) + [pb.Participant(id=4, seed=5, name="Again")]

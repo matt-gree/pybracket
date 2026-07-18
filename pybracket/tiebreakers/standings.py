@@ -69,12 +69,7 @@ def deserialize_tiebreakers(
 
 
 def _points_system(bracket: Bracket) -> PointsSystem | None:
-    ps = bracket.config.get("points_system")
-    if isinstance(ps, PointsSystem):
-        return ps
-    if isinstance(ps, dict):
-        return PointsSystem.from_spec(ps)
-    return None
+    return PointsSystem.coerce(bracket.config.get("points_system"))
 
 
 def _build_chain(bracket: Bracket) -> list[Tiebreaker]:

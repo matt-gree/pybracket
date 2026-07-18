@@ -134,10 +134,13 @@ def _regenerate(bracket: Bracket, participants: list[Participant]) -> Bracket:
     if fmt == "round_robin":
         from .formats.round_robin import generate_round_robin
 
+        pool_index = cfg.get("pool_index")
         return generate_round_robin(
             participants,
             tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
+            points=PointsSystem.coerce(cfg.get("points_system")),
             state=bracket.state,
+            pool_index=int(pool_index) if pool_index is not None else None,
         )
     if fmt == "league":
         from .formats.league import generate_league
@@ -147,7 +150,7 @@ def _regenerate(bracket: Bracket, participants: list[Participant]) -> Bracket:
             "divisions": len(rosters) if rosters else 1,
             "double": bool(cfg.get("double", False)),
             "best_of": int(cfg.get("best_of", 1)),
-            "points": cfg.get("points_system"),
+            "points": PointsSystem.coerce(cfg.get("points_system")),
             "cross_division": cfg.get("cross_division"),
             "tiebreakers": deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
         }
@@ -172,6 +175,7 @@ def _regenerate(bracket: Bracket, participants: list[Participant]) -> Bracket:
             pairing_method=method,
             tiebreakers=deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
             allow_bye=bool(cfg.get("allow_bye", True)),
+            points=PointsSystem.coerce(cfg.get("points_system")),
             state=bracket.state,
         )
     if fmt == "gauntlet":

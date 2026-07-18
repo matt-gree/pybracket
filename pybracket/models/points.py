@@ -33,6 +33,15 @@ class PointsSystem:
         }
 
     @classmethod
+    def coerce(cls, value: Any) -> PointsSystem | None:
+        """A config's ``points_system`` however it is carried — live object, spec dict, or absent."""
+        if isinstance(value, PointsSystem):
+            return value
+        if isinstance(value, dict):
+            return cls.from_spec(value)
+        return None
+
+    @classmethod
     def from_spec(cls, spec: dict[str, Any]) -> PointsSystem:
         return cls(
             win=float(spec.get("win", 3)),
