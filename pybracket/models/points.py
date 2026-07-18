@@ -13,11 +13,12 @@ class PointsSystem:
     Stored in the bracket/phase config (``config["points_system"]``). With one set, standings
     rank by points first, then the tiebreaker chain; without one, ranking is by record as before.
     ``draws_allowed`` gates whether ``report_draw`` (and even-best-of level series) are permitted.
+    Values are floats so chess scoring works directly: ``PointsSystem(win=1, draw=0.5, loss=0)``.
     """
 
-    win: int = 3
-    draw: int = 1
-    loss: int = 0
+    win: float = 3
+    draw: float = 1
+    loss: float = 0
     draws_allowed: bool = True
 
     def points_for(self, wins: int, draws: int, losses: int) -> float:
@@ -34,8 +35,8 @@ class PointsSystem:
     @classmethod
     def from_spec(cls, spec: dict[str, Any]) -> PointsSystem:
         return cls(
-            win=int(spec.get("win", 3)),
-            draw=int(spec.get("draw", 1)),
-            loss=int(spec.get("loss", 0)),
+            win=float(spec.get("win", 3)),
+            draw=float(spec.get("draw", 1)),
+            loss=float(spec.get("loss", 0)),
             draws_allowed=bool(spec.get("draws_allowed", True)),
         )
