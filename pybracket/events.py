@@ -17,6 +17,7 @@ class Logged(Protocol):
     """
 
     events: list[Event]
+    seq: int
 
 
 def record(
@@ -36,9 +37,13 @@ def record(
     An ``unwind_result`` that cascades into a dozen matches is one decision by one person, so it is
     one event with the cascade in ``data``.
     """
+    # ``seq`` is the authority, since a board loaded without its history has fewer events than
+    # its seq. The max() covers a bracket someone built by hand with events but no seq.
+    last = subject.events[-1].seq if subject.events else 0
+    subject.seq = max(subject.seq, last) + 1
     subject.events.append(
         Event(
-            seq=len(subject.events) + 1,
+            seq=subject.seq,
             op=op,
             target=target,
             data=dict(data) if data else {},
@@ -59,3 +64,4 @@ def carry_history(new: Bracket, old: Bracket) -> None:
     transform records that itself.
     """
     new.events = [*old.events]
+    new.seq = old.seq

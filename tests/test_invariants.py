@@ -131,10 +131,22 @@ def test_division_rosters_must_match_the_field() -> None:
     assert "division rosters" in _violations(b)
 
 
-def test_history_must_be_numbered() -> None:
+def test_history_must_rise_within_seq() -> None:
+    b = _half_played(pb.generate_single_elim(make_participants(4)), 1)
+    b.events[0], b.events[1] = b.events[1], b.events[0]
+    assert "History sequence" in _violations(b)
+    b = _half_played(pb.generate_single_elim(make_participants(4)), 1)
+    b.seq -= 1
+    assert "History sequence" in _violations(b)
+
+
+def test_a_partial_history_is_valid() -> None:
+    # A board saved without its history, then loaded with only some entries (or none), is fine.
     b = _half_played(pb.generate_single_elim(make_participants(4)), 1)
     b.events.pop(0)
-    assert "History sequence" in _violations(b)
+    assert _violations(b) == ""
+    b.events = []
+    assert _violations(b) == ""
 
 
 # --------------------------------------------------------------------------------------
@@ -220,6 +232,11 @@ def test_random_commands_keep_every_invariant(
         assert _snapshot(b) == before
         assert b == kept
         pb.check_invariants(new)
+        # One public operation call is one history entry, so seq moves by exactly one (or not at
+        # all on a refusal), and bracket_changes hands back exactly that entry.
+        assert new.seq == b.seq + (new is not b)
+        ch = pb.bracket_changes(b, new)
+        assert [e.seq for e in ch.events] == ([new.seq] if new is not b else [])
         b = new
 
 
@@ -246,5 +263,5 @@ def test_report_then_unwind_restores_the_board(fmt: str, n: int, seed: int) -> N
     after, _ = pb.unwind_result(
         pb.report_result(b, m.id, rng.choice([m.participant1_id, m.participant2_id])), m.id
     )
-    strip = lambda d: {k: v for k, v in d.items() if k != "events"}  # noqa: E731
+    strip = lambda d: {k: v for k, v in d.items() if k not in ("events", "seq")}  # noqa: E731
     assert strip(_snapshot(after)) == strip(_snapshot(b))

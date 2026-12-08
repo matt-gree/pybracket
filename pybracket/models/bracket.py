@@ -31,6 +31,11 @@ class Bracket:
     #                 choice_scope ('round' | 'semifinals')
     events: list[Event] = field(default_factory=list)
     # Append-only history: one entry per public operation call. See AUDIT_LOG_DESIGN.md.
+    seq: int = 0
+    # The seq of the latest event: a version number that bumps once per operation call. It is
+    # kept apart from ``events`` so it survives saving a board without its history
+    # (``bracket_to_dict(..., include_events=False)``), and a caller can use it as the row's
+    # optimistic-lock version. ``events`` may then hold only some entries, or none.
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Bracket:
         """A full, independent copy, at about a fifth of the generic deep copy's cost.

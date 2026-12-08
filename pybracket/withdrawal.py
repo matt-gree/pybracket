@@ -105,7 +105,9 @@ def _played(bracket: Bracket, pid: Any) -> list[int]:
 def _require_active(bracket: Bracket, pid: Any) -> None:
     p = get_participant(bracket, pid)
     if p is None:
-        raise ParticipantNotFoundError(f"Participant {pid!r} is not in this bracket.")
+        raise ParticipantNotFoundError(
+            f"Participant {pid!r} is not in this bracket.", participant_id=pid
+        )
     if p.withdrawn:
         raise BracketStateError(f"Participant {pid!r} has already withdrawn.")
     if bracket.state is BracketState.DRAFT:
@@ -591,6 +593,13 @@ _NO_RECORD = (
 )
 
 
+_PARTIAL_HISTORY = (
+    "No withdrawal of {pid!r} is among the {have} of {seq} history entries this bracket was "
+    "loaded with. Reinstating reads the history: load the bracket's 'withdraw' and 'reinstate' "
+    "events with it (bracket_from_dict(..., events=...)) and try again."
+)
+
+
 def _require_untouched(bracket: Bracket, mid: int, pid: Any, policy: WithdrawalPolicy) -> Match:
     """Refuse to reinstate over a match the organizer has since changed by hand."""
     m = get_match(bracket, mid)
@@ -741,6 +750,9 @@ def reinstate(
     # participant is *supposed* to be missing from the board, so "are they there, and are they
     # flagged" is a question about the other two policies only.
     data = _open_withdrawal(bracket, participant_id)
+    if data is None and len(bracket.events) < bracket.seq:
+        raise BracketStateError(_PARTIAL_HISTORY.format(
+            pid=participant_id, have=len(bracket.events), seq=bracket.seq))
     policy = None if data is None else WithdrawalPolicy(data["policy"])
 
     if swiss_policy is not None:
@@ -752,7 +764,10 @@ def reinstate(
 
     p = get_participant(bracket, participant_id)
     if p is None:
-        raise ParticipantNotFoundError(f"Participant {participant_id!r} is not in this bracket.")
+        raise ParticipantNotFoundError(
+            f"Participant {participant_id!r} is not in this bracket.",
+            participant_id=participant_id,
+        )
     if not p.withdrawn:
         raise BracketStateError(f"Participant {participant_id!r} has not withdrawn.")
     if data is None or policy is None:
@@ -839,7 +854,9 @@ def substitute(
     """
     p = get_participant(bracket, out_id)
     if p is None:
-        raise ParticipantNotFoundError(f"Participant {out_id!r} is not in this bracket.")
+        raise ParticipantNotFoundError(
+            f"Participant {out_id!r} is not in this bracket.", participant_id=out_id
+        )
     if p.withdrawn:
         raise BracketStateError(f"Participant {out_id!r} has already withdrawn.")
     if bracket.state is BracketState.DRAFT:

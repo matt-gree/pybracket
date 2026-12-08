@@ -69,6 +69,7 @@ class Tournament:
     # Append-only history of *phase-level* acts (draft/publish/advance/revert/edit), which are no
     # single bracket's doing. Per-bracket events stay on the phase's bracket. See
     # AUDIT_LOG_DESIGN.md.
+    seq: int = 0  # The seq of the tournament's latest event; see ``Bracket.seq``.
 
 
 @dataclass(frozen=True)

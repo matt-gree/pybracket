@@ -41,9 +41,11 @@ def bracket_violations(bracket: Bracket) -> list[str]:
     if out:
         return out  # the rest index by id; duplicate ids would only produce noise
     by_id = {m.id: m for m in bracket.matches}
+    known = {p.id for p in bracket.participants}
+    withdrawn = {p.id for p in bracket.participants if p.withdrawn}
     _check_rounds(bracket, by_id, out)
     for m in bracket.matches:
-        _check_match(bracket, m, by_id, out)
+        _check_match(bracket, m, by_id, known, withdrawn, out)
     _check_feeders(bracket, by_id, out)
     _check_one_match_per_round(bracket, out)
     _check_state(bracket, out)
@@ -74,8 +76,14 @@ def _check_rounds(bracket: Bracket, by_id: dict[int, Match], out: list[str]) -> 
             out.append(f"Match {mid} is listed in {n} rounds.")
 
 
-def _check_match(bracket: Bracket, m: Match, by_id: dict[int, Match], out: list[str]) -> None:
-    known = {p.id for p in bracket.participants}
+def _check_match(
+    bracket: Bracket,
+    m: Match,
+    by_id: dict[int, Match],
+    known: set[Any],
+    withdrawn: set[Any],
+    out: list[str],
+) -> None:
     where = f"Match {m.id}"
     slots = (m.participant1_id, m.participant2_id)
 
@@ -118,7 +126,6 @@ def _check_match(bracket: Bracket, m: Match, by_id: dict[int, Match], out: list[
     _check_games(m, out)
 
     if status in _SETTLED:
-        withdrawn = {p.id for p in bracket.participants if p.withdrawn}
         for value, pointer, name in (
             (m.winner_id, m.next_winner_match_id, "winner"),
             (m.loser_id, m.next_loser_match_id, "loser"),
@@ -258,9 +265,15 @@ def _check_state(bracket: Bracket, out: list[str]) -> None:
 
 
 def _check_history(bracket: Bracket, out: list[str]) -> None:
+    # The loaded history may be partial (a board saved without it, then given back only the events
+    # an operation needs), so the rule is: strictly increasing, each within 1..seq.
     seqs = [e.seq for e in bracket.events]
-    if seqs != list(range(1, len(seqs) + 1)):
-        out.append(f"History sequence numbers are {seqs}, not 1..{len(seqs)}.")
+    rising = all(a < b for a, b in zip(seqs, seqs[1:], strict=False))
+    if not rising or (seqs and (seqs[0] < 1 or seqs[-1] > bracket.seq)):
+        out.append(
+            f"History sequence numbers are {seqs}, not rising within 1..{bracket.seq} "
+            "(the bracket's seq)."
+        )
 
 
 def _check_divisions(bracket: Bracket, out: list[str]) -> None:

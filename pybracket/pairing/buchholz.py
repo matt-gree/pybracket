@@ -14,6 +14,7 @@ from __future__ import annotations
 from itertools import groupby
 from typing import Any
 
+from ..errors import ValidationError
 from ..models.participant import Participant
 from .monrad import assign_bye, pair_fewest_rematches, rank_participants
 
@@ -48,7 +49,7 @@ def buchholz_fold_pairings(
     bye_id: Any | None = None
     if len(ranked) % 2 == 1:
         if not allow_bye:
-            raise ValueError("Odd number of players but byes are disabled.")
+            raise ValidationError("Odd number of players but byes are disabled.")
         ranked, bye_id = assign_bye(ranked, had_bye)
 
     order: list[Any] = []

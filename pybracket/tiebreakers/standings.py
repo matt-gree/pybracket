@@ -120,7 +120,7 @@ def get_standings(
     missing = [pid for pid in pids if pid not in known]
     if missing:
         raise ParticipantNotFoundError(
-            f"participant_ids {missing!r} are not in this bracket."
+            f"participant_ids {missing!r} are not in this bracket.", participant_ids=missing
         )
     ctx = StandingsContext(
         bracket.matches,

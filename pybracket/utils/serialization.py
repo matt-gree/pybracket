@@ -34,6 +34,8 @@ __all__ = [
     "tournament_from_dict",
     "tournament_to_json",
     "tournament_from_json",
+    "event_to_dict",
+    "event_from_dict",
 ]
 
 SCHEMA_VERSION = 1
@@ -82,6 +84,16 @@ def _audit_to_dict(a: Audit) -> dict[str, Any]:
 
 def _audit_from_dict(d: dict[str, Any]) -> Audit:
     return Audit(by=d.get("by"), at=d.get("at"), note=dict(d.get("note", {})))
+
+
+def event_to_dict(e: Event) -> dict[str, Any]:
+    """One history entry as a plain dict: the shape of a row in a caller's event table."""
+    return _event_to_dict(e)
+
+
+def event_from_dict(d: dict[str, Any]) -> Event:
+    """The inverse of :func:`event_to_dict`."""
+    return _event_from_dict(d)
 
 
 def _event_to_dict(e: Event) -> dict[str, Any]:
@@ -134,9 +146,20 @@ def _stats_to_dict(stats: dict[str, dict[Any, float]]) -> dict[str, dict[Any, fl
 
 def _stats_from_dict(stats: dict[str, Any]) -> dict[str, dict[Any, float]]:
     # Per-id stat contributions, keyed by stat name then participant id. JSON stringifies the
-    # inner id keys; values are coerced back to float. The keys are mapped back to their typed
-    # participant ids by `_coerce_bracket_stat_ids` once the participant list is known.
-    return {name: {pid: float(v) for pid, v in vals.items()} for name, vals in stats.items()}
+    # inner id keys; the keys are mapped back to their typed participant ids by
+    # `_coerce_bracket_stat_ids` once the participant list is known.
+    return {name: {pid: _number(v) for pid, v in vals.items()} for name, vals in stats.items()}
+
+
+def _number(v: Any) -> float:
+    """A stat value as stored: an int stays an int, so a payload re-saves to the same JSON.
+
+    JSON already keeps 3 and 3.0 apart, so coercing every value to float only made a reloaded
+    bracket serialize differently from the one that was saved (3 became 3.0).
+    """
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    return float(v)
 
 
 def _coerce_stat_ids(stats: dict[str, dict[Any, float]], id_by_str: dict[str, Any]) -> None:
@@ -282,9 +305,15 @@ def _config_from_dict(config: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def bracket_to_dict(bracket: Bracket) -> dict[str, Any]:
-    """Serialize a Bracket to a plain dict. Any-typed ids are preserved as-is."""
-    return {
+def bracket_to_dict(bracket: Bracket, *, include_events: bool = True) -> dict[str, Any]:
+    """Serialize a Bracket to a plain dict. Any-typed ids are preserved as-is.
+
+    ``include_events=False`` leaves the history out, for a caller that stores each event as its
+    own row: the board then stays the same size however long the season runs. ``seq`` is kept,
+    so the next operation numbers its event correctly. See :func:`bracket_from_dict` for loading
+    it back, and for which operations need some of the history given back to them.
+    """
+    out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "format": bracket.format,
         "state": bracket.state.value,
@@ -292,13 +321,32 @@ def bracket_to_dict(bracket: Bracket) -> dict[str, Any]:
         "matches": [_match_to_dict(m) for m in bracket.matches],
         "rounds": [_round_to_dict(r) for r in bracket.rounds],
         "config": _config_to_dict(bracket.config),
-        "events": [_event_to_dict(e) for e in bracket.events],
+        "seq": bracket.seq,
     }
+    if include_events:
+        out["events"] = [_event_to_dict(e) for e in bracket.events]
+    return out
 
 
-def bracket_from_dict(data: dict[str, Any]) -> Bracket:
-    """Reconstruct a Bracket from a dict produced by bracket_to_dict."""
+def bracket_from_dict(
+    data: dict[str, Any], *, events: list[dict[str, Any]] | None = None
+) -> Bracket:
+    """Reconstruct a Bracket from a dict produced by bracket_to_dict.
+
+    ``events`` supplies the history for a board saved with ``include_events=False``: all of it,
+    some of it, or none. Only ``reinstate`` reads the history, and it needs the ``withdraw`` and
+    ``reinstate`` events; every other operation runs on a board loaded with none. After an
+    operation, ``bracket.events`` past what was loaded are the new rows to store.
+    """
     data = _upgrade(data)
+    if events is not None and "events" in data:
+        raise ValidationError(
+            "This payload already carries its history; pass events= only for a board saved "
+            "with include_events=False."
+        )
+    raw = events if events is not None else data.get("events", [])
+    history = sorted((_event_from_dict(e) for e in raw), key=lambda e: e.seq)
+    seq = _loaded_seq(data, history)
     bracket = Bracket(
         format=data["format"],
         state=BracketState(data["state"]),
@@ -306,10 +354,25 @@ def bracket_from_dict(data: dict[str, Any]) -> Bracket:
         matches=[_match_from_dict(m) for m in data["matches"]],
         rounds=[_round_from_dict(r) for r in data["rounds"]],
         config=_config_from_dict(data.get("config", {})),
-        events=[_event_from_dict(e) for e in data.get("events", [])],
+        events=history,
+        seq=seq,
     )
     _coerce_bracket_stat_ids(bracket)
     return bracket
+
+
+def _loaded_seq(data: dict[str, Any], history: list[Event]) -> int:
+    """The stored ``seq``, or for a payload from before it was stored, the last event's."""
+    last = history[-1].seq if history else 0
+    stored = data.get("seq")
+    if stored is None:
+        return last
+    if last > int(stored):
+        raise ValidationError(
+            f"Event {last} is newer than the board it was loaded with (seq {stored}): the events "
+            "and the board come from different versions."
+        )
+    return int(stored)
 
 
 def _slotref_to_dict(s: SlotRef) -> dict[str, Any]:
@@ -331,7 +394,7 @@ def _qualification_from_dict(d: dict[str, Any]) -> Qualification:
     )
 
 
-def _phase_to_dict(p: Phase) -> dict[str, Any]:
+def _phase_to_dict(p: Phase, include_events: bool = True) -> dict[str, Any]:
     return {
         "id": p.id,
         "format": p.format,
@@ -340,12 +403,15 @@ def _phase_to_dict(p: Phase) -> dict[str, Any]:
         "group_assignment": p.group_assignment,
         "state": p.state.value,
         "entrants": None if p.entrants is None else _qualification_to_dict(p.entrants),
-        "brackets": [bracket_to_dict(b) for b in p.brackets],
+        "brackets": [bracket_to_dict(b, include_events=include_events) for b in p.brackets],
     }
 
 
-def _phase_from_dict(d: dict[str, Any]) -> Phase:
+def _phase_from_dict(
+    d: dict[str, Any], phase_events: dict[tuple[str, int], list[dict[str, Any]]] | None = None
+) -> Phase:
     entrants = d.get("entrants")
+    given = phase_events or {}
     return Phase(
         id=d["id"],
         format=d["format"],
@@ -353,30 +419,58 @@ def _phase_from_dict(d: dict[str, Any]) -> Phase:
         entrants=None if entrants is None else _qualification_from_dict(entrants),
         groups=d.get("groups", 1),
         group_assignment=d.get("group_assignment", "snake"),
-        brackets=[bracket_from_dict(b) for b in d.get("brackets", [])],
+        brackets=[
+            bracket_from_dict(b, events=given.get((d["id"], i)))
+            for i, b in enumerate(d.get("brackets", []))
+        ],
         state=BracketState(d["state"]),
     )
 
 
-def tournament_to_dict(tournament: Tournament) -> dict[str, Any]:
-    """Serialize a Tournament (all phases and their brackets) to a plain dict."""
-    return {
+def tournament_to_dict(tournament: Tournament, *, include_events: bool = True) -> dict[str, Any]:
+    """Serialize a Tournament (all phases and their brackets) to a plain dict.
+
+    ``include_events=False`` leaves out the tournament's history and every phase bracket's, as
+    :func:`bracket_to_dict` does for one bracket.
+    """
+    out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "participants": [_participant_to_dict(p) for p in tournament.participants],
         "config": _config_to_dict(tournament.config),
-        "phases": [_phase_to_dict(p) for p in tournament.phases],
-        "events": [_event_to_dict(e) for e in tournament.events],
+        "phases": [_phase_to_dict(p, include_events) for p in tournament.phases],
+        "seq": tournament.seq,
     }
+    if include_events:
+        out["events"] = [_event_to_dict(e) for e in tournament.events]
+    return out
 
 
-def tournament_from_dict(data: dict[str, Any]) -> Tournament:
-    """Reconstruct a Tournament from a dict produced by tournament_to_dict."""
+def tournament_from_dict(
+    data: dict[str, Any],
+    *,
+    events: list[dict[str, Any]] | None = None,
+    phase_events: dict[tuple[str, int], list[dict[str, Any]]] | None = None,
+) -> Tournament:
+    """Reconstruct a Tournament from a dict produced by tournament_to_dict.
+
+    For a payload saved with ``include_events=False``: ``events`` is the tournament's own
+    history, and ``phase_events`` each phase bracket's, keyed by ``(phase id, group index)``.
+    Both are optional, as for :func:`bracket_from_dict`.
+    """
     data = _upgrade(data)
+    if events is not None and "events" in data:
+        raise ValidationError(
+            "This payload already carries its history; pass events= only for a tournament "
+            "saved with include_events=False."
+        )
+    raw = events if events is not None else data.get("events", [])
+    history = sorted((_event_from_dict(e) for e in raw), key=lambda e: e.seq)
     return Tournament(
-        phases=[_phase_from_dict(p) for p in data["phases"]],
+        phases=[_phase_from_dict(p, phase_events) for p in data["phases"]],
         participants=[_participant_from_dict(p) for p in data["participants"]],
         config=_config_from_dict(data.get("config", {})),
-        events=[_event_from_dict(e) for e in data.get("events", [])],
+        events=history,
+        seq=_loaded_seq(data, history),
     )
 
 
@@ -421,9 +515,11 @@ def _restore_uuid_ids(data: Any) -> Any:
     return walk(data)
 
 
-def bracket_to_json(bracket: Bracket) -> str:
+def bracket_to_json(bracket: Bracket, *, include_events: bool = True) -> str:
     """Serialize a Bracket to a JSON string. UUID ids are stringified and restored on load."""
-    data = _mark_uuid_ids(bracket_to_dict(bracket), bracket.participants)
+    data = _mark_uuid_ids(
+        bracket_to_dict(bracket, include_events=include_events), bracket.participants
+    )
     return json.dumps(data, default=_json_default)
 
 
@@ -432,9 +528,11 @@ def bracket_from_json(json_str: str) -> Bracket:
     return bracket_from_dict(_restore_uuid_ids(json.loads(json_str)))
 
 
-def tournament_to_json(tournament: Tournament) -> str:
+def tournament_to_json(tournament: Tournament, *, include_events: bool = True) -> str:
     """Serialize a Tournament to a JSON string. UUID ids are stringified and restored on load."""
-    data = _mark_uuid_ids(tournament_to_dict(tournament), tournament.participants)
+    data = _mark_uuid_ids(
+        tournament_to_dict(tournament, include_events=include_events), tournament.participants
+    )
     return json.dumps(data, default=_json_default)
 
 

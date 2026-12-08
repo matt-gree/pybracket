@@ -338,6 +338,7 @@ def test_reinstating_puts_the_board_back(policy: WithdrawalPolicy) -> None:
 def _board(b: Bracket) -> Any:
     d = pb.bracket_to_dict(b)
     d.pop("events")
+    d.pop("seq")  # a version number: it moves with every operation, the board need not
     return d
 
 

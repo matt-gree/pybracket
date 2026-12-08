@@ -474,7 +474,8 @@ def rename_participant(
         raise ValidationError("Participant name cannot be empty.")
     if not any(p.id == participant_id for p in bracket.participants):
         raise ParticipantNotFoundError(
-            f"Participant {participant_id!r} is not in this bracket."
+            f"Participant {participant_id!r} is not in this bracket.",
+            participant_id=participant_id,
         )
     b = copy.deepcopy(bracket)
     p = next(x for x in b.participants if x.id == participant_id)

@@ -43,9 +43,16 @@ class PointsSystem:
 
     @classmethod
     def from_spec(cls, spec: dict[str, Any]) -> PointsSystem:
+        # An int stays an int, so a reloaded bracket re-saves to the same JSON (3, not 3.0).
         return cls(
-            win=float(spec.get("win", 3)),
-            draw=float(spec.get("draw", 1)),
-            loss=float(spec.get("loss", 0)),
+            win=_number(spec.get("win", 3)),
+            draw=_number(spec.get("draw", 1)),
+            loss=_number(spec.get("loss", 0)),
             draws_allowed=bool(spec.get("draws_allowed", True)),
         )
+
+
+def _number(v: Any) -> float:
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    return float(v)

@@ -234,7 +234,7 @@ def get_participant(bracket: Bracket, participant_id: Any) -> Participant | None
 def _require_match(bracket: Bracket, match_id: int) -> Match:
     m = get_match(bracket, match_id)
     if m is None:
-        raise MatchNotFoundError(f"No match with id {match_id}.")
+        raise MatchNotFoundError(f"No match with id {match_id}.", match_id=match_id)
     return m
 
 

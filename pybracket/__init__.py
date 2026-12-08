@@ -17,6 +17,7 @@ from .advancement import (
     unwind_game,
     unwind_result,
 )
+from .changes import BracketChanges, TournamentChanges, bracket_changes, tournament_changes
 from .errors import (
     BracketStateError,
     InvalidResultError,
@@ -141,6 +142,8 @@ from .utils import (
     bracket_from_json,
     bracket_to_dict,
     bracket_to_json,
+    event_from_dict,
+    event_to_dict,
     next_power_of_2,
     recommend_pool_count,
     recommend_swiss_rounds,
@@ -287,6 +290,11 @@ __all__ = [
     # Safety checks
     "check_invariants",
     "bracket_violations",
+    # What an operation changed
+    "BracketChanges",
+    "TournamentChanges",
+    "bracket_changes",
+    "tournament_changes",
     # Utilities
     "SCHEMA_VERSION",
     "next_power_of_2",
@@ -295,6 +303,8 @@ __all__ = [
     "bracket_from_dict",
     "bracket_to_json",
     "bracket_from_json",
+    "event_to_dict",
+    "event_from_dict",
     "tournament_to_dict",
     "tournament_from_dict",
     "tournament_to_json",

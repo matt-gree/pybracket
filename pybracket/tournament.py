@@ -463,6 +463,7 @@ def _stamp_origin(b: Bracket, phase: Phase, group: int, audit: Audit | None) -> 
     them was invisible and arbitrary. One ``phase_build``, naming the phase and group, for all.
     """
     b.events = []
+    b.seq = 0
     record(b, "phase_build", target=phase.id,
            data={"group": group, "format": phase.format}, audit=audit)
 
@@ -1042,7 +1043,10 @@ def withdraw_participant(
     """
     p = next((x for x in t.participants if x.id == participant_id), None)
     if p is None:
-        raise ParticipantNotFoundError(f"Participant {participant_id!r} is not in this tournament.")
+        raise ParticipantNotFoundError(
+            f"Participant {participant_id!r} is not in this tournament.",
+            participant_id=participant_id,
+        )
     if p.withdrawn:
         raise BracketStateError(f"Participant {participant_id!r} has already withdrawn.")
 

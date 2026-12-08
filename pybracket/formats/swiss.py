@@ -253,7 +253,9 @@ def _normalize_awards(
     out: list[tuple[Any, ByeCredit]] = []
     for pid, credit in byes.items():
         if pid not in known:
-            raise ParticipantNotFoundError(f"Participant {pid!r} is not in this bracket.")
+            raise ParticipantNotFoundError(
+                f"Participant {pid!r} is not in this bracket.", participant_id=pid
+            )
         if known[pid].withdrawn:
             raise ValidationError(
                 f"Participant {pid!r} is withdrawn; a withdrawn player is not paired and "
@@ -366,7 +368,9 @@ def _manual_round_unrecorded(
     by_id = {p.id: p for p in bracket.participants}
     unknown = [pid for pid in named if pid not in by_id]
     if unknown:
-        raise ParticipantNotFoundError(f"Participants {unknown!r} are not in this bracket.")
+        raise ParticipantNotFoundError(
+            f"Participants {unknown!r} are not in this bracket.", participant_ids=unknown
+        )
     withdrawn = sorted({pid for pid in named if by_id[pid].withdrawn}, key=str)
     if withdrawn:
         raise ValidationError(
@@ -490,7 +494,7 @@ def _require_swiss_match(bracket: Bracket, match_id: int) -> Match:
     for m in bracket.matches:
         if m.id == match_id:
             return m
-    raise MatchNotFoundError(f"Match {match_id} not in bracket.")
+    raise MatchNotFoundError(f"Match {match_id} not in bracket.", match_id=match_id)
 
 
 def _pair_conflicts(bracket: Bracket) -> list[str]:
