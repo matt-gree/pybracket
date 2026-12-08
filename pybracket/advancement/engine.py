@@ -678,10 +678,14 @@ def _unwind_match_cascade(
             (cur.next_winner_match_id, cur.winner_id),
             (cur.next_loser_match_id, cur.loser_id),
         ]
-        # Grand final first set feeds the reset match specially.
+        # Grand final first set feeds the reset match specially. Empty the reset from its *own*
+        # slots, not from this match's: by the time the cascade dequeues the first set, an
+        # upstream feeder has usually already cleared its participants, and reading them here
+        # would leave a live reset standing over a pending first set.
         if cur.bracket_side is BracketSide.GRAND_FINAL and cur.round_number == 1 and reset is not None:
-            downstream.append((reset.id, cur.participant1_id))
-            downstream.append((reset.id, cur.participant2_id))
+            for value in (reset.participant1_id, reset.participant2_id):
+                if value is not None:
+                    downstream.append((reset.id, value))
 
         for target_id, value in downstream:
             if target_id is None or value is None:
@@ -722,7 +726,10 @@ def _unwind_match_cascade(
         cur.loser_id = None
         cur.advancement_type = None
         if cur.status in (MatchStatus.COMPLETED, MatchStatus.BYE):
-            cur.status = MatchStatus.READY
+            # Only a match that still holds both players is ready. This matters for the reset,
+            # which _recompute_statuses deliberately skips: a reset emptied by this cascade must
+            # not be left READY with no one in it.
+            cur.status = MatchStatus.READY if _filled_count(cur) == 2 else MatchStatus.PENDING
         # Downstream matches lose their series too; the entry match's games are the caller's.
         if cur.id != entry_id:
             cur.games.clear()
