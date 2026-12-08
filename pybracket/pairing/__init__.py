@@ -5,6 +5,7 @@ from .monrad import (
     assign_bye,
     monrad_pairings,
     pair_adjacent_with_backtrack,
+    pair_fewest_rematches,
     rank_participants,
 )
 
@@ -14,5 +15,6 @@ __all__ = [
     "assign_bye",
     "monrad_pairings",
     "pair_adjacent_with_backtrack",
+    "pair_fewest_rematches",
     "rank_participants",
 ]

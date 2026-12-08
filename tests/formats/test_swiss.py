@@ -261,3 +261,54 @@ def test_state_draft_builds_without_locking() -> None:
     assert len([m for m in draft.matches if m.round_number == 1]) > 0
     # Default remains PUBLISHED.
     assert pb.generate_swiss(make_participants(8), rounds=3).state is pb.BracketState.PUBLISHED
+
+
+# --- Pairing when a rematch cannot be avoided --------------------------------------------
+
+
+def test_fewest_rematches_beats_the_old_neighbour_fallback() -> None:
+    # 1-4 have all met, so one of them must face another again; 5 and 6 absorb the other two.
+    # Pairing neighbours blindly, as the old fallback did, gives (1,2), (3,4): two rematches.
+    from pybracket.pairing import pair_fewest_rematches
+
+    played = {frozenset(p) for p in [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)]}
+    pairs = pair_fewest_rematches([1, 2, 3, 4, 5, 6], played)
+    assert sorted(x for pair in pairs for x in pair) == [1, 2, 3, 4, 5, 6]
+    assert sum(frozenset(p) in played for p in pairs) == 1
+
+
+def test_a_dense_history_pairs_within_the_search_budget() -> None:
+    # Near-round-robin history used to make the search exponential (seconds at 56-64 players).
+    import random
+    import time
+
+    from pybracket.pairing import pair_fewest_rematches
+
+    rng = random.Random(7)
+    ids = list(range(64))
+    played = {frozenset((a, b)) for a in ids for b in ids if a < b and rng.random() < 0.9}
+    start = time.perf_counter()
+    pairs = pair_fewest_rematches(ids, played)
+    assert time.perf_counter() - start < 5
+    assert sorted(x for pair in pairs for x in pair) == ids
+
+
+def test_a_forced_rematch_is_named_in_the_rounds_history() -> None:
+    # Four players, four rounds: by round 4 everyone has met everyone, so the round must repeat
+    # pairings. It still pairs, and the history says which pairings are rematches.
+    b = pb.generate_swiss(make_participants(4), rounds=4)
+    for _ in range(3):
+        for m in pb.get_ready_matches(b):
+            b = pb.report_result(b, m.id, m.participant1_id)
+        b = pb.advance_swiss_round(b)
+    event = b.events[-1]
+    assert event.op == "advance_swiss_round"
+    assert len(event.data["rematches"]) == 2
+
+
+def test_a_round_without_rematches_names_none() -> None:
+    b = pb.generate_swiss(make_participants(8), rounds=3)
+    for m in pb.get_ready_matches(b):
+        b = pb.report_result(b, m.id, m.participant1_id)
+    b = pb.advance_swiss_round(b)
+    assert "rematches" not in b.events[-1].data

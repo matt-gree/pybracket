@@ -4,7 +4,7 @@ from itertools import groupby
 from typing import Any
 
 from ..models.participant import Participant
-from .monrad import assign_bye, pair_adjacent_with_backtrack, rank_participants
+from .monrad import assign_bye, pair_fewest_rematches, rank_participants
 
 __all__ = ["dutch_pairings", "dutch_order"]
 
@@ -59,9 +59,4 @@ def dutch_pairings(
         ranked, bye_id = assign_bye(ranked, had_bye)
 
     order = dutch_order(ranked, scores)
-    pairings = pair_adjacent_with_backtrack(order, played)
-    if pairings is None:
-        # Fall back to a plain ranked nearest-neighbour pairing ignoring rematch history.
-        ranked_ids = [p.id for p in ranked]
-        pairings = [(ranked_ids[i], ranked_ids[i + 1]) for i in range(0, len(ranked_ids), 2)]
-    return pairings, bye_id
+    return pair_fewest_rematches(order, played), bye_id

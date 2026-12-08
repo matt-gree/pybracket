@@ -430,6 +430,19 @@ def advance_swiss_round(
     data: dict[str, Any] = {"round_number": _max_round(b)}
     if pairings is not None:
         data["manual"] = True
+    # A rematch the pairing could not avoid is still a fact the organizer should see, so it is
+    # named in the round's history rather than left for someone to notice on the board.
+    before = _played_pairs(bracket.matches)
+    rematches = [
+        [m.participant1_id, m.participant2_id]
+        for m in b.matches
+        if m.round_number == data["round_number"]
+        and m.participant1_id is not None
+        and m.participant2_id is not None
+        and frozenset((m.participant1_id, m.participant2_id)) in before
+    ]
+    if rematches:
+        data["rematches"] = rematches
     if awarded:
         data["byes"] = [[pid, credit.value] for pid, credit in awarded]
     record(b, "advance_swiss_round", data=data, audit=audit)
