@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -45,14 +46,34 @@ readers can ignore and newer readers can default.
 """
 
 
-def _check_schema_version(data: dict[str, Any]) -> None:
-    """Reject a payload this version cannot read. An absent stamp predates versioning (== v1)."""
-    version = data.get("schema_version", SCHEMA_VERSION)
-    if not isinstance(version, int) or version > SCHEMA_VERSION:
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+"""Upgrades a stored payload from version ``v`` to ``v + 1``, keyed by ``v``.
+
+Every ``SCHEMA_VERSION`` bump adds one entry, and a golden payload of the old version under
+``tests/fixtures/`` proves it. A step receives the whole payload (a tournament's includes its
+phase brackets) and returns the upgraded one with ``schema_version`` set to ``v + 1``.
+"""
+
+
+def _upgrade(data: dict[str, Any]) -> dict[str, Any]:
+    """Bring a payload up to ``SCHEMA_VERSION``, or reject one this version cannot read.
+
+    An absent stamp predates versioning (== v1): it must never be read as the current version,
+    or the first bump would load every pre-versioning payload under the new shape.
+    """
+    version = data.get("schema_version", 1)
+    if not isinstance(version, int) or version < 1 or version > SCHEMA_VERSION:
         raise ValidationError(
-            f"Unsupported schema_version {version!r}: this pybracket reads up to "
-            f"{SCHEMA_VERSION}. The payload was written by a newer version."
+            f"Unsupported schema_version {version!r}: this pybracket reads 1 to "
+            f"{SCHEMA_VERSION}. A newer payload was written by a newer version."
         )
+    while version < SCHEMA_VERSION:
+        step = MIGRATIONS.get(version)
+        if step is None:
+            raise ValidationError(f"No migration from schema_version {version} to {version + 1}.")
+        data = step(data)
+        version += 1
+    return data
 
 
 def _audit_to_dict(a: Audit) -> dict[str, Any]:
@@ -273,7 +294,7 @@ def bracket_to_dict(bracket: Bracket) -> dict[str, Any]:
 
 def bracket_from_dict(data: dict[str, Any]) -> Bracket:
     """Reconstruct a Bracket from a dict produced by bracket_to_dict."""
-    _check_schema_version(data)
+    data = _upgrade(data)
     bracket = Bracket(
         format=data["format"],
         state=BracketState(data["state"]),
@@ -346,7 +367,7 @@ def tournament_to_dict(tournament: Tournament) -> dict[str, Any]:
 
 def tournament_from_dict(data: dict[str, Any]) -> Tournament:
     """Reconstruct a Tournament from a dict produced by tournament_to_dict."""
-    _check_schema_version(data)
+    data = _upgrade(data)
     return Tournament(
         phases=[_phase_from_dict(p) for p in data["phases"]],
         participants=[_participant_from_dict(p) for p in data["participants"]],
@@ -361,21 +382,58 @@ def _json_default(obj: Any) -> Any:
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
+_UUID_IDS = "uuid_ids"
+"""JSON-only key: the stringified participant ids that were UUIDs, so loading restores them."""
+
+
+def _mark_uuid_ids(data: dict[str, Any], participants: list[Participant]) -> dict[str, Any]:
+    uuids = sorted(str(p.id) for p in participants if isinstance(p.id, UUID))
+    if uuids:
+        data[_UUID_IDS] = uuids
+    return data
+
+
+def _restore_uuid_ids(data: Any) -> Any:
+    """Turn stringified UUID participant ids back into UUIDs, wherever the payload names them.
+
+    JSON has no UUID type, so ``*_to_json`` stringifies them and lists which ones it did. Ids
+    appear in many places (slots, winners, stat keys, division rosters, event data), so this
+    walks the whole payload rather than naming each place: a new field that carries an id is
+    then covered without anyone remembering to add it here. Display names are left alone.
+    """
+    if not isinstance(data, dict) or _UUID_IDS not in data:
+        return data
+    known = {s: UUID(s) for s in data.pop(_UUID_IDS)}
+
+    def walk(node: Any, key: Any = None) -> Any:
+        if isinstance(node, str):
+            return node if key == "name" else known.get(node, node)
+        if isinstance(node, list):
+            return [walk(v, key) for v in node]
+        if isinstance(node, dict):
+            return {known.get(k, k) if isinstance(k, str) else k: walk(v, k) for k, v in node.items()}
+        return node
+
+    return walk(data)
+
+
 def bracket_to_json(bracket: Bracket) -> str:
-    """Serialize a Bracket to a JSON string. Non-JSON-native ids (e.g. UUID) are stringified."""
-    return json.dumps(bracket_to_dict(bracket), default=_json_default)
+    """Serialize a Bracket to a JSON string. UUID ids are stringified and restored on load."""
+    data = _mark_uuid_ids(bracket_to_dict(bracket), bracket.participants)
+    return json.dumps(data, default=_json_default)
 
 
 def bracket_from_json(json_str: str) -> Bracket:
     """Reconstruct a Bracket from a JSON string produced by bracket_to_json."""
-    return bracket_from_dict(json.loads(json_str))
+    return bracket_from_dict(_restore_uuid_ids(json.loads(json_str)))
 
 
 def tournament_to_json(tournament: Tournament) -> str:
-    """Serialize a Tournament to a JSON string. Non-JSON-native ids are stringified."""
-    return json.dumps(tournament_to_dict(tournament), default=_json_default)
+    """Serialize a Tournament to a JSON string. UUID ids are stringified and restored on load."""
+    data = _mark_uuid_ids(tournament_to_dict(tournament), tournament.participants)
+    return json.dumps(data, default=_json_default)
 
 
 def tournament_from_json(json_str: str) -> Tournament:
     """Reconstruct a Tournament from a JSON string produced by tournament_to_json."""
-    return tournament_from_dict(json.loads(json_str))
+    return tournament_from_dict(_restore_uuid_ids(json.loads(json_str)))
