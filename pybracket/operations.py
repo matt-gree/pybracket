@@ -230,32 +230,40 @@ def add_participant(
     participant: Participant,
     bye_credit: ByeCredit | None = None,
     audit: Audit | None = None,
+    *,
+    division: int | None = None,
 ) -> Bracket:
-    """Enter a participant into a Swiss event that has already started (FIDE-style late entry).
+    """Enter a participant into an event that has already started.
 
-    Swiss is the one format that can absorb a newcomer mid-event: later rounds are paired
-    lazily from standings, so the entrant simply joins the field the next
-    ``advance_swiss_round`` pairs. By default the rounds they missed score zero — the FIDE
-    default for late entries — so they start from the bottom score group; the standings
-    engine needs no new input, a smaller record is simply a smaller record. The entrant's
-    seed is the caller's, subject to the usual uniqueness rules.
+    **Swiss** (FIDE-style late entry): later rounds are paired lazily from standings, so the
+    entrant simply joins the field the next ``advance_swiss_round`` pairs. By default the rounds
+    they missed score zero — the FIDE default for late entries — so they start from the bottom
+    score group; the standings engine needs no new input, a smaller record is simply a smaller
+    record. ``bye_credit`` awards a bye *for each round they missed* instead: ``ByeCredit.DRAW``
+    is the common TO courtesy (a half-point per missed round, lichess style), ``WIN`` full
+    credit, ``ZERO`` an on-the-board record of the absence with no score. The credit lives on
+    real bye matches in those rounds, so standings keep re-deriving from the board — and, per
+    FIDE, a player holding any bye is passed over for the pairing-allocated bye later.
 
-    ``bye_credit`` awards the entrant a bye *for each round they missed* instead:
-    ``ByeCredit.DRAW`` is the common TO courtesy (a half-point per missed round, lichess
-    style), ``WIN`` full credit, ``ZERO`` an on-the-board record of the absence with no
-    score. The credit lives on real bye matches in those rounds, so standings keep
-    re-deriving from the board — and, per FIDE, a player holding any bye is passed over
-    for the pairing-allocated bye later.
+    **Round robin and league**: the entrant gets a fixture against everyone they would have met
+    (every active participant in a round robin, ``times`` over; their division in a league, both
+    legs in a double league, plus every other division when cross-division play is a full round
+    robin). The games go into open slots in rounds nobody has played yet, then into rounds
+    appended at the end; nothing already scheduled moves (see ``formats/late_entry.py``).
+    ``division`` picks a league division by index; by default the smallest. Missed games do not
+    exist here — every game is still to be played — so ``bye_credit`` is refused.
 
-    Every other format's schedule is fully generated up front, so there is no future round
-    for a newcomer to join: reshape those fields with :func:`with_participants` while
-    nothing has been played. That is also the right tool for a Swiss whose round 1 has no
-    results yet — it re-pairs round 1 to include the newcomer instead of benching them.
+    Elimination formats cannot absorb a newcomer once play starts: reshape those fields with
+    :func:`with_participants` while nothing has been played. That is also the right tool for any
+    format whose first round has no results yet: it rebuilds the schedule with the newcomer in it
+    rather than bolting their games on.
     """
-    if bracket.format != "swiss":
+    fmt = bracket.format
+    if fmt not in ("swiss", "round_robin", "league"):
         raise BracketStateError(
-            "Late entry requires a Swiss bracket: other formats' schedules are fully "
-            "generated up front. Reshape the field with with_participants() before play."
+            "Late entry needs a Swiss, round robin or league bracket: an elimination "
+            "bracket's slots are fixed once play starts. Reshape the field with "
+            "with_participants() before play."
         )
     if bracket.state is BracketState.DRAFT:
         raise BracketStateError(
@@ -272,20 +280,45 @@ def add_participant(
         raise ValidationError(f"Participant {participant.id!r} is already in this bracket.")
     if participant.withdrawn:
         raise ValidationError("A late entrant must join active, not withdrawn.")
+    merged = [*bracket.participants, participant]
+    validate_participants(merged)
+
+    if fmt != "swiss":
+        if bye_credit is not None:
+            raise ValidationError(
+                "bye_credit is for Swiss: a round robin or league entrant misses no games, "
+                "they are all scheduled."
+            )
+        if fmt == "league" and bracket.config.get("manual_schedule"):
+            raise ValidationError(
+                "This league's schedule was supplied by hand. Add the entrant's games with "
+                "with_fixtures() instead, so they land where you want them."
+            )
+        b = copy.deepcopy(bracket)
+        b.participants.append(copy.deepcopy(participant))
+        from .formats.late_entry import schedule_late_entrant
+
+        new_ids, joined = schedule_late_entrant(b, b.participants[-1], division)
+        settle_initial(b)
+        data: dict[str, Any] = {"matches": new_ids}
+        if joined is not None:
+            data["division"] = joined
+        record(b, "add_participant", target=participant.id, data=data, audit=audit)
+        return b
+
+    if division is not None:
+        raise ValidationError("division= applies to a league.")
     current_round = max((m.round_number for m in bracket.matches), default=0)
     if current_round >= int(bracket.config["rounds"]):
         raise BracketStateError(
             "The final Swiss round is already paired; there is no future round to enter."
         )
-    merged = [*bracket.participants, participant]
-    validate_participants(merged)
 
     b = copy.deepcopy(bracket)
     b.participants.append(copy.deepcopy(participant))
-    data: dict[str, Any] = {"joined_after_round": current_round}
+    data = {"joined_after_round": current_round}
     if bye_credit is not None:
         from .formats.base import make_match
-        from .models.enums import BracketSide
 
         next_id = max(m.id for m in b.matches) + 1
         credited: list[int] = []

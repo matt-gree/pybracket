@@ -185,9 +185,12 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
         if with_games:
             return pb.unwind_game(b, rng.choice(with_games).id)[0]
     active = [p.id for p in b.participants if not p.withdrawn]
-    if roll < 0.97 and len(active) > 3:
+    if roll < 0.96 and len(active) > 3:
         policy = rng.choice(list(pb.WithdrawalPolicy))
         return pb.withdraw(b, rng.choice(active), policy)[0]
+    if b.format in ("round_robin", "league", "swiss") and len(b.participants) < 12:
+        fresh = max(p.id for p in b.participants) + 1
+        return pb.add_participant(b, pb.Participant(fresh, fresh, f"Late {fresh}"))
     return b
 
 

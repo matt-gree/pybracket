@@ -65,11 +65,11 @@ def test_late_entrant_enters_the_bottom_score_group() -> None:
         assert opponent in losers
 
 
-def test_refused_for_fully_generated_formats() -> None:
+def test_refused_for_elimination_formats() -> None:
     for b in (
-        pb.generate_round_robin(make_participants(4)),
         pb.generate_single_elim(make_participants(4)),
-        pb.generate_league(make_participants(4)),
+        pb.generate_double_elim(make_participants(4)),
+        pb.generate_gauntlet(make_participants(4), "single"),
     ):
         with pytest.raises(pb.BracketStateError, match="with_participants"):
             pb.add_participant(b, _late())
