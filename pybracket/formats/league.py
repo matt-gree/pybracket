@@ -152,6 +152,58 @@ def _cross_pairings(
     return pairings
 
 
+def _bipartite_weeks(
+    first: list[Any], second: list[Any], home_counts: dict[Any, int], repeat: bool
+) -> list[list[tuple[Any, Any]]]:
+    """Every member of one group against every member of the other, in the fewest matchweeks.
+
+    A rotation: in week ``r`` the ``i``-th of the smaller group meets the ``(i + r)``-th of the
+    larger, so it takes exactly as many weeks as the larger group has members (three for Triple
+    Play's two sides of three), and nobody plays twice in a week. ``repeat`` appends a mirrored
+    second leg with venues swapped.
+    """
+    small, large = (first, second) if len(first) <= len(second) else (second, first)
+    weeks: list[list[tuple[Any, Any]]] = []
+    for r in range(len(large)):
+        weeks.append(
+            [
+                _assign_home(a, large[(i + r) % len(large)], home_counts, r + i)
+                for i, a in enumerate(small)
+            ]
+        )
+    if repeat:
+        weeks += [[(away, home) for home, away in week] for week in weeks]
+    return weeks
+
+
+def _explicit_rosters(
+    groups: list[list[Any]], participants: list[Participant], intra: bool
+) -> list[list[Any]]:
+    """Check TO-chosen divisions name every participant exactly once; seed-order each roster."""
+    if not groups:
+        raise ValidationError("divisions must name at least one division.")
+    listed = [pid for group in groups for pid in group]
+    known = {p.id for p in participants}
+    unknown = [pid for pid in listed if pid not in known]
+    if unknown:
+        raise ValidationError(f"divisions name unknown participants {unknown!r}.")
+    twice = sorted({pid for pid in listed if listed.count(pid) > 1}, key=repr)
+    if twice:
+        raise ValidationError(f"divisions list {twice!r} more than once.")
+    missing = [p.id for p in participants if p.id not in set(listed)]
+    if missing:
+        raise ValidationError(f"divisions leave out {missing!r}; every participant needs one.")
+    smallest = 2 if intra else 1
+    if any(len(group) < smallest for group in groups):
+        raise ValidationError(
+            "Each division needs at least two teams to play a round-robin within it."
+            if intra
+            else "Each division needs at least one team."
+        )
+    seed_of = {p.id: p.seed for p in participants}
+    return [sorted(group, key=lambda pid: seed_of[pid]) for group in groups]
+
+
 def _validate_fixtures(
     fixtures: list[list[tuple[Any, Any]]],
     participants: list[Participant],
@@ -274,7 +326,7 @@ def _rounds_for(matches: list[Match], best_of: int) -> list[Round]:
 def generate_league(
     participants: list[Participant],
     *,
-    divisions: int = 1,
+    divisions: int | list[list[Any]] = 1,
     double: bool = False,
     best_of: int = 1,
     points: PointsSystem | None = None,
@@ -283,6 +335,7 @@ def generate_league(
     fixtures: list[list[tuple[Any, Any]]] | None = None,
     state: BracketState = BracketState.PUBLISHED,
     audit: Audit | None = None,
+    intra_division: bool = True,
 ) -> Bracket:
     """Generate a league: one or more divisions each playing a full intra-division round-robin.
 
@@ -300,16 +353,33 @@ def generate_league(
     home games, derby spacing): solve them yourself and hand in the result. ``divisions`` still
     applies, labelling each fixture by its participants' divisions (``None`` when they differ).
 
+    ``divisions`` is a count (teams snake-seeded into that many divisions) or the divisions
+    themselves, as lists of participant ids, when the organizer picks them: the two sides of a
+    Triple Play night, regions, or teams kept apart. ``intra_division=False`` drops the games
+    *within* each division, leaving only the cross-division games, so with
+    ``cross_division=CrossDivision(pairing="round_robin")`` every member of one group plays every
+    member of the others and nobody plays their own side. Two sides of three play their nine
+    games over three matchweeks.
+
     Each match carries schedule metadata the engine never reads (``matchweek``, ``home_id``,
     ``away_id``, ``division`` — ``None`` for a cross-division game); the TO may edit it freely.
     Standings rank by record, or by points when a ``PointsSystem`` is given. An even ``best_of``
     requires a draws-enabled points system.
     """
     validate_participants(participants)
-    if divisions < 1:
-        raise ValidationError("divisions must be a positive integer.")
-    if divisions > len(participants) // 2:
-        raise ValidationError("Each division needs at least two teams.")
+    explicit = not isinstance(divisions, int)
+    if not explicit:
+        assert isinstance(divisions, int)
+        if divisions < 1:
+            raise ValidationError("divisions must be a positive integer.")
+        if divisions > len(participants) // 2:
+            raise ValidationError("Each division needs at least two teams.")
+    division_count = len(divisions) if not isinstance(divisions, int) else divisions
+    if not intra_division and cross_division is None and fixtures is None:
+        raise ValidationError(
+            "intra_division=False leaves only cross-division games, so it needs a "
+            "cross_division (CrossDivision(pairing='round_robin') plays every other side)."
+        )
     if best_of < 1:
         raise ValidationError("best_of must be a positive integer.")
     if best_of % 2 == 0 and (points is None or not points.draws_allowed):
@@ -317,7 +387,7 @@ def generate_league(
             "An even best_of needs a PointsSystem(draws_allowed=True) (a level series draws)."
         )
     if cross_division is not None:
-        if divisions < 2:
+        if division_count < 2:
             raise ValidationError("cross_division needs at least two divisions.")
         if cross_division.pairing not in PAIRINGS:
             raise ValidationError(f"cross_division.pairing must be one of {sorted(PAIRINGS)}.")
@@ -332,7 +402,14 @@ def generate_league(
             raise ValidationError("fixtures already fix the schedule; drop cross_division.")
         _validate_fixtures(fixtures, participants)
 
-    rosters = snake_pool_assignment(participants, divisions)
+    by_id = {p.id: p for p in participants}
+    if isinstance(divisions, int):
+        rosters = snake_pool_assignment(participants, divisions)
+    else:
+        rosters = [
+            [by_id[pid] for pid in group]
+            for group in _explicit_rosters(divisions, participants, intra_division)
+        ]
     division_of = {p.id: d for d, roster in enumerate(rosters) for p in roster}
 
     # Unified matchweeks: each entry is a list of (home_id, away_id, division | None-for-cross).
@@ -350,7 +427,8 @@ def generate_league(
     else:
         home_counts: dict[Any, int] = {p.id: 0 for p in participants}
         division_schedules = [
-            _division_schedule([p.id for p in roster], double, home_counts) for roster in rosters
+            _division_schedule([p.id for p in roster], double, home_counts) if intra_division else []
+            for roster in rosters
         ]
         intra_total = max((len(s) for s in division_schedules), default=0)
 
@@ -362,17 +440,21 @@ def generate_league(
             week_fixtures.append(week_pairs)
 
         if cross_division is not None:
-            rng = random.Random(cross_division.seed)
-            cross_pairs = _cross_pairings(
-                [[p.id for p in roster] for roster in rosters], cross_division, rng
-            )
-            cross_fixtures: list[tuple[Any, Any]] = []
-            for a, b in cross_pairs:
-                home, away = _assign_home(a, b, home_counts)
-                cross_fixtures.append((home, away))
-                if cross_division.repeat_home_away:
-                    cross_fixtures.append((away, home))
-            for cross_week in _schedule_into_weeks(cross_fixtures):
+            ids = [[p.id for p in roster] for roster in rosters]
+            if cross_division.pairing == "round_robin" and len(ids) == 2:
+                cross_weeks = _bipartite_weeks(
+                    ids[0], ids[1], home_counts, cross_division.repeat_home_away
+                )
+            else:
+                rng = random.Random(cross_division.seed)
+                cross_fixtures: list[tuple[Any, Any]] = []
+                for a, b in _cross_pairings(ids, cross_division, rng):
+                    home, away = _assign_home(a, b, home_counts)
+                    cross_fixtures.append((home, away))
+                    if cross_division.repeat_home_away:
+                        cross_fixtures.append((away, home))
+                cross_weeks = _schedule_into_weeks(cross_fixtures)
+            for cross_week in cross_weeks:
                 week_fixtures.append([(home, away, None) for home, away in cross_week])
 
     matches = _build_week_matches(week_fixtures, best_of, IdGen())
@@ -383,6 +465,12 @@ def generate_league(
         "best_of": best_of,
         "divisions": [[p.id for p in roster] for roster in rosters],
     }
+    if explicit:
+        # The rosters themselves are already in config; this says to keep them on a rebuild
+        # rather than re-deal them by seed.
+        config["explicit_divisions"] = True
+    if not intra_division:
+        config["intra_division"] = False
     if fixtures is not None:
         # A flag, not the fixture list: the matches *are* the schedule, and a second copy could
         # drift from them. `_rebuild_league` reads this and recovers the fixtures from the board.

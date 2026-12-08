@@ -150,23 +150,7 @@ def _regenerate(bracket: Bracket, participants: list[Participant]) -> Bracket:
     if fmt == "league":
         from .formats.league import generate_league
 
-        rosters = cfg.get("divisions")
-        params: dict[str, Any] = {
-            "divisions": len(rosters) if rosters else 1,
-            "double": bool(cfg.get("double", False)),
-            "best_of": int(cfg.get("best_of", 1)),
-            "points": PointsSystem.coerce(cfg.get("points_system")),
-            "cross_division": cfg.get("cross_division"),
-            "tiebreakers": deserialize_tiebreakers(cfg.get("tiebreakers"), participants),
-        }
-        if cfg.get("manual_schedule"):
-            # Same recovery `_rebuild_league` does: regenerating from config would silently
-            # replace a TO-supplied schedule with a generated one. Nothing has been played
-            # (guarded above), so the board still *is* that schedule — reseed relabels seeds
-            # (and hence division assignment), not fixtures.
-            params["fixtures"] = _recover_fixtures(bracket)
-            params["double"] = False
-            params["cross_division"] = None
+        params = _league_params(bracket, participants)
         return generate_league(participants, state=bracket.state, **params)
     if fmt == "swiss":
         from .formats.swiss import generate_swiss
@@ -488,34 +472,58 @@ def _rebuild_league(bracket: Bracket, **overrides: Any) -> Bracket:
         raise BracketStateError("Cannot transform a league once results have been reported.")
 
     from .formats.league import generate_league
-    from .tiebreakers.standings import deserialize_tiebreakers
 
-    cfg = bracket.config
-    rosters = cfg.get("divisions")
-    tb_specs = cfg.get("tiebreakers")
-    params: dict[str, Any] = {
-        "divisions": len(rosters) if rosters else 1,
-        "double": bool(cfg.get("double", False)),
-        "best_of": int(cfg.get("best_of", 1)),
-        "points": cfg.get("points_system"),
-        "cross_division": cfg.get("cross_division"),
-        "tiebreakers": (
-            deserialize_tiebreakers(tb_specs, bracket.participants) if tb_specs else None
-        ),
-    }
-    if cfg.get("manual_schedule"):
-        # A rebuild regenerates from config, which would silently discard a TO-supplied schedule.
-        # Nothing has been played yet (guarded above), so the board still *is* that schedule:
-        # recover it and hand it back, letting the transform change only what it names.
-        params["fixtures"] = _recover_fixtures(bracket)
-        params["double"] = False
-        params["cross_division"] = None
+    params = _league_params(bracket, bracket.participants)
     params.update(overrides)
     new = generate_league(bracket.participants, state=bracket.state, **params)
     # A transform *regenerates*: `new` is a fresh bracket with a fresh history, so without this
     # every transform would silently erase everything that came before it.
     carry_history(new, bracket)
     return new
+
+
+def _league_params(bracket: Bracket, participants: list[Participant]) -> dict[str, Any]:
+    """The ``generate_league`` arguments that rebuild this league for ``participants``.
+
+    One place for every regenerate path (``reseed``, ``with_participants``, the ``with_*``
+    transforms), so an option added to leagues cannot be kept by one path and dropped by another.
+    """
+    from .tiebreakers.standings import deserialize_tiebreakers
+
+    cfg = bracket.config
+    rosters: list[list[Any]] = cfg.get("divisions") or []
+    divisions: int | list[list[Any]] = len(rosters) if rosters else 1
+    if cfg.get("explicit_divisions"):
+        # The organizer chose these, so a rebuild keeps them rather than re-dealing by seed.
+        # A dropped entrant leaves their division; a new one has no division to join.
+        ids = {p.id for p in participants}
+        listed = {pid for roster in rosters for pid in roster}
+        unplaced = [p.id for p in participants if p.id not in listed]
+        if unplaced:
+            raise ValidationError(
+                f"This league's divisions were chosen by hand, so {unplaced!r} has none. "
+                f"Regenerate it with generate_league(..., divisions=[...]) naming theirs."
+            )
+        divisions = [[pid for pid in roster if pid in ids] for roster in rosters]
+    tb_specs = cfg.get("tiebreakers")
+    params: dict[str, Any] = {
+        "divisions": divisions,
+        "double": bool(cfg.get("double", False)),
+        "best_of": int(cfg.get("best_of", 1)),
+        "points": PointsSystem.coerce(cfg.get("points_system")),
+        "cross_division": cfg.get("cross_division"),
+        "tiebreakers": deserialize_tiebreakers(tb_specs, participants) if tb_specs else None,
+        "intra_division": bool(cfg.get("intra_division", True)),
+    }
+    if cfg.get("manual_schedule"):
+        # Regenerating from config would silently replace a TO-supplied schedule with a generated
+        # one. Nothing has been played (every caller guards that), so the board still *is* that
+        # schedule: recover it and hand it back, letting the rebuild change only what it names.
+        # (reseed relabels seeds, and hence a snake division assignment, not fixtures.)
+        params["fixtures"] = _recover_fixtures(bracket)
+        params["double"] = False
+        params["cross_division"] = None
+    return params
 
 
 def _reject_manual(bracket: Bracket, transform: str) -> None:
