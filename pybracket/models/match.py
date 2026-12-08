@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._copy import copy_flat, copy_stats, remember
 from .enums import AdvancementType, BracketSide, ByeCredit, MatchStatus
 from .game import Game
 
@@ -41,3 +43,11 @@ class Match:
         w1 = sum(1 for g in self.games if g.winner_id == p1)
         w2 = sum(1 for g in self.games if g.winner_id == p2)
         return (w1, w2)
+
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Match:
+        # See models/_copy.py: copy what this model owns, share only immutable values.
+        new = copy.copy(self)
+        new.metadata = copy_flat(self.metadata)
+        new.games = [g.__deepcopy__(memo) for g in self.games]
+        new.stats = copy_stats(self.stats)
+        return remember(memo, self, new)

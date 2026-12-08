@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
+
+from ._copy import copy_flat, remember
 
 __all__ = ["Participant"]
 
@@ -19,3 +22,9 @@ class Participant:
     # round 5" is a fact about a round that does not exist yet, so no Match can carry it. The flag
     # only stops *future* pairings — everything else the policy did is materialized into the
     # matches, so standings keep re-deriving from the board. See WITHDRAWAL_DESIGN.md.
+
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Participant:
+        # See models/_copy.py: copy what this model owns, share only immutable values.
+        new = copy.copy(self)
+        new.stats = copy_flat(self.stats)
+        return remember(memo, self, new)

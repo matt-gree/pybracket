@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
+
+from ._copy import copy_flat, copy_stats, remember
 
 __all__ = ["Game"]
 
@@ -22,3 +25,10 @@ class Game:
     # Blessed channel the ranking engine reads: {stat_name: {participant_id: value}}.
     metadata: dict[str, Any] = field(default_factory=dict)
     # Caller's per-game scratch (timestamps, raw scores, …). The engine never reads it.
+
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Game:
+        # See models/_copy.py: copy what this model owns, share only immutable values.
+        new = copy.copy(self)
+        new.stats = copy_stats(self.stats)
+        new.metadata = copy_flat(self.metadata)
+        return remember(memo, self, new)
