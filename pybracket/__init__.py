@@ -134,6 +134,7 @@ from .tournament import (
     withdraw_participant,
     withdrawal_changes_advancement,
 )
+from .tournament_placement import tournament_placements
 from .utils import (
     SCHEMA_VERSION,
     bracket_from_dict,
@@ -210,6 +211,7 @@ __all__ = [
     "revert_phase",
     "advance_phase",
     "phase_results",
+    "tournament_placements",
     "phase_is_complete",
     "is_phase_draftable",
     "dependent_phases",
