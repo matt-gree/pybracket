@@ -196,13 +196,15 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
     fmt=st.sampled_from(sorted(BUILDERS)),
     n=st.integers(min_value=3, max_value=9),
     seed=st.integers(min_value=0, max_value=2**32 - 1),
-    best_of=st.sampled_from([1, 3]),
+    series=st.sampled_from([None, pb.Series(3), pb.Series(3, play_all=True)]),
 )
-def test_random_commands_keep_every_invariant(fmt: str, n: int, seed: int, best_of: int) -> None:
+def test_random_commands_keep_every_invariant(
+    fmt: str, n: int, seed: int, series: pb.Series | None
+) -> None:
     rng = random.Random(seed)
     b = BUILDERS[fmt](n)
-    if best_of > 1:
-        b = pb.set_best_of(b, best_of)
+    if series is not None:
+        b = pb.set_best_of(b, series)
     pb.check_invariants(b)
     for _ in range(40):
         before = _snapshot(b)

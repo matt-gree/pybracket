@@ -19,9 +19,11 @@ from .events import carry_history, record
 from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.cross_division import CrossDivision
-from .models.enums import BracketState, ByeCredit, PairingMethod
+from .models.enums import BracketSide, BracketState, ByeCredit, PairingMethod
+from .models.match import Match
 from .models.participant import Participant
 from .models.points import PointsSystem
+from .models.series import Series, apply_series, side_of
 from .utils.validation import validate_participants
 
 __all__ = [
@@ -319,48 +321,117 @@ def add_participant(
 
 def set_best_of(
     bracket: Bracket,
-    best_of: int,
-    round_overrides: dict[int, int] | None = None,
+    best_of: int | Series,
+    round_overrides: dict[int, int | Series] | None = None,
     audit: Audit | None = None,
+    *,
+    side_overrides: dict[tuple[BracketSide | str, int], int | Series] | None = None,
 ) -> Bracket:
-    """Set best-of globally and/or per round. Only before the affected rounds begin.
+    """Set how matches are played — globally, per round, or per stage — before they start.
 
-    ``best_of`` must be positive. An even best_of (a series that can end level) is allowed only
-    where draws are enabled, since a level even series settles as a match draw.
+    Each value is a best-of number or a :class:`~pybracket.Series`, which adds a fixed-length
+    series (``play_all``) and a planned label per game (``games``, e.g. the ruleset each game of
+    a three-mode best-of-3 uses).
+
+    - ``best_of``: every match not named by an override.
+    - ``round_overrides``: ``{round_number: value}``, every side's round of that number.
+    - ``side_overrides``: ``{(side, round_number): value}`` for one side's round, so a double
+      elimination's grand final can be best-of-5 without touching winners round 1. A negative
+      round counts back from that side's last round: ``(BracketSide.WINNERS, -1)`` is the winners
+      final, ``(BracketSide.GRAND_FINAL, 1)`` the grand final, ``("losers", -2)`` the losers
+      semifinal. Sides may be given by value (``"winners"``) for callers working from JSON.
+
+    The most specific wins: side override, then round override, then ``best_of``. The setting is
+    kept in the bracket's config, so Swiss rounds paired later are played the same way.
+
+    Refused for any match whose series would change after it has begun (a result or a game is
+    in). An even length (a series that can end level) is allowed only where draws are enabled,
+    since a level series settles as a match draw.
     """
-    for value in [best_of, *(round_overrides or {}).values()]:
-        if value < 1:
-            raise ValidationError("best_of must be a positive integer.")
-        if value % 2 == 0 and not _draws_allowed(bracket):
-            raise ValidationError(
-                "An even best_of is only allowed when draws are enabled (a level series draws)."
-            )
-
-    started: set[int] = {
-        m.round_number for m in bracket.matches if m.advancement_type in PLAYED_RESULTS
+    default = Series.coerce(best_of)
+    rounds = {int(n): Series.coerce(v) for n, v in (round_overrides or {}).items()}
+    sides = {
+        (side, number): Series.coerce(v)
+        for (side, number), v in (
+            (_resolve_stage(bracket, key), value) for key, value in (side_overrides or {}).items()
+        )
     }
+    for series in [default, *rounds.values(), *sides.values()]:
+        _validate_series(bracket, series)
+
+    def assigned(m: Match) -> Series:
+        return sides.get((m.bracket_side, m.round_number)) or rounds.get(m.round_number) or default
 
     if bracket.state is not BracketState.DRAFT:
-        if round_overrides is None and started:
+        changed = [
+            m.id
+            for m in bracket.matches
+            if (m.advancement_type in PLAYED_RESULTS or m.games)
+            and _series_of(m) != assigned(m)
+        ]
+        if changed:
             raise BracketStateError(
-                "Cannot change best-of globally after matches have been played."
+                f"Matches {changed} have already begun; their series cannot change. Override "
+                f"only rounds that have not started."
             )
-        if round_overrides is not None:
-            conflict = started & set(round_overrides)
-            if conflict:
-                raise BracketStateError(
-                    f"Rounds {sorted(conflict)} have already begun; cannot change best-of."
-                )
 
     b = copy.deepcopy(bracket)
-    overrides = round_overrides or {}
     for m in b.matches:
-        m.best_of = overrides.get(m.round_number, best_of)
+        apply_series(m, assigned(m))
     for r in b.rounds:
-        if r.number in overrides:
-            r.best_of = overrides[r.number]
-    record(b, "set_best_of", data={"best_of": best_of}, audit=audit)
+        override = sides.get((r.bracket_side, r.number)) or rounds.get(r.number)
+        if override is not None:
+            r.best_of = override.best_of
+    b.config["series"] = {
+        "default": default.to_spec(),
+        "rounds": [[n, s.to_spec()] for n, s in sorted(rounds.items())],
+        "sides": [[side.value, n, s.to_spec()] for (side, n), s in sides.items()],
+    }
+    data: dict[str, Any] = {"best_of": default.best_of}
+    if rounds or sides or default != Series(default.best_of):
+        data["series"] = b.config["series"]
+    record(b, "set_best_of", data=data, audit=audit)
     return b
+
+
+def _series_of(m: Match) -> Series:
+    return Series(best_of=m.best_of, play_all=m.play_all, games=tuple(m.game_plan))
+
+
+def _validate_series(bracket: Bracket, series: Series) -> None:
+    if series.best_of < 1:
+        raise ValidationError("best_of must be a positive integer.")
+    if series.best_of % 2 == 0 and not _draws_allowed(bracket):
+        raise ValidationError(
+            "An even best_of is only allowed when draws are enabled (a level series draws)."
+        )
+    if len(series.games) > series.best_of:
+        raise ValidationError(
+            f"{len(series.games)} planned games do not fit a best-of-{series.best_of}."
+        )
+
+
+def _resolve_stage(bracket: Bracket, key: tuple[BracketSide | str, int]) -> tuple[BracketSide, int]:
+    """Turn ``(side, round)`` into a concrete round, counting a negative round from the end."""
+    try:
+        side_value, number = key
+        side = side_of(side_value)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            f"side_overrides keys are (side, round_number) pairs, got {key!r}."
+        ) from exc
+    numbers = {m.round_number for m in bracket.matches if m.bracket_side is side}
+    if bracket.format == "swiss" and side is BracketSide.WINNERS:
+        numbers |= set(range(1, int(bracket.config.get("rounds", 0)) + 1))
+    if not numbers:
+        raise ValidationError(f"This bracket has no {side.value} rounds.")
+    resolved = max(numbers) + 1 + number if number < 0 else number
+    if resolved not in numbers:
+        raise ValidationError(
+            f"No {side.value} round {number} (this bracket has {side.value} rounds "
+            f"{min(numbers)} to {max(numbers)})."
+        )
+    return side, resolved
 
 
 def rename_participant(

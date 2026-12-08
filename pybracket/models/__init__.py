@@ -20,6 +20,7 @@ from .participant import Participant
 from .placement import Placement
 from .points import PointsSystem
 from .round import Round
+from .series import Series
 from .standing import Standing
 from .tournament import (
     ALL_PLACES,
@@ -52,6 +53,7 @@ __all__ = [
     "Placement",
     "PointsSystem",
     "Round",
+    "Series",
     "Standing",
     # Multi-stage
     "ALL_PLACES",

@@ -37,6 +37,7 @@ from ..models.match import Match
 from ..models.participant import Participant
 from ..models.points import PointsSystem
 from ..models.round import Round
+from ..models.series import apply_series, series_for
 from ..naming.round_names import swiss_round_name
 from ..pairing.buchholz import buchholz_fold_pairings
 from ..pairing.dutch import dutch_pairings
@@ -103,6 +104,18 @@ def _bye_recipients(matches: list[Match]) -> set[Any]:
         for m in matches
         if m.status is MatchStatus.BYE and m.winner_id is not None
     }
+
+
+def _apply_stored_series(b: Bracket, round_number: int) -> None:
+    """Play a freshly paired round the way ``set_best_of`` said, if it said anything."""
+    for m in b.matches:
+        if m.round_number == round_number:
+            series = series_for(b.config, m)
+            if series is not None:
+                apply_series(m, series)
+                for r in b.rounds:
+                    if r.number == round_number:
+                        r.best_of = series.best_of if series.best_of > 1 else None
 
 
 def _build_round(
@@ -332,6 +345,7 @@ def _advance_round_unrecorded(
         b.matches, b.rounds, id_gen, current_round + 1, pairings, bye_id, total_rounds,
         awarded=awarded,
     )
+    _apply_stored_series(b, current_round + 1)
     settle_initial(b)
     return b
 
@@ -389,6 +403,7 @@ def _manual_round_unrecorded(
         b.matches, b.rounds, id_gen, current_round + 1, list(pairings), None, total_rounds,
         awarded=awarded,
     )
+    _apply_stored_series(b, current_round + 1)
     settle_initial(b)
     return b
 

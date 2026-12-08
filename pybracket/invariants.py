@@ -139,9 +139,11 @@ def _other(m: Match, pid: Any) -> Any:
 
 
 def _check_games(m: Match, out: list[str]) -> None:
+    where = f"Match {m.id}"
+    if len(m.game_plan) > m.best_of:
+        out.append(f"{where}: {len(m.game_plan)} planned games in a best-of-{m.best_of}.")
     if not m.games:
         return
-    where = f"Match {m.id}"
     numbers = [g.number for g in m.games]
     if numbers != list(range(1, len(numbers) + 1)):
         out.append(f"{where}: games are numbered {numbers}, not 1..{len(numbers)}.")

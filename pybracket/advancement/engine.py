@@ -460,6 +460,10 @@ def report_game(
     (``best_of // 2 + 1``), the match is settled and advanced exactly as ``report_result``
     would — the advancement is simply deferred until the series is decided. Until then the
     match stays READY for the next game.
+
+    A ``play_all`` match (a fixed-length series, see :class:`~pybracket.Series`) ignores the
+    clinch: it stays READY until all ``best_of`` games are in, then goes to whoever won more.
+    The game being played is ``match.game_plan[len(match.games)]`` when a plan was set.
     """
     _require_not_draft(bracket)
 
@@ -499,15 +503,17 @@ def report_game(
 
     w1, w2 = m.series_score
     clinch = m.best_of // 2 + 1
-    if w1 >= clinch or w2 >= clinch:
-        series_winner = m.participant1_id if w1 >= clinch else m.participant2_id
+    clinched = not m.play_all and (w1 >= clinch or w2 >= clinch)
+    if clinched or (len(m.games) >= m.best_of and w1 != w2):
+        # A best-of series ends at the clinch; a play-all series only after its last game.
+        series_winner = m.participant1_id if w1 > w2 else m.participant2_id
         series_loser = (
             m.participant2_id if series_winner == m.participant1_id else m.participant1_id
         )
         _settle_match_outcome(b, m, series_winner, series_loser, AdvancementType.RESULT, matches)
     elif len(m.games) >= m.best_of:
-        # An even best-of ended level. A standings match with draws enabled is a match draw;
-        # otherwise the series must produce a winner (use an odd best_of or add a decider).
+        # The series ended level (an even length). A standings match with draws enabled is a
+        # match draw; otherwise the series must produce a winner (an odd length, or a decider).
         if not _draws_allowed(b):
             raise InvalidResultError(
                 f"Match {match_id} series is level after {m.best_of} games and draws are not "

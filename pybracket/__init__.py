@@ -74,6 +74,7 @@ from .models import (
     Qualification,
     Ranked,
     Round,
+    Series,
     SlotRef,
     Standing,
     SwissEditPolicy,
@@ -178,6 +179,7 @@ __all__ = [
     "Placement",
     "PointsSystem",
     "Round",
+    "Series",
     "Standing",
     # Generation
     "generate_single_elim",

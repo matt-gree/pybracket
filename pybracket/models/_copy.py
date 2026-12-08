@@ -28,7 +28,7 @@ import copy
 from typing import Any, TypeVar
 from uuid import UUID
 
-__all__ = ["copy_flat", "copy_stats", "remember"]
+__all__ = ["copy_flat", "copy_list", "copy_stats", "remember"]
 
 _IMMUTABLE = (int, float, str, bool, type(None), UUID)
 
@@ -43,6 +43,15 @@ def copy_flat(d: dict[Any, Any]) -> dict[Any, Any]:
         if not isinstance(k, _IMMUTABLE) or not isinstance(v, _IMMUTABLE):
             return copy.deepcopy(d)
     return dict(d)
+
+
+def copy_list(values: list[Any]) -> list[Any]:
+    """Copy a list of immutable scalars cheaply; anything nested takes the real deep copy."""
+    if not values:
+        return []
+    if all(isinstance(v, _IMMUTABLE) for v in values):
+        return list(values)
+    return copy.deepcopy(values)
 
 
 def copy_stats(s: dict[str, dict[Any, float]]) -> dict[str, dict[Any, float]]:

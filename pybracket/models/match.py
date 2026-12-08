@@ -4,7 +4,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._copy import copy_flat, copy_stats, remember
+from ._copy import copy_flat, copy_list, copy_stats, remember
 from .enums import AdvancementType, BracketSide, ByeCredit, MatchStatus
 from .game import Game
 
@@ -36,6 +36,9 @@ class Match:
     # False: a best-of series ends once a side has won more than half (best_of // 2 + 1).
     # True: a fixed-length series, every one of the best_of games is played, and the side with
     # more game wins takes the match (a level series is a draw, where draws are enabled).
+    game_plan: list[Any] = field(default_factory=list)
+    # What each game is planned to be, as opaque caller labels (a ruleset id, "stars_off"):
+    # game_plan[i] is game i + 1. Set with best_of via a Series; the library never reads it.
     bye_credit: ByeCredit | None = None
     # Set only on *awarded* byes (requested half-point byes, late-entry credit): what this
     # bye scores for its recipient. None = structural bye, scored by the format's default.
@@ -54,4 +57,5 @@ class Match:
         new.metadata = copy_flat(self.metadata)
         new.games = [g.__deepcopy__(memo) for g in self.games]
         new.stats = copy_stats(self.stats)
+        new.game_plan = copy_list(self.game_plan)
         return remember(memo, self, new)

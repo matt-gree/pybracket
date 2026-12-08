@@ -199,6 +199,7 @@ def _match_to_dict(m: Match) -> dict[str, Any]:
         "stats": _stats_to_dict(m.stats),
         **({"bye_credit": m.bye_credit.value} if m.bye_credit is not None else {}),
         **({"play_all": True} if m.play_all else {}),
+        **({"game_plan": list(m.game_plan)} if m.game_plan else {}),
     }
 
 
@@ -223,6 +224,7 @@ def _match_from_dict(d: dict[str, Any]) -> Match:
         games=[_game_from_dict(g) for g in d.get("games", [])],
         stats=_stats_from_dict(d.get("stats", {})),
         play_all=bool(d.get("play_all", False)),
+        game_plan=list(d.get("game_plan", [])),
     )
 
 
