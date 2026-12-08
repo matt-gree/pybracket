@@ -134,3 +134,23 @@ def test_unwind_grand_final_reopens_not_needed_reset() -> None:
     # The grand final itself is replayable.
     assert pb.get_match(new, gf.id).status is MatchStatus.READY
     assert not pb.is_complete(new)
+
+
+def test_unwinding_upstream_clears_a_series_under_way_downstream() -> None:
+    """Found by the property suite: the downstream match kept games won by the removed player."""
+    b = pb.set_best_of(pb.generate_single_elim(make_participants(4)), 3)
+    semis = pb.get_ready_matches(b)
+    for m in semis:
+        b = pb.report_result(b, m.id, m.participant1_id)
+    final = pb.get_ready_matches(b)[0]
+    b = pb.report_game(b, final.id, final.participant1_id, metadata={"game_id": 77})
+
+    feeder = next(
+        m for m in b.matches if m.id in {x.id for x in semis} and m.winner_id == final.participant1_id
+    )
+    b, signals = pb.unwind_result(b, feeder.id)
+
+    reopened = pb.get_match(b, final.id)
+    assert reopened.games == []
+    assert final.id in [s.match_id for s in signals]
+    pb.check_invariants(b)

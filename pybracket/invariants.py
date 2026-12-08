@@ -1,0 +1,271 @@
+"""Structural checks that every valid bracket passes, whatever happened to it.
+
+``check_invariants`` is the safety net a caller runs before it stores a bracket: if an operation
+ever returns a corrupt board (a winner who never reached the next match, a READY match with an
+empty slot, a schedule that has someone playing twice in one round), the check refuses it and
+the stored version stays as it was. The copy every operation makes protects the *input*; it
+cannot catch an operation that returns normally with a wrong result. This can.
+
+It reads the board only, never the history, and costs a few percent of one operation (one pass
+over the matches plus the feeder graph), so it is cheap enough to run on every write.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from .advancement.engine import PLAYED_RESULTS, REAL_RESULTS, is_complete
+from .errors import InvariantError
+from .models.bracket import Bracket
+from .models.enums import AdvancementType, BracketSide, BracketState, MatchStatus
+from .models.match import Match
+
+__all__ = ["bracket_violations", "check_invariants"]
+
+_SETTLED = (MatchStatus.COMPLETED, MatchStatus.BYE)
+_STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
+
+
+def check_invariants(bracket: Bracket) -> None:
+    """Raise :class:`~pybracket.InvariantError` listing every violation, or return ``None``."""
+    problems = bracket_violations(bracket)
+    if problems:
+        raise InvariantError(problems)
+
+
+def bracket_violations(bracket: Bracket) -> list[str]:
+    """Every structural rule the bracket breaks, as readable sentences. Empty when it is valid."""
+    out: list[str] = []
+    _check_ids(bracket, out)
+    if out:
+        return out  # the rest index by id; duplicate ids would only produce noise
+    by_id = {m.id: m for m in bracket.matches}
+    _check_rounds(bracket, by_id, out)
+    for m in bracket.matches:
+        _check_match(bracket, m, by_id, out)
+    _check_feeders(bracket, by_id, out)
+    _check_one_match_per_round(bracket, out)
+    _check_state(bracket, out)
+    _check_history(bracket, out)
+    _check_divisions(bracket, out)
+    return out
+
+
+def _check_ids(bracket: Bracket, out: list[str]) -> None:
+    for kind, ids in (
+        ("participant", [p.id for p in bracket.participants]),
+        ("match", [m.id for m in bracket.matches]),
+    ):
+        dupes = sorted((i for i, n in Counter(ids).items() if n > 1), key=repr)
+        if dupes:
+            out.append(f"Duplicate {kind} ids: {dupes}.")
+
+
+def _check_rounds(bracket: Bracket, by_id: dict[int, Match], out: list[str]) -> None:
+    placed: Counter[int] = Counter()
+    for r in bracket.rounds:
+        for mid in r.match_ids:
+            placed[mid] += 1
+            if mid not in by_id:
+                out.append(f"Round {r.number} ({r.bracket_side.value}) lists missing match {mid}.")
+    for mid, n in placed.items():
+        if n > 1:
+            out.append(f"Match {mid} is listed in {n} rounds.")
+
+
+def _check_match(bracket: Bracket, m: Match, by_id: dict[int, Match], out: list[str]) -> None:
+    known = {p.id for p in bracket.participants}
+    where = f"Match {m.id}"
+    slots = (m.participant1_id, m.participant2_id)
+
+    for pointer, name in ((m.next_winner_match_id, "winner"), (m.next_loser_match_id, "loser")):
+        if pointer is not None and (pointer not in by_id or pointer == m.id):
+            out.append(f"{where}: next_{name}_match_id {pointer} names no other match.")
+    for pid in slots:
+        if pid is not None and pid not in known:
+            out.append(f"{where}: {pid!r} is not a participant of this bracket.")
+    if slots[0] is not None and slots[0] == slots[1]:
+        out.append(f"{where}: {slots[0]!r} is in both slots.")
+
+    status, adv = m.status, m.advancement_type
+    if status is MatchStatus.COMPLETED:
+        if adv not in PLAYED_RESULTS:
+            out.append(f"{where}: COMPLETED but advancement_type is {adv}.")
+        elif adv is AdvancementType.DRAW:
+            if m.winner_id is not None or m.loser_id is not None:
+                out.append(f"{where}: a draw has a winner or loser.")
+        else:
+            if m.winner_id is None or m.winner_id not in slots:
+                out.append(f"{where}: winner {m.winner_id!r} is not in the match.")
+            elif m.loser_id is not None and m.loser_id != _other(m, m.winner_id):
+                out.append(f"{where}: loser {m.loser_id!r} is not the winner's opponent.")
+    elif status is MatchStatus.BYE:
+        if adv is not AdvancementType.BYE:
+            out.append(f"{where}: BYE but advancement_type is {adv}.")
+        if m.winner_id is not None and m.winner_id not in slots:
+            out.append(f"{where}: bye winner {m.winner_id!r} is not in the match.")
+        if m.loser_id is not None:
+            out.append(f"{where}: a bye has a loser.")
+    else:
+        if m.winner_id is not None or m.loser_id is not None or adv is not None:
+            out.append(f"{where}: {status.value} but carries a result.")
+        if status is MatchStatus.READY and None in slots:
+            out.append(f"{where}: READY with an empty slot.")
+        if status is MatchStatus.PENDING_CHOICE and bracket.format != "gauntlet":
+            out.append(f"{where}: PENDING_CHOICE outside a gauntlet.")
+
+    _check_games(m, out)
+
+    if status in _SETTLED:
+        withdrawn = {p.id for p in bracket.participants if p.withdrawn}
+        for value, pointer, name in (
+            (m.winner_id, m.next_winner_match_id, "winner"),
+            (m.loser_id, m.next_loser_match_id, "loser"),
+        ):
+            if value is None or pointer is None or pointer not in by_id:
+                continue
+            if value in withdrawn:
+                continue  # substitute() hands a leaver's next slot to their replacement
+            target = by_id[pointer]
+            if value not in (target.participant1_id, target.participant2_id):
+                out.append(
+                    f"{where}: {name} {value!r} never reached match {pointer}."
+                )
+
+
+def _other(m: Match, pid: Any) -> Any:
+    return m.participant2_id if pid == m.participant1_id else m.participant1_id
+
+
+def _check_games(m: Match, out: list[str]) -> None:
+    if not m.games:
+        return
+    where = f"Match {m.id}"
+    numbers = [g.number for g in m.games]
+    if numbers != list(range(1, len(numbers) + 1)):
+        out.append(f"{where}: games are numbered {numbers}, not 1..{len(numbers)}.")
+    if len(m.games) > m.best_of:
+        out.append(f"{where}: {len(m.games)} games logged in a best-of-{m.best_of}.")
+    slots = (m.participant1_id, m.participant2_id)
+    for g in m.games:
+        if g.winner_id is not None and g.winner_id not in slots:
+            out.append(f"{where}: game {g.number} winner {g.winner_id!r} is not in the match.")
+    if m.status is MatchStatus.READY:
+        w1, w2 = m.series_score
+        decided = len(m.games) >= m.best_of or (
+            not m.play_all and max(w1, w2) >= m.best_of // 2 + 1
+        )
+        if decided:
+            out.append(f"{where}: the series is decided ({w1}-{w2}) but the match is READY.")
+
+
+def _check_feeders(bracket: Bracket, by_id: dict[int, Match], out: list[str]) -> None:
+    """Every occupant of a fed slot was delivered there by a feeder (or seated at generation).
+
+    The converse of the winner-reached-the-next-match check: a participant left behind in a slot
+    after an unwind cleared the result that put them there is exactly the corruption a copy cannot
+    catch.
+    """
+    withdrawn = {p.id for p in bracket.participants if p.withdrawn}
+    feeders: dict[int, list[Match]] = {}
+    for m in bracket.matches:
+        for pointer in (m.next_winner_match_id, m.next_loser_match_id):
+            if pointer in by_id:
+                feeders.setdefault(pointer, []).append(m)
+    for mid, sources in feeders.items():
+        target = by_id[mid]
+        if _is_reset(target):
+            continue
+        delivered: list[Any] = []
+        for s in sources:
+            if s.status not in _SETTLED:
+                continue
+            if s.next_winner_match_id == mid and s.winner_id is not None:
+                delivered.append(s.winner_id)
+            if s.next_loser_match_id == mid and s.loser_id is not None:
+                delivered.append(s.loser_id)
+        slots = (target.participant1_id, target.participant2_id)
+        seated = max(0, 2 - len(sources))  # slots filled at generation, not by a feeder
+        # A withdrawn participant delivered here may have been substituted: the replacement
+        # holds the slot they earned.
+        handed_over = sum(1 for pid in delivered if pid in withdrawn and pid not in slots)
+        unexplained = [pid for pid in slots if pid is not None and pid not in delivered]
+        if len(unexplained) > seated + handed_over:
+            out.append(
+                f"Match {mid}: {unexplained} sit in slots no settled feeder delivered them to."
+            )
+    reset = next((m for m in bracket.matches if _is_reset(m)), None)
+    if reset is not None and reset.status in (MatchStatus.READY, MatchStatus.COMPLETED):
+        first = next(
+            (
+                m
+                for m in bracket.matches
+                if m.bracket_side is BracketSide.GRAND_FINAL and m.round_number == 1
+            ),
+            None,
+        )
+        if first is None or first.status is not MatchStatus.COMPLETED:
+            out.append(f"Match {reset.id}: the reset is live but the first set is not complete.")
+
+
+def _is_reset(m: Match) -> bool:
+    return m.bracket_side is BracketSide.GRAND_FINAL and m.round_number == 2
+
+
+def _check_one_match_per_round(bracket: Bracket, out: list[str]) -> None:
+    """Nobody is scheduled twice in one round.
+
+    In an elimination bracket this holds for every match. In a standings format it is checked
+    for the matches still to be played: a substitute who returns takes over the leaver's
+    remaining fixtures, which can sit in a round where they already played one of their own.
+    """
+    elimination = bracket.format not in _STANDINGS_FORMATS
+    seen: dict[tuple[BracketSide, int], set[Any]] = {}
+    for m in bracket.matches:
+        if m.status is MatchStatus.NOT_NEEDED:
+            continue
+        if not elimination and m.status in _SETTLED:
+            continue
+        # A league's round is its matchweek (metadata wins, as in every league read-model).
+        number = int(m.metadata.get("matchweek", m.round_number))
+        taken = seen.setdefault((m.bracket_side, number), set())
+        for pid in (m.participant1_id, m.participant2_id):
+            if pid is None:
+                continue
+            if pid in taken:
+                out.append(
+                    f"{pid!r} plays twice in {m.bracket_side.value} round {number} "
+                    f"(match {m.id})."
+                )
+            taken.add(pid)
+
+
+def _check_state(bracket: Bracket, out: list[str]) -> None:
+    if bracket.state is BracketState.DRAFT:
+        played = [m.id for m in bracket.matches if m.advancement_type in REAL_RESULTS]
+        played += [m.id for m in bracket.matches if m.advancement_type is AdvancementType.DRAW]
+        if played:
+            out.append(f"A DRAFT bracket has results on matches {sorted(played)}.")
+        return
+    complete = is_complete(bracket)
+    if complete and bracket.state is not BracketState.COMPLETE:
+        out.append("Every match is settled but the bracket is not COMPLETE.")
+    if not complete and bracket.state is BracketState.COMPLETE:
+        out.append("The bracket is COMPLETE but a match is still to be played.")
+
+
+def _check_history(bracket: Bracket, out: list[str]) -> None:
+    seqs = [e.seq for e in bracket.events]
+    if seqs != list(range(1, len(seqs) + 1)):
+        out.append(f"History sequence numbers are {seqs}, not 1..{len(seqs)}.")
+
+
+def _check_divisions(bracket: Bracket, out: list[str]) -> None:
+    rosters = bracket.config.get("divisions") if bracket.format == "league" else None
+    if not rosters:
+        return
+    listed = [pid for roster in rosters for pid in roster]
+    ids = [p.id for p in bracket.participants]
+    if sorted(listed, key=repr) != sorted(ids, key=repr):
+        out.append("The division rosters do not list every participant exactly once.")

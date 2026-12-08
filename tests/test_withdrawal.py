@@ -909,6 +909,28 @@ def test_two_expunged_teams_can_each_be_reinstated() -> None:
     assert _board(three_first) == _board(lg)
 
 
+def test_reinstating_one_of_two_expunged_teams_holds_back_their_match() -> None:
+    """Found by check_invariants: reinstating 3 while 5 was still gone brought back 3 v 5 as a
+    READY fixture against a team not in the league. It now waits until 5 is back too."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    b, _ = pb.withdraw(b, 5, EXPUNGE)
+
+    three, _ = pb.reinstate(b, 3)
+    pb.check_invariants(three)
+    assert not any(5 in (m.participant1_id, m.participant2_id) for m in three.matches)
+    assert three.events[-1].data["deferred"]
+
+    both, _ = pb.reinstate(three, 5)
+    pb.check_invariants(both)
+    assert _board(both) == _board(lg)
+    assert both.events[-1].data["recovered"] == three.events[-1].data["deferred"]
+
+    # And it survives a save in between, as undo must.
+    reloaded, _ = pb.reinstate(pb.bracket_from_json(pb.bracket_to_json(three)), 5)
+    assert _board(reloaded) == _board(lg)
+
+
 # --------------------------------------------------------------------------------------
 # Multi-stage: the qualification leak, and the gate
 # --------------------------------------------------------------------------------------

@@ -32,6 +32,10 @@ class Match:
     # Per-game series log (empty when the match was reported with report_result).
     stats: dict[str, dict[Any, float]] = field(default_factory=dict)
     # Match-level stat contributions when no game log is kept: {stat_name: {participant_id: v}}.
+    play_all: bool = False
+    # False: a best-of series ends once a side has won more than half (best_of // 2 + 1).
+    # True: a fixed-length series, every one of the best_of games is played, and the side with
+    # more game wins takes the match (a level series is a draw, where draws are enabled).
     bye_credit: ByeCredit | None = None
     # Set only on *awarded* byes (requested half-point byes, late-entry credit): what this
     # bye scores for its recipient. None = structural bye, scored by the format's default.

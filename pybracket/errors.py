@@ -6,6 +6,7 @@ __all__ = [
     "MatchNotFoundError",
     "ParticipantNotFoundError",
     "InvalidResultError",
+    "InvariantError",
     "ReseedError",
     "SwissRoundIncompleteError",
     "ValidationError",
@@ -42,3 +43,15 @@ class SwissRoundIncompleteError(PybracketError):
 
 class ValidationError(PybracketError):
     """Input validation failure (duplicate ids, bad seeds, empty field, etc.)."""
+
+
+class InvariantError(PybracketError):
+    """A bracket breaks a structural rule (see ``check_invariants``). ``problems`` lists each one.
+
+    Raised by a check, never by an operation: it means a bracket is corrupt, so the caller should
+    refuse to store it and keep the version it had.
+    """
+
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = list(problems)
+        super().__init__("; ".join(self.problems))

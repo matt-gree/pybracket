@@ -198,6 +198,7 @@ def _match_to_dict(m: Match) -> dict[str, Any]:
         "games": [_game_to_dict(g) for g in m.games],
         "stats": _stats_to_dict(m.stats),
         **({"bye_credit": m.bye_credit.value} if m.bye_credit is not None else {}),
+        **({"play_all": True} if m.play_all else {}),
     }
 
 
@@ -221,6 +222,7 @@ def _match_from_dict(d: dict[str, Any]) -> Match:
         metadata=dict(d.get("metadata", {})),
         games=[_game_from_dict(g) for g in d.get("games", [])],
         stats=_stats_from_dict(d.get("stats", {})),
+        play_all=bool(d.get("play_all", False)),
     )
 
 

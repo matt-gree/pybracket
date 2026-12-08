@@ -180,6 +180,7 @@ def test_with_fixtures_appends_after_final_matchweek() -> None:
 
 
 def _check_invariants(b: pb.Bracket) -> None:
+    pb.check_invariants(b)
     data = pb.bracket_to_dict(b)
     again = pb.bracket_to_dict(pb.bracket_from_dict(data))
     assert again == data, "serialization round-trip must be lossless"

@@ -186,8 +186,11 @@ def _snapshot(bracket: Bracket, pid: Any, matches: list[Match]) -> dict[str, Any
     }
 
 
-def _restore(b: Bracket, snap: dict[str, Any]) -> None:
-    """Put a snapshot's participant and matches back, in their original board order.
+def _restore(b: Bracket, snap: dict[str, Any], match_dicts: list[dict[str, Any]]) -> None:
+    """Put a snapshot's participant and ``match_dicts`` back, in their original board order.
+
+    ``match_dicts`` is the part of the snapshot whose opponents are on the board, plus matches
+    against this participant held back by earlier reinstatements (``_reinstate_expunged``).
 
     Nothing resets ``withdrawn`` here, because expunge never sets it: the flag exists to stop
     future pairings, and a participant who is not on the board cannot be paired. The snapshot is
@@ -198,7 +201,7 @@ def _restore(b: Bracket, snap: dict[str, Any]) -> None:
     b.participants.append(p)
     b.participants.sort(key=lambda x: x.seed)
 
-    restored = [_match_from_dict(d) for d in snap["matches"]]
+    restored = [_match_from_dict(d) for d in match_dicts]
     b.matches.extend(restored)
     b.matches.sort(key=lambda m: m.id)
 
@@ -642,18 +645,63 @@ def _reinstate_expunged(
             f"again. Reinstating would add them a second time."
         )
 
+    # Two overlapping expunges both removed the match between them, but only the first snapshot
+    # holds it. Restore a match only once both of its players are back: until then it would be a
+    # live fixture against somebody who is not in the competition. The one held back here is
+    # picked up from this snapshot when the other player is reinstated (`_held_for`).
+    on_board = {p.id for p in bracket.participants} | {pid}
+    own = [d for d in snapshot["matches"] if _names_only(d, on_board)]
+    deferred = [d["id"] for d in snapshot["matches"] if not _names_only(d, on_board)]
+    held = [d for d in _held_for(bracket, pid) if d["id"] not in {x["id"] for x in own}]
+
     b = copy.deepcopy(bracket)
-    _restore(b, snapshot)
+    _restore(b, snapshot, own + held)
     _recompute(b, compute_occupant_counts(b))
     record(
         b,
         "reinstate",
         target=pid,
-        data={"policy": WithdrawalPolicy.EXPUNGE.value, "matches": list(data["matches"])},
+        data={
+            "policy": WithdrawalPolicy.EXPUNGE.value,
+            "matches": list(data["matches"]),
+            **({"deferred": deferred} if deferred else {}),
+            **({"recovered": [d["id"] for d in held]} if held else {}),
+        },
         audit=audit,
     )
     # No signals: an UnwindSignal reports data the library discarded, and restoring discards none.
     return b, []
+
+
+def _names_only(match_dict: dict[str, Any], ids: set[Any]) -> bool:
+    """True when every participant a serialized match names is in ``ids``."""
+    named = (match_dict.get("participant1_id"), match_dict.get("participant2_id"))
+    return all(x is None or x in ids for x in named)
+
+
+def _held_for(bracket: Bracket, pid: Any) -> list[dict[str, Any]]:
+    """Matches against ``pid`` that another participant's reinstatement held back.
+
+    When two expunged participants met, the match sits in whichever snapshot was taken first. If
+    that participant came back first, the match stayed out (its opponent was still gone); it is
+    on the board in neither snapshot's view until ``pid`` returns, and this finds it. Read from
+    each reinstated participant's latest expunge, since an earlier one is superseded.
+    """
+    latest: dict[Any, dict[str, Any]] = {}
+    for e in bracket.events:
+        if e.op == "withdraw" and e.data.get("policy") == WithdrawalPolicy.EXPUNGE.value:
+            latest[e.target] = e.data
+    present = {p.id for p in bracket.participants}
+    on_board = {m.id for m in bracket.matches}
+    out: list[dict[str, Any]] = []
+    for other, data in latest.items():
+        if other == pid or other not in present:
+            continue
+        for d in (data.get("snapshot") or {}).get("matches", []):
+            names_pid = pid in (d.get("participant1_id"), d.get("participant2_id"))
+            if d["id"] not in on_board and names_pid and _names_only(d, present | {pid}):
+                out.append(d)
+    return out
 
 
 def reinstate(

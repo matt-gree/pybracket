@@ -20,6 +20,7 @@ from .advancement import (
 from .errors import (
     BracketStateError,
     InvalidResultError,
+    InvariantError,
     MatchNotFoundError,
     ParticipantNotFoundError,
     PybracketError,
@@ -48,6 +49,7 @@ from .formats import (
     unwind_swiss_result,
     with_fixtures,
 )
+from .invariants import bracket_violations, check_invariants
 from .models import (
     ALL_PLACES,
     EACH_GROUP,
@@ -278,6 +280,9 @@ __all__ = [
     "OpponentMatchWinPercentage",
     "GameWinPercentage",
     "OpponentGameWinPercentage",
+    # Safety checks
+    "check_invariants",
+    "bracket_violations",
     # Utilities
     "SCHEMA_VERSION",
     "next_power_of_2",
@@ -296,6 +301,7 @@ __all__ = [
     "MatchNotFoundError",
     "ParticipantNotFoundError",
     "InvalidResultError",
+    "InvariantError",
     "ReseedError",
     "SwissRoundIncompleteError",
     "ValidationError",

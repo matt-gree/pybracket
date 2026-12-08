@@ -700,6 +700,13 @@ def _unwind_match_cascade(
                 cleared = True
             if cleared and target.status in (MatchStatus.COMPLETED, MatchStatus.BYE):
                 queue.append(target_id)
+            elif cleared and target.games and not _is_reset_match(target):
+                # A series under way downstream loses a player, so the games already logged
+                # were played by someone who no longer belongs in this match. They go, and the
+                # caller hears about it the same way as for a cleared result.
+                signals.append(UnwindSignal(match_id=target.id, metadata=dict(target.metadata)))
+                target.games.clear()
+                target.stats = {}
             elif cleared and _is_reset_match(target):
                 target.status = MatchStatus.PENDING
                 target.winner_id = None
