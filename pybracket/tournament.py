@@ -590,7 +590,7 @@ def generate_tournament(
         seen.add(spec.id)
         built.append(phase)
 
-    t = Tournament(phases=built, participants=list(participants), config={})
+    t = Tournament(phases=built, participants=copy.deepcopy(list(participants)), config={})
     record(t, "generate_tournament", data={"phases": ids}, audit=audit)
     return t
 

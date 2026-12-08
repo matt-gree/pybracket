@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Any, Literal
 
 from ..advancement.engine import settle_initial
@@ -50,7 +51,7 @@ def _build_single_gauntlet(
     bracket = Bracket(
         format="gauntlet",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config={"style": "single", "opponent_choice": False, "choice_scope": "round"},
@@ -206,7 +207,7 @@ def _finalize_dual(
     bracket = Bracket(
         format="gauntlet",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config={

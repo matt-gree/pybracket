@@ -397,7 +397,7 @@ def generate_league(
     bracket = Bracket(
         format="league",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config=config,

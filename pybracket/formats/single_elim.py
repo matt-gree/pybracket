@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Any, cast
 
 from ..advancement.engine import settle_initial
@@ -113,7 +114,7 @@ def build_single_elim(
     bracket = Bracket(
         format="single_elim",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config=cfg,
@@ -308,7 +309,7 @@ def _build_bye_rounds_single_elim(
     bracket = Bracket(
         format="single_elim",
         state=BracketState.PUBLISHED,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config=config,

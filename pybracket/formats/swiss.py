@@ -195,7 +195,7 @@ def generate_swiss(
     bracket = Bracket(
         format="swiss",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=round_list,
         config=config,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from ..advancement.engine import settle_initial
@@ -109,7 +110,7 @@ def generate_round_robin(
     bracket = Bracket(
         format="round_robin",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config=config,

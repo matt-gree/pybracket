@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from ..advancement.engine import compute_occupant_counts, settle_initial
@@ -333,7 +334,7 @@ def _finalize(
     bracket = Bracket(
         format="double_elim",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config=cfg,
