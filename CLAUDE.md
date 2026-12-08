@@ -44,6 +44,9 @@ Roughly bottom-up:
 - **invariants.py** — `check_invariants` / `bracket_violations`: the structural checks a caller
   runs before storing a bracket. `tests/test_invariants.py` runs random command sequences on every
   format against them.
+- **changes.py** — `bracket_changes` / `tournament_changes`: what an operation changed, by
+  comparing the two versions (so no op reports its own writes, and none can forget to). The rows a
+  database caller upserts, deletes and pushes, plus the new events.
 
 Supporting: `seeding/` (snake pools, byes), `naming/` (round names), `utils/` (serialization,
 validation, math). `reference-brackets-manager/` is a vendored reference implementation — read
@@ -119,12 +122,22 @@ for logic, do not modify.
   *serialized*, not deep-copied: the caller owns persistence, so undo must survive a save. **The
   trap: `_coerce_bracket_stat_ids` walks `bracket.matches` on load, never `bracket.events`** — so
   anything parking board state in an event must re-coerce stat ids itself or restore string keys.
+- **`seq`, not `len(events)`, numbers the history.** A board can be saved without its history
+  (`include_events=False`) and loaded with some of it or none, so `bracket.events` may be partial.
+  `record` numbers from `seq`; anything that reads the history must expect gaps. Only `reinstate`
+  reads it today, and it asks for the `withdraw`/`reinstate` entries when they are missing.
+- **Errors carry a `code` and a `kind`** (`not_found`/`conflict`/`invalid`/`internal`). A new
+  error class needs both, and a unique code; `tests/test_storage_contract.py` checks. The library
+  never names an HTTP status.
 - **Serialized payloads are versioned.** `bracket_to_dict` / `tournament_to_dict` stamp
   `schema_version` (`utils/serialization.py`). Bump `SCHEMA_VERSION` whenever a change would make
   an older stored payload load *wrong* — a renamed or removed key, or a changed meaning — and not
   for a purely additive key. An absent stamp means a pre-versioning payload (== v1); a *newer*
   stamp raises rather than silently misreading. The caller owns persistence, so they inherit
-  every change to this shape: it is not ours to break quietly.
+  every change to this shape: it is not ours to break quietly. `tests/fixtures/v<N>/` holds a
+  stored payload per format; they must load, and while `N` is current, re-save byte-for-byte
+  (3 stays 3, never 3.0). Regenerate them (`python -m tests.fixtures.make_golden`) only for an
+  additive change; on a bump, keep the old directory for the migration to read.
 
 ## Non-goals (deliberate; don't "fix" these)
 

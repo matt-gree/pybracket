@@ -241,6 +241,25 @@ wanted, which would need the same kind of snapshot `EXPUNGE` does.
 Events serialize with the bracket. Pre-release, so **no `SCHEMA_VERSION` bump** — `events` is
 additive and an old payload loads as an empty history, which is exactly right.
 
+### Saving the board without its history
+
+A database caller keeps each event as its own row, so the board it rewrites on every result
+should not carry the whole history too: in a 20-team home-and-away season the history is 28% of
+the payload by the last matchweek, and every save rewrites all of it.
+`bracket_to_dict(b, include_events=False)` leaves it out.
+
+That needs one thing the log alone could not give: **`Bracket.seq`**, the latest entry's number,
+stored on the board. `record` numbers the next entry from it (`len(events) + 1` would restart at 1
+on a board loaded without its history), `carry_history` carries it across a regenerate, and a
+phase build resets it with the events. A payload from before `seq` takes it from its last event,
+so the key is additive. It doubles as the row's optimistic-lock version.
+
+So `events` may now be **partial**: all of the history, some of it, or none. The invariant is
+that seqs rise and stay within `1..seq`. Only `reinstate` reads the history (the `withdraw`
+entries, plus `reinstate` entries to see which are still open), so it alone needs entries loaded
+back, via `bracket_from_dict(board, events=rows)`. When it finds no withdrawal and the history is
+partial, it says to load those entries, rather than claiming there is no withdrawal.
+
 ## Consequences to accept deliberately
 
 - **Bracket equality now includes history.** `Bracket` is a plain dataclass, so `==` compares all
@@ -248,9 +267,9 @@ additive and an old payload loads as an empty history, which is exactly right.
   then unwound result) stop being equal. No current test relies on the old behavior — the only
   whole-bracket equality assertions are round-trips, which still hold — but it is a real semantic
   change, not a free one.
-- **Growth.** A 20-team double round-robin is 380 matches ≈ 380 events, each a small dict. That is
-  nothing. No compaction or pruning in v1; a caller who does not want the history owns persistence
-  and can drop it.
+- **Growth.** A 20-team double round-robin is 380 matches ≈ 380 events, about 63 KB of a 224 KB
+  payload by season's end. Small in memory, but a database caller rewrites the board on every
+  result, so it saves the board without the history (above) and stores each event once.
 - **Always on, not opt-in.** A `config["audit"]` flag would make `reinstate` conditionally
   available, which is worse than the cost it saves.
 
@@ -269,9 +288,8 @@ additive and an old payload loads as an empty history, which is exactly right.
   flag would erase the fact that it ever happened. Consequence to build against: `withdraw` events
   need an already-reversed check that reads *forward* for a matching `reinstate`, rather than
   reading a flag on the event itself.
-- **`bracket_to_dict` always includes events.** Every stored payload carries its whole history. The
-  caller owns persistence and can strip it. A `bracket_to_dict(b, events=False)` is additive if
-  that ever chafes.
+- **`bracket_to_dict` includes events by default.** `include_events=False` leaves them out for a
+  caller that stores them as rows; `Bracket.seq` keeps the numbering (above).
 - **`Audit.at` is `str | int | float | None`, not `Any`.** A `datetime` would serialize only by
   being coerced to a string, so it would come back as a `str` and the bracket would stop
   round-tripping to itself. Narrowing the type moves the failure from `bracket_to_json` to the call

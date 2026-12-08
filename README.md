@@ -347,7 +347,7 @@ Who, when, and why are **yours** — the library never fills them in. It has no 
 library that stamped `now()` could not record a season that already happened, so `at` is whatever
 you pass (an ISO string, a unix int) and backfilling a 2019 season works like live play. `by` is
 an opaque id the library carries and never interprets — there are no roles and no permissions.
-The history serializes with the bracket.
+The history serializes with the bracket, or apart from it (see "Storing brackets in a database").
 
 A `Tournament` keeps its own log of phase-level acts, at a coarser grain — the tournament records
 the decision, the phase's bracket records the work it took:
@@ -504,13 +504,60 @@ same = pb.bracket_from_json(text)
 Before storing a bracket, `pb.check_invariants(bracket)` checks it is structurally sound —
 slots, statuses, results, every winner reaching the next match and every occupant explained by
 a feeder, nobody scheduled twice in a round, state, history, division rosters — and raises
-`pb.InvariantError` listing each problem. It costs a few percent of one operation, so run it on
-every write and keep the stored version if it fails.
+`pb.InvariantError` listing each problem. It takes about 1 ms on a 511-match double
+elimination, so run it on every write and keep the stored version if it fails.
 
 Every payload carries a `schema_version` (`pb.SCHEMA_VERSION`). You own persistence, so you
 inherit any change to this shape — the stamp is what lets you tell stored payloads apart. Loading
 a payload written by a *newer* pybracket raises rather than misreading it; an unstamped payload is
-read as v1.
+read as v1. Numbers keep their type (a points value of `3` reloads as `3`, not `3.0`), so a
+bracket re-saves to the same JSON it was loaded from. `tests/fixtures/v1/` holds a stored payload
+per format that every later version must still load.
+
+### Storing brackets in a database
+
+Each write is: load the board, run one operation, check it, save what changed. Three tools keep
+that cheap and exact.
+
+**Keep the history in its own table.** The history grows with every result (a 20-team
+home-and-away season's is over a quarter of the payload), and the board doesn't need it.
+`bracket.seq` is the latest entry's number, and it is saved with the board, so the next operation
+numbers its entry correctly with none of the history loaded. It also works as the row's version
+for optimistic locking.
+
+```python
+board = pb.bracket_to_dict(bracket, include_events=False)   # no "events"; "seq" kept
+bracket = pb.bracket_from_dict(board)                       # history not needed to play on
+new = pb.report_result(bracket, match_id, winner_id)
+new.events                                                  # just the entry this call made
+rows = [pb.event_to_dict(e) for e in new.events]            # one row each in your event table
+```
+
+Only `reinstate` reads the history, and it needs the `withdraw` and `reinstate` entries: load
+them with `pb.bracket_from_dict(board, events=rows)`. Without them it says so, rather than
+claiming there is no withdrawal. A tournament works the same way:
+`tournament_to_dict(t, include_events=False)`, then
+`tournament_from_dict(d, events=..., phase_events={(phase_id, group): rows})`.
+
+**Write only the rows that moved.** `pb.bracket_changes(old, new)` compares two versions: the
+matches and participants added, removed and changed, whether the rounds or the board's state or
+config changed, and the new history entries. It is right for every operation, including the ones
+that rebuild the bracket, and takes about 0.4 ms on 511 matches. `pb.tournament_changes` does the
+same per phase bracket, keyed by `(phase id, group)`.
+
+```python
+ch = pb.bracket_changes(old, new)
+upsert_match_rows(new, ch.matches_added + ch.matches_changed)
+delete_match_rows(ch.matches_removed)
+push_to_spectators(ch.matches_touched)
+```
+
+**Map errors without reading their messages.** Every `pb.PybracketError` has a stable `code`
+(`"match_not_found"`, `"bracket_state"`, ...), a `kind`, and `details` with the ids involved
+where the raise site names them. `kind` is one of `not_found`, `conflict` (the bracket's current
+state refuses the request: refresh and decide again), `invalid` or `internal` (a corrupt bracket,
+from `check_invariants`). The library knows nothing of HTTP; map `kind` to a status in one place.
+`error.to_dict()` is a response body as it stands. `ValidationError` is also a `ValueError`.
 
 ## Design
 
