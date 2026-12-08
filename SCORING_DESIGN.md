@@ -66,6 +66,26 @@ Series score and decisions:
 - A knockout (elimination) match must produce a winner; a level even-BO series there is a
   validation error (add a tiebreak game) — draws are only meaningful for standings formats.
 
+### Series beyond best-of (`Series`)
+
+`set_best_of` takes a `Series(best_of, play_all=False, games=())` anywhere it takes a number:
+
+- **`play_all`** — a fixed-length series. The clinch is ignored: all `best_of` games are played
+  and the side with more game wins takes the match. A Triple Play night is two sides playing a
+  nine-game match where every game counts. A level series follows the even-`best_of` rule
+  above (a draw where draws are enabled, refused otherwise). Stored as `Match.play_all`.
+- **`games`** — what each game is planned to be, as opaque labels (`Match.game_plan[i]` is game
+  `i + 1`): the ruleset each game of a three-mode best-of-3 uses, say. At most `best_of` of them.
+  The library carries them and never reads them, like metadata, but sets them by stage with the
+  length, so they live on the match rather than in caller scratch.
+
+Overrides target a round on every side (`round_overrides={n: ...}`) or one side's round
+(`side_overrides={(side, n): ...}`, a negative `n` counting back from that side's last round), so
+a double elimination's winners final and grand final can be best-of-3 without touching round 1.
+Most specific wins. The setting is kept in `config["series"]`, which is how Swiss rounds paired
+later, and a late entrant's fixtures, are played the same way. A match whose series would change
+after it began (a result or a game logged) is refused.
+
 ## 3. Stat contributions
 
 Per-game stats live on `Game.stats`; a match reported match-level can carry `Match.stats` (same

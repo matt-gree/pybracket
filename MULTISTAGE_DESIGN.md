@@ -451,3 +451,21 @@ set it via the phase `config` (`PhaseSpec("qual", "double_elim", config={"surviv
 downstream phase pulls the survivors with `top("qual", 4)`. Tests:
 `tests/formats/test_truncation.py` + `test_qualifier_bracket_to_final`. `gauntlet` truncation
 remains out of scope.
+
+## 17. One placement for the whole event
+
+Each phase ranks only its own entrants. `tournament_placements(t)` ranks everyone, once every
+phase is complete:
+
+- **Deeper phases first.** A phase's depth is one more than its deepest source, so the playoff
+  bracket's finishers come before anyone who went out in pools. Phases at the same depth (a gold
+  and a silver bracket drawn from the same pools) rank in declared order; `phase_order=` overrides.
+- **Within a phase, tiers by place in group.** With four pools, the four third-placed players
+  share a tier. A divisioned league's divisions are its groups. An elimination bracket's ties
+  ("Top 8") are one tier.
+- **Labels follow `get_placements`.** A tier's members take consecutive positions in seed order
+  and share a "Top N" label; a lone finisher gets an ordinal. `eliminated_in` names the phase,
+  and the round where the phase's placement knows it.
+
+Each participant is placed by the first (deepest) phase that ranks them. Anyone no phase ranks
+(expunged from a league) is left out.

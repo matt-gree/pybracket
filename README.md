@@ -115,6 +115,19 @@ bracket = pb.set_best_of(bracket, 3)
 bracket = pb.report_game(bracket, match_id, winner_id, stats={"runs": (7, 3)})
 pb.get_match(bracket, match_id).series_score   # -> (games_p1, games_p2)
 
+# A Series says more than a number: play every game (a fixed-length series), and what each
+# game is planned to be (opaque labels: the ruleset each game of a three-mode best-of-3 uses).
+bracket = pb.set_best_of(bracket, pb.Series(3, games=("stars_off", "stars_on", "big_balla")))
+night = pb.set_best_of(two_sides, pb.Series(9, play_all=True))   # all nine games count
+m = pb.get_match(bracket, match_id)
+m.game_plan[len(m.games)]                         # -> the next game's label
+
+# Best-of by stage: (side, round), a negative round counting from that side's end.
+de = pb.set_best_of(de, 1, side_overrides={
+    (pb.BracketSide.WINNERS, -1): 3,               # winners final
+    (pb.BracketSide.GRAND_FINAL, 1): 5,            # grand final
+})
+
 # Standings formats can carry points + draws (league, swiss, and round robin all take points=):
 rr = pb.generate_round_robin(players,
     points=pb.PointsSystem(win=3, draw=1, loss=0),
@@ -146,6 +159,26 @@ league = pb.with_cross_division(
 
 pb.division_standings(league, 0)   # one division's table; pb.get_standings(league) -> overall
 pb.league_schedule(league)         # matchweeks -> fixtures (home/away/division) for UIs
+```
+
+Divisions can be chosen rather than snake-dealt, and `intra_division=False` plays only across
+them. Two sides of three, each player meeting the other side's three, is Triple Play: nine
+games in three matchweeks.
+
+```python
+night = pb.generate_league(players,
+    divisions=[[1, 4, 6], [2, 3, 5]],                    # the organizer's sides
+    intra_division=False,                                # nobody plays their own side
+    cross_division=pb.CrossDivision(pairing="round_robin"))
+```
+
+A late entrant joins a started league or round robin with `add_participant`: they get a
+fixture against everyone they would have met, slotted into rounds nobody has played yet where
+both are free, then into rounds added at the end. Nothing already scheduled moves.
+
+```python
+league = pb.add_participant(league, pb.Participant(id=99, seed=9, name="Expansion FC"),
+                            division=1)   # default: the smallest division
 ```
 
 The schedule lives in match metadata (matchweek, home/away, venue) the TO can edit freely. A
@@ -219,6 +252,10 @@ Format options ride in `config` under the same keys the `generate_*` builders ta
 dicts) and is honored when the phase's brackets are built and ranked. One asymmetry: a league
 phase's divisions are its `groups=` — they label one shared bracket rather than splitting it —
 so write `pb.PhaseSpec("season", "league", groups=2)`, not `config={"divisions": 2}`.
+
+Once every phase is done, `pb.tournament_placements(t)` gives one final standing for the whole
+event: playoff finishers first in their bracket's order, then everyone who went out in pools,
+tiered by their place in their pool ("Top 12" for the four third-placed players).
 
 This generalizes to any chain — Swiss → top-cut, pools → pools → bracket, or the high/low
 merge where one pool seeds everyone and another cuts to its top-N (`pb.all_of("pools#0") +
@@ -463,6 +500,12 @@ same = pb.bracket_from_dict(data)        # round-trips with no data loss
 text = pb.bracket_to_json(bracket)
 same = pb.bracket_from_json(text)
 ```
+
+Before storing a bracket, `pb.check_invariants(bracket)` checks it is structurally sound —
+slots, statuses, results, every winner reaching the next match and every occupant explained by
+a feeder, nobody scheduled twice in a round, state, history, division rosters — and raises
+`pb.InvariantError` listing each problem. It costs a few percent of one operation, so run it on
+every write and keep the stored version if it fails.
 
 Every payload carries a `schema_version` (`pb.SCHEMA_VERSION`). You own persistence, so you
 inherit any change to this shape — the stamp is what lets you tell stored payloads apart. Loading

@@ -22,7 +22,8 @@ Roughly bottom-up:
 
 - **Models** (`pybracket/models/`) — plain dataclasses: `Bracket`, `Match`, `Game`,
   `Participant`, `Round`, `Standing`, `PointsSystem`, `CrossDivision`, and the multi-stage
-  `Tournament`/`Phase`/`SlotRef`/`Qualification`. Enums in `models/enums.py`.
+  `Tournament`/`Phase`/`SlotRef`/`Qualification`, and `Series` (best-of, play-all, planned
+  games). Enums in `models/enums.py`. Each model has its own `__deepcopy__` (`models/_copy.py`).
 - **Formats** (`pybracket/formats/`) — `generate_*` builders producing a fully-scheduled
   `Bracket`: single/double elim, round-robin, Swiss, gauntlet, and **league**.
 - **Advancement** (`pybracket/advancement/engine.py`) — the result engine: `report_result`,
@@ -34,9 +35,15 @@ Roughly bottom-up:
   `MiniLeague` as terminal cohort reorders.
 - **Multi-stage** (`pybracket/tournament.py`) — chains phases of heterogeneous formats with
   `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …).
+  `tournament_placement.py` ranks the whole event across phases.
 - **operations.py** — `reseed`, `with_participants` (reshape the field pre-play, any format),
-  `set_best_of`, `publish_bracket`, and the league `with_*` transforms. `reseed`/
-  `with_participants` share `_regenerate`, which preserves `state` and `truncated_to`.
+  `add_participant` (late entry: Swiss, round robin, league; the scheduling is
+  `formats/late_entry.py`), `set_best_of`, `publish_bracket`, and the league `with_*`
+  transforms. `reseed`/`with_participants` share `_regenerate`, which preserves `state` and
+  `truncated_to`; every league rebuild reads `_league_params`.
+- **invariants.py** — `check_invariants` / `bracket_violations`: the structural checks a caller
+  runs before storing a bracket. `tests/test_invariants.py` runs random command sequences on every
+  format against them.
 
 Supporting: `seeding/` (snake pools, byes), `naming/` (round names), `utils/` (serialization,
 validation, math). `reference-brackets-manager/` is a vendored reference implementation — read
@@ -48,7 +55,11 @@ for logic, do not modify.
 - **Game-agnostic: the library names no stat.** Callers own stat names (`"runs"`), aggregations,
   and tiebreaker priority order; the library owns the arithmetic and a few built-in derived
   inputs (wins, games_won/lost, draws, points).
-- **Immutable-ish** — `report_*` / `unwind_*` / transforms return a *new* `Bracket`.
+- **Immutable-ish** — `report_*` / `unwind_*` / transforms return a *new* `Bracket`. Every op
+  starts with `copy.deepcopy`, which runs each model's own `__deepcopy__`. **The trap: a new
+  mutable field on a model must be copied there**, or old and new brackets share it. Nothing in
+  the code will remind you; `tests/test_copy.py` walks both object graphs and will. `Event`s are
+  shared between versions on purpose: frozen, and never mutated once appended.
 - **The ranking engine never reads `Match`/`Game` metadata.** Metadata is caller scratch
   (including the league schedule: `matchweek`/`home_id`/`away_id`/`division`). The blessed
   channels the engine *does* read are `Match.stats` / `Game.stats` and `AdvancementType` — a
