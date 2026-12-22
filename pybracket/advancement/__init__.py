@@ -3,11 +3,6 @@ from __future__ import annotations
 from .engine import (
     MatchResult,
     UnwindSignal,
-    get_match,
-    get_participant,
-    get_ready_matches,
-    get_winner,
-    is_complete,
     report_choice,
     report_draw,
     report_game,
@@ -17,6 +12,13 @@ from .engine import (
     unwind_result,
 )
 from .placement import get_placements
+from .queries import (
+    get_match,
+    get_participant,
+    get_ready_matches,
+    get_winner,
+    is_complete,
+)
 
 __all__ = [
     "UnwindSignal",

@@ -11,12 +11,13 @@ See [README.md](README.md) for user-facing usage and [SPEC.md](SPEC.md) for the 
 The repo uses a local `.venv` (Python 3.10+). Dev install: `pip install -e ".[dev]"`.
 
 - Tests: `python -m pytest`
-- Lint: `python -m ruff check pybracket/ tests/`
+- Lint: `python -m ruff check pybracket/ tests/ benchmarks/ examples/`
 - Types: `python -m mypy pybracket/` — `--strict`; `files = ["pybracket"]` in pyproject
 
 - Speed: `python -m benchmarks.bench` (about a minute); `--json F` saves the numbers to compare
 
-Tests, lint and types must stay green. Tests live under `tests/`.
+Tests, lint and types must stay green. Tests live under `tests/`, which also runs `examples/` and
+the README quickstart.
 
 ## Architecture
 
@@ -27,23 +28,30 @@ Roughly bottom-up:
   `Tournament`/`Phase`/`SlotRef`/`Qualification`, and `Series` (best-of, play-all, planned
   games). Enums in `models/enums.py`. Each model has its own `__deepcopy__` (`models/_copy.py`).
 - **Formats** (`pybracket/formats/`) — `generate_*` builders producing a fully-scheduled
-  `Bracket`: single/double elim, round-robin, Swiss, gauntlet, and **league**.
+  `Bracket`: single/double elim, round-robin, Swiss, gauntlet, and **league**
+  (`league_transforms.py` has its `with_*` options). `registry.py` is **the one table of formats**:
+  `generate` by name, a phase's `config`, and the rebuilds behind `reseed` all build through it.
+  Options come from the generators' signatures, so a new parameter needs no second listing, but
+  its stored `config` key must either match its name or be in `_CONFIG_TO_ARGUMENT`.
 - **Advancement** (`pybracket/advancement/engine.py`) — the result engine: `report_result`,
   `report_results` (a batch), `report_game` (per-game best-of series), `report_draw`,
   `unwind_result`/`unwind_game`, bye
-  resolution, status recomputation. `placement.py` computes final placements.
+  resolution, status recomputation. `open_for_play` is how any bracket goes live. `queries.py`
+  answers questions about a board; `placement.py` computes final placements.
 - **Tiebreakers** (`pybracket/tiebreakers/`) — `StandingsContext` accumulates records/stats;
   `get_standings` ranks by a caller-owned chain: `AccumulatedTiebreaker` scalars (for/against/
   diff/count/avg over wins/games/draws/points/caller stats) then relational `HeadToHead`/
   `MiniLeague` as terminal cohort reorders.
-- **Multi-stage** (`pybracket/tournament.py`) — chains phases of heterogeneous formats with
-  `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …).
-  `tournament_placement.py` ranks the whole event across phases.
-- **operations.py** — `reseed`, `with_participants` (reshape the field pre-play, any format),
-  `add_participant` (late entry: Swiss, round robin, league; the scheduling is
-  `formats/late_entry.py`), `set_best_of`, `publish_bracket`, and the league `with_*`
-  transforms. `reseed`/`with_participants` share `_regenerate`, which preserves `state` and
-  `truncated_to`; every league rebuild reads `_league_params`.
+- **Multi-stage** (`pybracket/tournament/`) — chains phases of heterogeneous formats with
+  `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …). `wiring.py`: who
+  qualifies from where. `phases.py`: building, draft → publish. `corrections.py`: edits and
+  withdrawals once a later phase may depend on them. `placements.py`: one ranking for the event.
+- **operations.py** — who is in a bracket: `reseed`, `with_participants` (reshape the field
+  pre-play, any format), `add_participant` (late entry: Swiss, round robin, league; the scheduling
+  is `formats/late_entry.py`), `rename_participant`, `publish_bracket`.
+- **series.py** — `set_best_of`, and `carry_series`, which keeps it when a bracket is rebuilt.
+- **play.py**, **render.py** — `play_out` (a whole event in one call) and the text drawing behind
+  `print(bracket)`. When you debug a bracket, print it.
 - **invariants.py** — `check_invariants` / `bracket_violations`: the structural checks a caller
   runs before storing a bracket. `tests/test_invariants.py` runs random command sequences on every
   format against them.
@@ -92,8 +100,8 @@ for logic, do not modify.
   bracket's origin is always `phase_build`, never a `generate_*` — nobody called
   `generate_double_elim`; the tournament built the phase (`_stamp_origin`).
 - **A public op built out of other public ops must not record theirs** (same log). Call the
-  non-recording internal instead: `_report_result_unrecorded`, `_advance_round_unrecorded`,
-  `_unwind_result_unguarded`. This is what keeps `edit_swiss_result` one event carrying its
+  non-recording internal instead: `report_result_unrecorded`, `_advance_round_unrecorded`,
+  `unwind_result_unguarded`. This is what keeps `edit_swiss_result` one event carrying its
   `SwissEditPolicy`, rather than a bare `report_result` plus an `advance_swiss_round` nobody called.
 - **Withdrawal writes to the board, never to the ranking engine.** `Participant.withdrawn` is a
   blessed channel (forward-looking state — "do not pair this player in round 5" is a fact about a
@@ -112,7 +120,7 @@ for logic, do not modify.
   record — is continuity, served by NOT substituting: an id names an entry, not a person, so the
   new player takes over the entry's matches and its run stays live; `rename_participant`
   (operations.py) is the audited bookkeeping. Records never transfer between ids.
-  **The trap: three places rebuild a `Participant` field by field** — `_reseed` (tournament.py),
+  **The trap: three places rebuild a `Participant` field by field** — `_reseed` (tournament/phases.py),
   `_reseed_rebuild` (operations.py), `_participant_from_dict` — and each silently drops a field
   nobody named. `tests/test_withdrawal.py` pins all three.
 - **`EXPUNGE` is league/round-robin only, and its event carries a snapshot.** Those two formats
@@ -126,7 +134,7 @@ for logic, do not modify.
   trap: `_coerce_bracket_stat_ids` walks `bracket.matches` on load, never `bracket.events`** — so
   anything parking board state in an event must re-coerce stat ids itself or restore string keys.
 - **An operation copies the board once.** One made of many steps (a withdrawal's forfeits, a batch
-  of results) builds one `_Edit` (`advancement/engine.py`) on its copy, calls `report`/`unwind` per
+  of results) builds one `Edit` (`advancement/engine.py`) on its copy, calls `report`/`unwind` per
   step, then `finish`. Never loop over a function that returns a new bracket: a 64-player round
   robin withdrawal took 360 ms that way and takes 3 ms now. `finish` also runs the gauntlet's
   opponent-choice hooks, which recomputing statuses alone would skip.
@@ -134,6 +142,9 @@ for logic, do not modify.
   (`include_events=False`) and loaded with some of it or none, so `bracket.events` may be partial.
   `record` numbers from `seq`; anything that reads the history must expect gaps. Only `reinstate`
   reads it today, and it asks for the `withdraw`/`reinstate` entries when they are missing.
+- **Enums are accepted as their string values** at every public boundary, through
+  `Enum.coerce`, which raises naming the choices. Without it a wrong string is silently treated as
+  the default. New public functions taking an enum must call it.
 - **Errors carry a `code` and a `kind`** (`not_found`/`conflict`/`invalid`/`internal`). A new
   error class needs both, and a unique code; `tests/test_storage_contract.py` checks. The library
   never names an HTTP status.

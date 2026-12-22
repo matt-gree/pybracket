@@ -42,6 +42,17 @@ class Match:
     # Set only on *awarded* byes (requested half-point byes, late-entry credit): what this
     # bye scores for its recipient. None = structural bye, scored by the format's default.
 
+    def __repr__(self) -> str:
+        """One line with what matters: ``<Match 5: winners round 2, 1 vs 4, ready>``."""
+        p1, p2 = ("?" if p is None else repr(p) for p in (self.participant1_id, self.participant2_id))
+        if self.winner_id is not None and self.loser_id is not None:
+            who = f"{self.winner_id!r} beat {self.loser_id!r}"
+        else:
+            who = f"{p1} vs {p2}"
+        score = " {}-{}".format(*self.series_score) if self.games else ""
+        side = self.bracket_side.value.replace("_", " ")
+        return f"<Match {self.id}: {side} round {self.round_number}, {who}{score}, {self.status.value}>"
+
     @property
     def is_grand_final_reset(self) -> bool:
         """The second grand-final set, played only if the losers-bracket finalist wins the first."""

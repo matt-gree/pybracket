@@ -143,6 +143,15 @@ def run() -> dict[str, float]:
             lambda b=rr: pb.withdraw(b, 1, pb.WithdrawalPolicy.FORFEIT_REMAINING))
         row(f"reinstate round_robin/{n}", lambda b=gone: pb.reinstate(b, 1))
 
+    if hasattr(pb, "play_out"):
+        for name, b in {
+            "double_elim/16": pb.generate_double_elim(players(16)),
+            "round_robin/64": pb.generate_round_robin(players(64)),
+            "swiss/32": pb.generate_swiss(players(32)),
+        }.items():
+            row(f"play_out {name}", lambda b=b: pb.play_out(b))
+            row(f"render {name}", lambda b=b: pb.render(b))
+
     for name, gen in (("single_elim/256", pb.generate_single_elim),
                       ("double_elim/256", pb.generate_double_elim),
                       ("round_robin/32", pb.generate_round_robin)):

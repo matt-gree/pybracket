@@ -39,6 +39,7 @@ from .formats import (
     division_standings,
     double_elim_survivor_options,
     edit_swiss_result,
+    generate,
     generate_double_elim,
     generate_gauntlet,
     generate_league,
@@ -50,7 +51,11 @@ from .formats import (
     swiss_edit_impact,
     unwind_swiss_game,
     unwind_swiss_result,
+    with_best_of,
+    with_cross_division,
     with_fixtures,
+    with_home_away,
+    with_points,
 )
 from .invariants import bracket_violations, check_invariants
 from .models import (
@@ -83,25 +88,24 @@ from .models import (
     SwissEditPolicy,
     Tournament,
     WithdrawalPolicy,
+    players,
 )
 from .operations import (
     add_participant,
     publish_bracket,
     rename_participant,
     reseed,
-    set_best_of,
-    with_best_of,
-    with_cross_division,
-    with_home_away,
     with_participants,
-    with_points,
 )
+from .play import play_out
+from .render import render
 from .seeding import (
     ByeCompletion,
     ByeProfile,
     allowable_bye_options,
     complete_bye_rounds,
 )
+from .series import set_best_of
 from .tiebreakers import (
     AccumulatedTiebreaker,
     BuchholzTiebreaker,
@@ -133,11 +137,11 @@ from .tournament import (
     revert_phase,
     top,
     top_of_each_group,
+    tournament_placements,
     unwind_phase_result,
     withdraw_participant,
     withdrawal_changes_advancement,
 )
-from .tournament_placement import tournament_placements
 from .utils import (
     SCHEMA_VERSION,
     bracket_from_dict,
@@ -182,12 +186,14 @@ __all__ = [
     "SwissEditPolicy",
     "WithdrawalPolicy",
     "Participant",
+    "players",
     "Placement",
     "PointsSystem",
     "Round",
     "Series",
     "Standing",
     # Generation
+    "generate",
     "generate_single_elim",
     "generate_double_elim",
     "double_elim_survivor_options",
@@ -243,7 +249,10 @@ __all__ = [
     "unwind_result",
     "unwind_game",
     "UnwindSignal",
+    # Playing a whole event
+    "play_out",
     # Querying
+    "render",
     "get_ready_matches",
     "get_standings",
     "get_placements",

@@ -13,7 +13,6 @@ from ..models.match import Match
 from ..models.participant import Participant
 from ..models.round import Round
 from ..naming.round_names import single_elim_round_name
-from ..seeding.algorithms import assert_protected_seeds, seed_slots, standard_bracket_positions
 from ..seeding.byes import (
     ByeCompletion,
     ByeNode,
@@ -21,11 +20,17 @@ from ..seeding.byes import (
     build_bye_plan,
     complete_bye_rounds,
 )
-from ..utils.math import next_power_of_2
 from ..utils.validation import validate_participants
-from .base import IdGen, build_standard_bracket, make_match
+from .base import (
+    Arrange,
+    IdGen,
+    build_standard_bracket,
+    check_elim_options,
+    make_match,
+    seat_by_seed,
+)
 
-__all__ = ["generate_single_elim", "build_single_elim"]
+__all__ = ["generate_single_elim", "seat_single_elim", "build_single_elim"]
 
 
 def build_single_elim(
@@ -130,6 +135,8 @@ def generate_single_elim(
     bye_rounds: dict[int, int] | None = None,
     survivors: int | None = None,
     audit: Audit | None = None,
+    *,
+    state: BracketState | str = BracketState.PUBLISHED,
 ) -> Bracket:
     """Generate a single-elimination bracket.
 
@@ -153,45 +160,45 @@ def generate_single_elim(
     continuum. Use :func:`pybracket.allowable_bye_options` to discover the configurations a
     field size supports.
     """
-    validate_participants(participants)
-
-    if bye_rounds is not None:
-        if protected_seeds:
-            raise ValidationError(
-                "protected_seeds and bye_rounds cannot be combined; bye_rounds fully "
-                "determines the round structure."
-            )
-        if survivors is not None:
-            raise ValidationError(
-                "survivors (truncation) cannot be combined with bye_rounds."
-            )
-        bracket = _build_bye_rounds_single_elim(participants, bye_rounds, third_place_match)
-        record(bracket, "generate_single_elim", audit=audit)
-        return bracket
-
-    ordered = sorted(participants, key=lambda p: p.seed)
-    size = next_power_of_2(len(ordered))
-
-    if survivors is not None and protected_seeds:
-        raise ValidationError("survivors (truncation) cannot be combined with protected_seeds.")
-
-    if protected_seeds:
-        positions = standard_bracket_positions(size)
-        seed_at_slot: list[int | None] = [
-            pos if pos <= len(ordered) else None for pos in positions
-        ]
-        assert_protected_seeds(seed_at_slot, protected_seeds, size)
-
-    slots = seed_slots(ordered, size)
-    bracket = build_single_elim(
-        slots,
+    bracket = seat_single_elim(
         participants,
         third_place_match=third_place_match,
-        config={"protected_seeds": protected_seeds},
+        protected_seeds=protected_seeds,
+        bye_rounds=bye_rounds,
         survivors=survivors,
+        state=BracketState.coerce(state),
     )
     record(bracket, "generate_single_elim", audit=audit)
     return bracket
+
+
+def seat_single_elim(
+    participants: list[Participant],
+    *,
+    third_place_match: bool = False,
+    protected_seeds: int = 0,
+    bye_rounds: dict[int, int] | None = None,
+    survivors: int | None = None,
+    state: BracketState = BracketState.PUBLISHED,
+    arrange: Arrange | None = None,
+) -> Bracket:
+    """``generate_single_elim`` without the history entry, for a caller that records its own act.
+
+    ``arrange`` adjusts the seated slots. Custom byes seat strictly by seed and ignore it.
+    """
+    validate_participants(participants)
+    check_elim_options(protected_seeds, bye_rounds, survivors)
+    if bye_rounds is not None:
+        return _build_bye_rounds_single_elim(participants, bye_rounds, third_place_match, state)
+    ordered = sorted(participants, key=lambda p: p.seed)
+    return build_single_elim(
+        seat_by_seed(ordered, protected_seeds, arrange),
+        participants,
+        third_place_match=third_place_match,
+        state=state,
+        config={"protected_seeds": protected_seeds},
+        survivors=survivors,
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -244,6 +251,7 @@ def _build_bye_rounds_single_elim(
     participants: list[Participant],
     bye_rounds: dict[int, int],
     third_place_match: bool,
+    state: BracketState,
 ) -> Bracket:
     """Build a single-elim tree from a (possibly partial) per-seed bye configuration.
 
@@ -253,16 +261,20 @@ def _build_bye_rounds_single_elim(
     """
     ordered = sorted(participants, key=lambda p: p.seed)
     completion: ByeCompletion = complete_bye_rounds(len(ordered), bye_rounds)
-    config = _bye_config(third_place_match, completion)
+    config = {"third_place_match": third_place_match, **completion.to_config()}
 
     if max(completion.completed.values(), default=0) == 0:
         # No byes at all: identical to the standard power-of-two bracket.
-        slots = seed_slots(ordered, next_power_of_2(len(ordered)))
         return build_single_elim(
-            slots, participants, third_place_match=third_place_match, config=config
+            seat_by_seed(ordered),
+            participants,
+            third_place_match=third_place_match,
+            state=state,
+            config=config,
         )
 
-    by_seed = {p.seed: p for p in ordered}
+    # By rank, not seed number: seeds may have gaps where an entrant dropped out.
+    by_seed = dict(enumerate(ordered, start=1))
     plan = build_bye_plan(completion.completed)
     id_gen = IdGen()
     matches: list[Match] = []
@@ -308,7 +320,7 @@ def _build_bye_rounds_single_elim(
 
     bracket = Bracket(
         format="single_elim",
-        state=BracketState.PUBLISHED,
+        state=state,
         participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
@@ -316,17 +328,3 @@ def _build_bye_rounds_single_elim(
     )
     settle_initial(bracket)
     return bracket
-
-
-def _bye_config(third_place_match: bool, completion: ByeCompletion) -> dict[str, Any]:
-    """Config block recording the completed byes and what the engine added to the request."""
-    config: dict[str, Any] = {
-        "third_place_match": third_place_match,
-        "bye_rounds": dict(completion.completed),
-    }
-    if completion.added:
-        config["bye_rounds_requested"] = {
-            s: completion.requested.get(s, 0) for s in sorted(completion.requested)
-        }
-        config["bye_rounds_added"] = dict(completion.added)
-    return config

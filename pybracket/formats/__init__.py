@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from .base import BaseFormat
 from .double_elim import double_elim_survivor_options, generate_double_elim
 from .gauntlet import generate_gauntlet
 from .league import (
@@ -10,8 +9,15 @@ from .league import (
     generate_league,
     league_divisions,
     league_schedule,
-    with_fixtures,
 )
+from .league_transforms import (
+    with_best_of,
+    with_cross_division,
+    with_fixtures,
+    with_home_away,
+    with_points,
+)
+from .registry import generate
 from .round_robin import generate_round_robin
 from .single_elim import generate_single_elim
 from .swiss import (
@@ -25,7 +31,6 @@ from .swiss import (
 )
 
 __all__ = [
-    "BaseFormat",
     "Fixture",
     "Matchweek",
     "SwissEditImpact",
@@ -42,6 +47,11 @@ __all__ = [
     "league_divisions",
     "league_schedule",
     "with_fixtures",
+    "with_home_away",
+    "with_best_of",
+    "with_points",
+    "with_cross_division",
+    "generate",
     "generate_round_robin",
     "generate_single_elim",
     "generate_swiss",

@@ -8,7 +8,7 @@ from ..models.enums import STANDINGS_FORMATS, BracketSide, MatchStatus
 from ..models.match import Match
 from ..models.placement import Placement
 from ..naming.round_names import ordinal
-from .engine import get_winner
+from .queries import get_winner
 
 __all__ = ["get_placements"]
 

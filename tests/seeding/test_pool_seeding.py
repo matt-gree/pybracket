@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import pybracket as pb
 import pytest
 from pybracket.seeding.pool_seeding import (
-    _repair_first_round,
     pool_sizes,
     qualifier_seed_order,
     qualifier_slot_order,
+    repair_first_round,
     snake_pool_assignment,
 )
 
@@ -61,7 +62,7 @@ def test_repair_first_round_breaks_up_same_pool_collision() -> None:
     ranked_by_pool = [[p[0], p[1]], [p[2], p[3]], [p[4], p[5]]]
     pool_of = {part.id: i for i, pool in enumerate(ranked_by_pool) for part in pool}
     slots = [p[0], p[1], p[2], p[4], p[3], p[5]]  # match (p0, p1) is a pool-0 collision
-    _repair_first_round(slots, ranked_by_pool)
+    repair_first_round(slots, ranked_by_pool)
     for i in range(0, len(slots), 2):
         a, b = slots[i], slots[i + 1]
         if a is not None and b is not None:
@@ -97,7 +98,7 @@ def test_repair_first_round_fixes_a_two_pool_field() -> None:
     p = make_participants(4)
     ranked_by_pool = [[p[0], p[1]], [p[2], p[3]]]
     slots = [p[0], p[1], p[2], p[3]]  # (A1,A2) and (B1,B2) — both collisions
-    _repair_first_round(slots, ranked_by_pool)
+    repair_first_round(slots, ranked_by_pool)
     _assert_no_same_pool(slots, ranked_by_pool)
     assert {s.id for s in slots if s is not None} == {part.id for part in p}
 
@@ -106,7 +107,7 @@ def test_repair_first_round_fixes_a_larger_two_pool_field() -> None:
     p = make_participants(8)
     ranked_by_pool = [p[:4], p[4:]]
     slots = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]  # all four matches same-pool
-    _repair_first_round(slots, ranked_by_pool)
+    repair_first_round(slots, ranked_by_pool)
     _assert_no_same_pool(slots, ranked_by_pool)
     assert {s.id for s in slots if s is not None} == {part.id for part in p}
 
@@ -125,7 +126,7 @@ def test_repair_first_round_handles_ragged_pools() -> None:
     p = make_participants(6)
     ranked_by_pool = [[p[0], p[1], p[2]], [p[3], p[4], p[5]]]
     slots = [p[0], p[1], p[2], None, p[3], p[4], p[5], None]
-    _repair_first_round(slots, ranked_by_pool)
+    repair_first_round(slots, ranked_by_pool)
     _assert_no_same_pool(slots, ranked_by_pool)
     assert {s.id for s in slots if s is not None} == {part.id for part in p}
 
@@ -134,5 +135,42 @@ def test_repair_first_round_leaves_a_clean_draw_alone() -> None:
     p = make_participants(4)
     ranked_by_pool = [[p[0], p[1]], [p[2], p[3]]]
     slots = [p[0], p[2], p[1], p[3]]  # already fully cross-pool
-    _repair_first_round(slots, ranked_by_pool)
+    repair_first_round(slots, ranked_by_pool)
     assert slots == [p[0], p[2], p[1], p[3]]
+
+
+def _first_round(groups: int, advance: int, per_pool: int) -> list[tuple[str | None, str | None]]:
+    """First-round pairs as pool letter + finish ("A1"), better seeds winning every pool match."""
+    t = pb.generate_tournament(make_participants(groups * per_pool), [
+        pb.PhaseSpec("pools", "round_robin", groups=groups),
+        pb.PhaseSpec("cut", "single_elim",
+                     entrants=pb.Qualification(pb.top_of_each_group("pools", advance))),
+    ])
+    pools = t.phases[0]
+    pools.brackets = [pb.play_out(b) for b in pools.brackets]
+    label = {s.participant_id: f"{'ABCDEFGH'[i]}{rank}"
+             for i, b in enumerate(pools.brackets)
+             for rank, s in enumerate(pb.get_standings(b), start=1)}
+    cut = pb.advance_phase(t, "cut").phases[1].brackets[0]
+    return [(label.get(m.participant1_id), label.get(m.participant2_id))
+            for m in cut.matches if m.round_number == 1]
+
+
+class TestPoolsIntoABracket:
+    def test_two_pools_of_two_cross_over(self) -> None:
+        assert _first_round(2, 2, 4) == [("A1", "B2"), ("B1", "A2")]
+
+    def test_the_byes_go_to_the_pool_winners(self) -> None:
+        assert _first_round(2, 3, 4) == [("A1", None), ("A2", "B3"), ("B1", None), ("B2", "A3")]
+
+    @pytest.mark.parametrize("groups", [2, 3, 4, 5, 6, 8])
+    @pytest.mark.parametrize("advance", [1, 2, 3, 4])
+    def test_no_rematch_and_no_reward_for_finishing_lower(self, groups: int, advance: int) -> None:
+        pairs = _first_round(groups, advance, 5)
+        real = [(a, b) for a, b in pairs if a and b]
+        assert all(a[0] != b[0] for a, b in real)
+        byes = [int((a or b)[1]) for a, b in pairs if not (a and b)]
+        playing = [int(x[1]) for pair in real for x in pair]
+        assert max(byes, default=0) <= min(playing, default=9)
+        if advance > 1:
+            assert not any(a[1] == b[1] == "1" for a, b in real)

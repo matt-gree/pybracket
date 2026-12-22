@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from ._copy import copy_flat, remember, shallow
 
-__all__ = ["Participant"]
+__all__ = ["Participant", "players"]
 
 
 @dataclass
@@ -27,3 +28,12 @@ class Participant:
         new = shallow(self)
         new.stats = copy_flat(self.stats)
         return remember(memo, self, new)
+
+
+def players(names: Iterable[str]) -> list[Participant]:
+    """Participants from names, best seed first: ``players(["Peach", "Mario"])``.
+
+    Ids and seeds both count from 1. Build :class:`Participant` objects yourself when you have
+    ids of your own, which anything that saves its brackets should use.
+    """
+    return [Participant(id=i, seed=i, name=name) for i, name in enumerate(names, start=1)]

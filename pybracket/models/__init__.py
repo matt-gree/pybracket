@@ -16,7 +16,7 @@ from .enums import (
 )
 from .game import Game
 from .match import Match
-from .participant import Participant
+from .participant import Participant, players
 from .placement import Placement
 from .points import PointsSystem
 from .round import Round
@@ -50,6 +50,7 @@ __all__ = [
     "SwissEditPolicy",
     "WithdrawalPolicy",
     "Participant",
+    "players",
     "Placement",
     "PointsSystem",
     "Round",

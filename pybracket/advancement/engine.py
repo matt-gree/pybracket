@@ -25,8 +25,8 @@ from ..models.enums import (
 )
 from ..models.game import Game
 from ..models.match import Match
-from ..models.participant import Participant
 from ..models.points import PointsSystem
+from .queries import get_match, get_ready_matches, grand_final_matches, is_complete
 
 __all__ = [
     "UnwindSignal",
@@ -38,13 +38,10 @@ __all__ = [
     "report_choice",
     "unwind_result",
     "unwind_game",
-    "get_ready_matches",
-    "is_complete",
-    "get_winner",
-    "get_participant",
-    "get_match",
     "compute_occupant_counts",
     "settle_initial",
+    "open_for_play",
+    "draws_allowed",
     "REAL_RESULTS",
     "PLAYED_RESULTS",
 ]
@@ -169,7 +166,7 @@ def _refresh_status(m: Match, counts: dict[int, int]) -> None:
     m.status = MatchStatus.READY if playable else MatchStatus.PENDING
 
 
-def _recompute_statuses(bracket: Bracket, counts: dict[int, int]) -> None:
+def recompute_statuses(bracket: Bracket, counts: dict[int, int]) -> None:
     for m in bracket.matches:
         _refresh_status(m, counts)
     _refresh_state(bracket)
@@ -189,7 +186,18 @@ def settle_initial(bracket: Bracket) -> None:
     counts = compute_occupant_counts(bracket)
     matches = _index(bracket)
     _resolve_byes_forward(bracket, counts, matches, [m.id for m in bracket.matches])
-    _recompute_statuses(bracket, counts)
+    recompute_statuses(bracket, counts)
+
+
+def open_for_play(bracket: Bracket) -> None:
+    """Turn a built DRAFT into a live board (in place): the one way any bracket is published.
+
+    Settling alone would open a gauntlet semifinal before the top seed has chosen an opponent, so
+    the format's own frontier is set up here too.
+    """
+    bracket.state = BracketState.PUBLISHED
+    settle_initial(bracket)
+    _apply_format_hooks(bracket)
 
 
 def _has_format_hooks(bracket: Bracket) -> bool:
@@ -214,44 +222,23 @@ def _apply_format_hooks(bracket: Bracket) -> None:
 # --------------------------------------------------------------------------------------
 
 
-def get_match(bracket: Bracket, match_id: int) -> Match | None:
-    for m in bracket.matches:
-        if m.id == match_id:
-            return m
-    return None
-
-
-def get_participant(bracket: Bracket, participant_id: Any) -> Participant | None:
-    if participant_id is None:
-        return None
-    for p in bracket.participants:
-        if p.id == participant_id:
-            return p
-    return None
-
-
 def _require_match(bracket: Bracket, match_id: int) -> Match:
     m = get_match(bracket, match_id)
     if m is None:
-        raise MatchNotFoundError(f"No match with id {match_id}.", match_id=match_id)
+        raise _no_match(bracket, match_id)
     return m
+
+
+def _no_match(bracket: Bracket, match_id: Any) -> MatchNotFoundError:
+    ready = [str(m.id) for m in get_ready_matches(bracket)[:8]]
+    hint = f" Ready to play now: {', '.join(ready)}." if ready else ""
+    return MatchNotFoundError(f"No match with id {match_id}.{hint}", match_id=match_id)
 
 
 def _require_not_draft(bracket: Bracket) -> None:
     """A DRAFT bracket is still being configured; publish it before any play can happen."""
     if bracket.state is BracketState.DRAFT:
         raise BracketStateError("Start the tournament before reporting results.")
-
-
-def _grand_final_matches(bracket: Bracket) -> tuple[Match | None, Match | None]:
-    gf = reset = None
-    for m in bracket.matches:
-        if m.bracket_side is BracketSide.GRAND_FINAL:
-            if m.round_number == 1:
-                gf = m
-            elif m.round_number == 2:
-                reset = m
-    return gf, reset
 
 
 def _loser_bracket_final(matches: dict[int, Match]) -> Match | None:
@@ -263,12 +250,12 @@ def _loser_bracket_final(matches: dict[int, Match]) -> Match | None:
     return None
 
 
-class _Edit:
+class Edit:
     """Steps applied in place to one private copy of a bracket, settled together at the end.
 
     Copying the bracket and re-deriving the whole board cost far more than changing one match, so
     an operation made of many steps (a withdrawal's forfeits, a batch of results) does those two
-    once: build one ``_Edit`` on the copy, call ``report``/``draw``/``unwind`` per step, then
+    once: build one ``Edit`` on the copy, call ``report``/``draw``/``unwind`` per step, then
     ``finish``. Each step leaves the matches it reached up to date, so the next step sees them.
     """
 
@@ -280,7 +267,7 @@ class _Edit:
     def match(self, match_id: int) -> Match:
         m = self.matches.get(match_id)
         if m is None:
-            raise MatchNotFoundError(f"No match with id {match_id}.", match_id=match_id)
+            raise _no_match(self.b, match_id)
         return m
 
     def _settle(self, reached: list[int]) -> None:
@@ -292,7 +279,7 @@ class _Edit:
             self.counts = compute_occupant_counts(self.b)
 
     def finish(self) -> Bracket:
-        _recompute_statuses(self.b, self.counts)
+        recompute_statuses(self.b, self.counts)
         _apply_format_hooks(self.b)
         return self.b
 
@@ -300,17 +287,18 @@ class _Edit:
         self,
         match_id: int,
         winner_id: Any,
-        advancement_type: AdvancementType = AdvancementType.RESULT,
+        advancement_type: AdvancementType | str = AdvancementType.RESULT,
         metadata: dict[str, Any] | None = None,
         stats: dict[str, Any] | None = None,
     ) -> Match:
         """Validate and record one match-level result, and advance it."""
+        advancement_type = AdvancementType.coerce(advancement_type)
         if advancement_type not in REAL_RESULTS:
             raise InvalidResultError(
                 "advancement_type must be RESULT, FORFEIT, or WALKOVER for report_result()."
             )
         m = self.match(match_id)
-        _require_playable(m)
+        _require_playable(m, self.matches)
         _require_no_game_log(m)
         loser_id = _loser_to(m, winner_id)
         _attach(m, metadata, stats)
@@ -340,7 +328,7 @@ class _Edit:
 
     def _settle_reset(self, first_set: Match) -> None:
         """The first grand-final set is decided: open the reset match, or close it."""
-        _, reset = _grand_final_matches(self.b)
+        _, reset = grand_final_matches(self.b)
         if reset is None:
             return
         lb_final = _loser_bracket_final(self.matches)
@@ -356,6 +344,64 @@ class _Edit:
             # reset match exists in the structure but is never required. It is not a bye —
             # no participant advances through it; it simply closes.
             reset.status = MatchStatus.NOT_NEEDED
+
+    def game(
+        self,
+        m: Match,
+        winner_id: Any,
+        stats: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Log one game of a series, and settle the match if that game decided it."""
+        _require_playable(m, self.matches, "series is already decided; unwind it first")
+        loser_id = _loser_to(m, winner_id)
+        m.games.append(
+            Game(
+                number=len(m.games) + 1,
+                winner_id=winner_id,
+                loser_id=loser_id,
+                stats=_normalize_stats(stats, m.participant1_id, m.participant2_id),
+                metadata=dict(metadata) if metadata else {},
+            )
+        )
+        w1, w2 = m.series_score
+        clinched = not m.play_all and max(w1, w2) >= m.best_of // 2 + 1
+        if clinched or (len(m.games) >= m.best_of and w1 != w2):
+            # A best-of series ends at the clinch; a play-all series only after its last game.
+            ahead, behind = m.participant1_id, m.participant2_id
+            if w2 > w1:
+                ahead, behind = behind, ahead
+            self.decide(m, ahead, behind, AdvancementType.RESULT)
+        elif len(m.games) >= m.best_of:
+            # The series ended level (an even length). A standings match with draws enabled is a
+            # match draw; otherwise the series must produce a winner (an odd length, or a decider).
+            if not draws_allowed(self.b):
+                raise InvalidResultError(
+                    f"Match {m.id} series is level after {m.best_of} games and draws are not "
+                    "enabled; use an odd best_of or enable draws."
+                )
+            self.draw(m)
+
+    def report_draw(
+        self,
+        match_id: int,
+        metadata: dict[str, Any] | None = None,
+        stats: dict[str, Any] | None = None,
+    ) -> Match:
+        """Validate and record one match-level draw."""
+        if not draws_allowed(self.b):
+            raise InvalidResultError(
+                "Draws are not enabled: set a PointsSystem(draws_allowed=True) or "
+                "config['draws_allowed']=True on a standings-format bracket."
+            )
+        m = self.match(match_id)
+        _require_playable(m, self.matches)
+        _require_no_game_log(m)
+        if m.participant1_id is None or m.participant2_id is None:
+            raise InvalidResultError(f"Match {match_id} needs two participants to draw.")
+        _attach(m, metadata, stats)
+        self.draw(m)
+        return m
 
     def draw(self, m: Match) -> None:
         """Mark a match a draw: it completes, and nobody advances."""
@@ -391,7 +437,11 @@ class _Edit:
         return signals
 
 
-def _require_playable(m: Match, already: str = "is already completed; unwind_result() it first") -> None:
+def _require_playable(
+    m: Match,
+    matches: dict[int, Match],
+    already: str = "is already completed; unwind_result() it first",
+) -> None:
     """Raise unless a result can be reported on this match right now."""
     if m.status is MatchStatus.READY:
         return
@@ -401,7 +451,16 @@ def _require_playable(m: Match, already: str = "is already completed; unwind_res
         raise BracketStateError(
             f"Match {m.id} is awaiting an opponent choice; call report_choice() first."
         )
-    raise BracketStateError(f"Match {m.id} is not ready to be played (status: {m.status.value}).")
+    waiting = [
+        str(x.id)
+        for x in matches.values()
+        if m.id in (x.next_winner_match_id, x.next_loser_match_id)
+        and x.status in (MatchStatus.PENDING, MatchStatus.READY, MatchStatus.PENDING_CHOICE)
+    ]
+    why = f"; it is waiting on match {' and match '.join(waiting)}" if waiting else ""
+    raise BracketStateError(
+        f"Match {m.id} is not ready to be played (status: {m.status.value}){why}."
+    )
 
 
 def _require_no_game_log(m: Match) -> None:
@@ -415,7 +474,8 @@ def _loser_to(m: Match, winner_id: Any) -> Any:
     """The other side of the match, or raise if ``winner_id`` is not playing in it."""
     if winner_id is None or winner_id not in (m.participant1_id, m.participant2_id):
         raise InvalidResultError(
-            f"winner_id {winner_id!r} is not a participant in match {m.id}."
+            f"winner_id {winner_id!r} is not a participant in match {m.id}, which is "
+            f"{m.participant1_id!r} vs {m.participant2_id!r}. Pass the winner's participant id."
         )
     return m.participant2_id if winner_id == m.participant1_id else m.participant1_id
 
@@ -449,11 +509,11 @@ def _normalize_stats(
     return out
 
 
-def _report_result_unrecorded(
+def report_result_unrecorded(
     bracket: Bracket,
     match_id: int,
     winner_id: Any,
-    advancement_type: AdvancementType = AdvancementType.RESULT,
+    advancement_type: AdvancementType | str = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
 ) -> Bracket:
@@ -462,10 +522,10 @@ def _report_result_unrecorded(
     The Swiss edit family re-reports a corrected result as one step of a larger operation the
     caller actually asked for (``edit_swiss_result`` with a policy). Recording ``report_result``
     there would claim an act nobody performed and bury the policy that did the interesting damage.
-    Same split as ``_unwind_result_unguarded``, for the same reason.
+    Same split as ``unwind_result_unguarded``, for the same reason.
     """
     _require_not_draft(bracket)
-    edit = _Edit(copy.deepcopy(bracket))
+    edit = Edit(copy.deepcopy(bracket))
     edit.report(match_id, winner_id, advancement_type, metadata, stats)
     return edit.finish()
 
@@ -474,7 +534,7 @@ def report_result(
     bracket: Bracket,
     match_id: int,
     winner_id: Any,
-    advancement_type: AdvancementType = AdvancementType.RESULT,
+    advancement_type: AdvancementType | str = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     audit: Audit | None = None,
@@ -488,10 +548,10 @@ def report_result(
     ``metadata`` is scratch stored on the *match*; ``audit`` is who/when/why for the *act*, and
     lands in the bracket's history. See AUDIT_LOG_DESIGN.md.
     """
-    b = _report_result_unrecorded(
+    b = report_result_unrecorded(
         bracket, match_id, winner_id, advancement_type, metadata, stats
     )
-    _record_result(b, _require_match(b, match_id), audit)
+    record_result(b, _require_match(b, match_id), audit)
     return b
 
 
@@ -516,14 +576,14 @@ def report_results(bracket: Bracket, results: Iterable[MatchResult]) -> Bracket:
     result is refused the call raises, and none of them are applied.
     """
     _require_not_draft(bracket)
-    edit = _Edit(copy.deepcopy(bracket))
+    edit = Edit(copy.deepcopy(bracket))
     for r in results:
         m = edit.report(r.match_id, r.winner_id, r.advancement_type, r.metadata, r.stats)
-        _record_result(edit.b, m, r.audit)
+        record_result(edit.b, m, r.audit)
     return edit.finish()
 
 
-def _record_result(b: Bracket, m: Match, audit: Audit | None) -> None:
+def record_result(b: Bracket, m: Match, audit: Audit | None = None) -> None:
     assert m.advancement_type is not None  # just reported
     record(
         b,
@@ -560,54 +620,25 @@ def report_game(
     """
     _require_not_draft(bracket)
 
-    b = copy.deepcopy(bracket)
-    m = _require_match(b, match_id)
-    _require_playable(m, "series is already decided; unwind it first")
-    loser_id = _loser_to(m, winner_id)
-    m.games.append(
-        Game(
-            number=len(m.games) + 1,
-            winner_id=winner_id,
-            loser_id=loser_id,
-            stats=_normalize_stats(stats, m.participant1_id, m.participant2_id),
-            metadata=dict(metadata) if metadata else {},
-        )
-    )
-
-    w1, w2 = m.series_score
-    clinch = m.best_of // 2 + 1
-    clinched = not m.play_all and (w1 >= clinch or w2 >= clinch)
-    if clinched or (len(m.games) >= m.best_of and w1 != w2):
-        # A best-of series ends at the clinch; a play-all series only after its last game.
-        series_winner = m.participant1_id if w1 > w2 else m.participant2_id
-        series_loser = (
-            m.participant2_id if series_winner == m.participant1_id else m.participant1_id
-        )
-        edit = _Edit(b)
-        edit.decide(m, series_winner, series_loser, AdvancementType.RESULT)
-        edit.finish()
-    elif len(m.games) >= m.best_of:
-        # The series ended level (an even length). A standings match with draws enabled is a
-        # match draw; otherwise the series must produce a winner (an odd length, or a decider).
-        if not _draws_allowed(b):
-            raise InvalidResultError(
-                f"Match {match_id} series is level after {m.best_of} games and draws are not "
-                "enabled; use an odd best_of or enable draws."
-            )
-        edit = _Edit(b)
-        edit.draw(m)
-        edit.finish()
-    record(
-        b,
-        "report_game",
-        target=match_id,
-        data={"game_number": len(m.games), "winner_id": winner_id, "decided": m.winner_id},
-        audit=audit,
-    )
+    edit = Edit(copy.deepcopy(bracket))
+    m = edit.match(match_id)
+    edit.game(m, winner_id, stats, metadata)
+    b = edit.finish()
+    record_game(b, m, winner_id, audit)
     return b
 
 
-def _draws_allowed(bracket: Bracket) -> bool:
+def record_game(b: Bracket, m: Match, winner_id: Any, audit: Audit | None = None) -> None:
+    record(
+        b,
+        "report_game",
+        target=m.id,
+        data={"game_number": len(m.games), "winner_id": winner_id, "decided": m.winner_id},
+        audit=audit,
+    )
+
+
+def draws_allowed(bracket: Bracket) -> bool:
     """Draws are valid only for standings formats, and only when enabled in config."""
     if bracket.format not in STANDINGS_FORMATS:
         return False
@@ -634,20 +665,8 @@ def report_draw(
     both participants gain a draw in the standings.
     """
     _require_not_draft(bracket)
-    if not _draws_allowed(bracket):
-        raise InvalidResultError(
-            "Draws are not enabled: set a PointsSystem(draws_allowed=True) or "
-            "config['draws_allowed']=True on a standings-format bracket."
-        )
-
-    edit = _Edit(copy.deepcopy(bracket))
-    m = edit.match(match_id)
-    _require_playable(m)
-    _require_no_game_log(m)
-    if m.participant1_id is None or m.participant2_id is None:
-        raise InvalidResultError(f"Match {match_id} needs two participants to draw.")
-    _attach(m, metadata, stats)
-    edit.draw(m)
+    edit = Edit(copy.deepcopy(bracket))
+    edit.report_draw(match_id, metadata, stats)
     b = edit.finish()
     record(b, "report_draw", target=match_id, audit=audit)
     return b
@@ -657,8 +676,13 @@ def report_choice(
     bracket: Bracket,
     match_id: int,
     chosen_opponent_id: Any,
+    *,
+    audit: Audit | None = None,
 ) -> Bracket:
-    """Resolve a gauntlet opponent choice, making the match READY."""
+    """Resolve a gauntlet opponent choice, making the match READY.
+
+    The opponents on offer are in the match's ``metadata["choice_pool"]``.
+    """
     _require_not_draft(bracket)
     b = copy.deepcopy(bracket)
     m = _require_match(b, match_id)
@@ -668,12 +692,24 @@ def report_choice(
     pool = m.metadata.get("choice_pool", [])
     if chosen_opponent_id not in pool:
         raise InvalidResultError(
-            f"{chosen_opponent_id!r} is not an available opponent for match {match_id}."
+            f"{chosen_opponent_id!r} is not an available opponent for match {match_id}; "
+            f"choose from {pool!r}."
         )
 
+    resolve_choice(b, m, chosen_opponent_id)
+    record_choice(b, m, chosen_opponent_id, audit)
+    return b
+
+
+def record_choice(b: Bracket, m: Match, opponent_id: Any, audit: Audit | None = None) -> None:
+    record(b, "report_choice", target=m.id, data={"opponent_id": opponent_id}, audit=audit)
+
+
+def resolve_choice(b: Bracket, m: Match, chosen_opponent_id: Any) -> None:
+    """Seat an opponent already checked to be on offer (in place)."""
     if m.metadata.get("gauntlet_role") == "chooser":
         _resolve_dual_gauntlet_choice(b, m, chosen_opponent_id)
-        return b
+        return
 
     # Generic case: the chooser occupies one slot; fill the other with the chosen opponent.
     _place(m, chosen_opponent_id)
@@ -684,7 +720,6 @@ def report_choice(
                 pid for pid in other.metadata.get("choice_pool", []) if pid != chosen_opponent_id
             ]
             other.metadata = {**other.metadata, "choice_pool": remaining}
-    return b
 
 
 def _resolve_dual_gauntlet_choice(b: Bracket, chooser: Match, chosen: Any) -> None:
@@ -727,7 +762,7 @@ def _unwind_match_cascade(
     only the last. Returns the unwind signals and the set of visited match ids.
     """
     signals: list[UnwindSignal] = []
-    _, reset = _grand_final_matches(b)
+    _, reset = grand_final_matches(b)
     queue: deque[int] = deque([entry_id])
     visited: set[int] = set()
 
@@ -799,7 +834,7 @@ def _unwind_match_cascade(
         cur.advancement_type = None
         if cur.status in (MatchStatus.COMPLETED, MatchStatus.BYE):
             # Only a match that still holds both players is ready. This matters for the reset,
-            # which _recompute_statuses deliberately skips: a reset emptied by this cascade must
+            # which recompute_statuses deliberately skips: a reset emptied by this cascade must
             # not be left READY with no one in it.
             cur.status = MatchStatus.READY if _filled_count(cur) == 2 else MatchStatus.PENDING
         # Downstream matches lose their series too; the entry match's games are the caller's.
@@ -821,7 +856,7 @@ _SWISS_GAME_REMEDY = (
 )
 
 
-def _guard_stale_swiss(bracket: Bracket, match_id: int, remedy: str = _SWISS_REMEDY) -> None:
+def guard_stale_swiss(bracket: Bracket, match_id: int, remedy: str = _SWISS_REMEDY) -> None:
     """Refuse a bare unwind that would strand later Swiss rounds on stale standings.
 
     Swiss matches carry no next-match pointers, so the unwind cascade cannot reach the rounds a
@@ -855,8 +890,8 @@ def unwind_result(
     :class:`~pybracket.SwissEditPolicy`, so use ``unwind_swiss_result``/``edit_swiss_result``.
     """
     _require_not_draft(bracket)
-    _guard_stale_swiss(bracket, match_id)
-    b, signals = _unwind_result_unguarded(bracket, match_id)
+    guard_stale_swiss(bracket, match_id)
+    b, signals = unwind_result_unguarded(bracket, match_id)
     # One event, not one per cleared match: the cascade is a consequence of a single decision by
     # a single person, so it belongs in the event's data rather than spread across events.
     record(
@@ -869,14 +904,14 @@ def unwind_result(
     return b, signals
 
 
-def _unwind_result_unguarded(
+def unwind_result_unguarded(
     bracket: Bracket,
     match_id: int,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """``unwind_result`` without the Swiss staleness guard (the Swiss edit path applies its own
     policy to the later rounds afterwards)."""
     _require_not_draft(bracket)
-    edit = _Edit(copy.deepcopy(bracket))
+    edit = Edit(copy.deepcopy(bracket))
     signals = edit.unwind(match_id)
     return edit.finish(), signals
 
@@ -898,7 +933,7 @@ def unwind_game(
     ``unwind_swiss_game``. A mid-series pop decides nothing and is always allowed.
     """
     _require_not_draft(bracket)
-    b, signals = _unwind_game_unguarded(bracket, match_id, guard_swiss=True)
+    b, signals = unwind_game_unguarded(bracket, match_id, guard_swiss=True)
     record(
         b,
         "unwind_game",
@@ -909,7 +944,7 @@ def unwind_game(
     return b, signals
 
 
-def _unwind_game_unguarded(
+def unwind_game_unguarded(
     bracket: Bracket,
     match_id: int,
     guard_swiss: bool = False,
@@ -922,8 +957,8 @@ def _unwind_game_unguarded(
 
     if m.status is MatchStatus.COMPLETED:
         if guard_swiss:
-            _guard_stale_swiss(bracket, match_id, _SWISS_GAME_REMEDY)
-        edit = _Edit(b)
+            guard_stale_swiss(bracket, match_id, _SWISS_GAME_REMEDY)
+        edit = Edit(b)
         signals = edit.reopen(match_id)
         m.games.pop()
         return edit.finish(), signals
@@ -931,79 +966,3 @@ def _unwind_game_unguarded(
     # Mid-series correction: drop the last game; the match remains READY for the next.
     m.games.pop()
     return b, []
-
-
-# --------------------------------------------------------------------------------------
-# Public: queries
-# --------------------------------------------------------------------------------------
-
-
-def get_ready_matches(bracket: Bracket) -> list[Match]:
-    """Matches that can be played right now: both participants known and status READY."""
-    ready: list[Match] = []
-    for m in bracket.matches:
-        if (
-            m.status is MatchStatus.READY
-            and m.participant1_id is not None
-            and m.participant2_id is not None
-        ):
-            ready.append(m)
-    return ready
-
-
-def is_complete(bracket: Bracket) -> bool:
-    """True when no match remains to be played."""
-    if bracket.format == "swiss":
-        target = int(bracket.config.get("rounds", 0))
-        generated = max((m.round_number for m in bracket.matches), default=0)
-        if generated < target:
-            return False
-    for m in bracket.matches:
-        if m.is_grand_final_reset:
-            # The reset only counts if it was activated (READY) and not yet completed.
-            if m.status is MatchStatus.READY:
-                return False
-            continue
-        if m.status in (MatchStatus.READY, MatchStatus.PENDING, MatchStatus.PENDING_CHOICE):
-            return False
-    return True
-
-
-def get_winner(bracket: Bracket) -> Participant | None:
-    """The overall tournament winner, or None if not yet decided."""
-    if not is_complete(bracket):
-        return None
-    if bracket.config.get("truncated_to"):
-        return None  # a truncated qualifier bracket has co-survivors, no single champion
-    if bracket.format in STANDINGS_FORMATS:
-        from ..tiebreakers.standings import get_standings
-
-        standings = get_standings(bracket)
-        if standings:
-            return get_participant(bracket, standings[0].participant_id)
-        return None
-    gf, reset = _grand_final_matches(bracket)
-    if gf is not None:
-        decider = reset if (reset is not None and reset.status is MatchStatus.COMPLETED) else gf
-        if decider.winner_id is not None:
-            return get_participant(bracket, decider.winner_id)
-    # Single elimination / gauntlet: winner of the last winners-side match.
-    final = _overall_final(bracket)
-    if final is not None and final.winner_id is not None:
-        return get_participant(bracket, final.winner_id)
-    return None
-
-
-def _overall_final(bracket: Bracket) -> Match | None:
-    """The match whose winner is the champion (excludes consolation/third-place matches)."""
-    candidates = [
-        m
-        for m in bracket.matches
-        if m.next_winner_match_id is None
-        and m.bracket_side in (BracketSide.WINNERS, BracketSide.GRAND_FINAL)
-        and not m.metadata.get("consolation")
-    ]
-    if not candidates:
-        return None
-    # The true final is the highest-round winners/grand-final match.
-    return max(candidates, key=lambda m: (m.bracket_side is BracketSide.GRAND_FINAL, m.round_number))

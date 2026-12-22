@@ -10,15 +10,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from .advancement.placement import get_placements
-from .errors import BracketStateError, ValidationError
-from .models.bracket import Bracket
-from .models.enums import STANDINGS_FORMATS
-from .models.placement import Placement
-from .models.tournament import Phase, Tournament
-from .naming.round_names import ordinal
-from .tiebreakers.standings import get_standings
-from .tournament import _divisioned_league, _phase_complete
+from ..advancement.placement import get_placements
+from ..errors import BracketStateError, ValidationError
+from ..models.bracket import Bracket
+from ..models.enums import STANDINGS_FORMATS
+from ..models.placement import Placement
+from ..models.tournament import Phase, Tournament
+from ..naming.round_names import ordinal
+from ..tiebreakers.standings import get_standings
+from .wiring import all_brackets_complete, divisioned_league
 
 __all__ = ["tournament_placements"]
 
@@ -42,7 +42,7 @@ def tournament_placements(
     (``"playoffs: Quarterfinals"``). Participants no phase ranks (struck from a league by an
     ``EXPUNGE``) are left out.
     """
-    unfinished = [p.id for p in t.phases if not _phase_complete(p)]
+    unfinished = [p.id for p in t.phases if not all_brackets_complete(p)]
     if unfinished:
         raise BracketStateError(
             f"Phases {unfinished} are not complete; the event has no final placement yet."
@@ -94,10 +94,10 @@ def _ordered(t: Tournament, phase_order: list[str] | None) -> list[Phase]:
 
 def _tiers(phase: Phase) -> list[list[tuple[Any, str]]]:
     """The phase's finishers, best tier first; each tier a list of ``(id, round name)``."""
-    league = _divisioned_league(phase)
+    league = divisioned_league(phase)
     ranked: list[dict[int, list[tuple[Any, str]]]] = []
     if league is not None:
-        from .formats.league import division_standings, league_divisions
+        from ..formats.league import division_standings, league_divisions
 
         for d in range(len(league_divisions(league))):
             ranked.append(_by_rank([(s.participant_id, s.rank, "") for s in

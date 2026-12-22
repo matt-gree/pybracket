@@ -6,7 +6,7 @@ from typing import Any
 
 from ._copy import remember, shallow
 from .audit import Event
-from .enums import BracketState
+from .enums import PLAYED_RESULTS, BracketState
 from .match import Match
 from .participant import Participant
 from .round import Round
@@ -36,6 +36,20 @@ class Bracket:
     # kept apart from ``events`` so it survives saving a board without its history
     # (``bracket_to_dict(..., include_events=False)``), and a caller can use it as the row's
     # optimistic-lock version. ``events`` may then hold only some entries, or none.
+
+    def __repr__(self) -> str:
+        """One line: ``<Bracket double_elim: 8 participants, 3 of 15 matches played, published>``."""
+        played = sum(m.advancement_type in PLAYED_RESULTS for m in self.matches)
+        return (
+            f"<Bracket {self.format}: {len(self.participants)} participants, "
+            f"{played} of {len(self.matches)} matches played, {self.state.value}>"
+        )
+
+    def __str__(self) -> str:
+        """The whole board as text: ``print(bracket)`` draws it. See :func:`~pybracket.render`."""
+        from ..render import render
+
+        return render(self)
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Bracket:
         """A full, independent copy, at about a tenth of the generic deep copy's cost.

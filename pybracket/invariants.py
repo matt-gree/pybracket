@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from .advancement.engine import is_complete
+from .advancement.queries import is_complete
 from .errors import InvariantError
 from .models.bracket import Bracket
 from .models.enums import (

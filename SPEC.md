@@ -100,84 +100,26 @@ The implementing agent must:
 
 ```
 pybracket/
-├── LICENSE                        # MIT dual-attribution (see Attribution section)
-├── README.md                      # Overview, quickstart, acknowledgements
-├── SPEC.md                        # This file
-├── CONTRIBUTING.md
-├── pyproject.toml                 # Build config, dev deps, mypy/ruff settings
-├── pybracket/
-│   ├── __init__.py                # Public API surface — re-exports only
-│   ├── models/
-│   │   ├── __init__.py
-│   │   ├── enums.py               # MatchStatus, BracketFormat, PairingMethod,
-│   │   │                          # BracketSide, AdvancementType, BracketState
-│   │   ├── participant.py         # Participant dataclass
-│   │   ├── match.py               # Match dataclass
-│   │   ├── round.py               # Round dataclass
-│   │   ├── bracket.py             # Bracket dataclass (top-level container)
-│   │   ├── standing.py            # Standing dataclass
-│   │   └── placement.py          # Placement dataclass (final results)
-│   ├── formats/
-│   │   ├── __init__.py
-│   │   ├── base.py                # BracketFormat abstract base class
-│   │   ├── single_elim.py
-│   │   ├── double_elim.py
-│   │   ├── round_robin.py
-│   │   ├── swiss.py
-│   │   ├── pools.py               # Composition: round robin pools → bracket
-│   │   └── gauntlet.py            # Single-sided and dual-sided gauntlet
-│   ├── seeding/
-│   │   ├── __init__.py
-│   │   ├── algorithms.py          # standard, bracket-optimized, protected-seed ordering
-│   │   └── pool_seeding.py        # Snake seeding + rematch-avoidance shuffle
-│   ├── pairing/
-│   │   ├── __init__.py
-│   │   ├── monrad.py              # Monrad Swiss pairing
-│   │   └── dutch.py               # FIDE Dutch Swiss pairing
-│   ├── tiebreakers/
-│   │   ├── __init__.py
-│   │   ├── base.py                # Tiebreaker Protocol definition
-│   │   ├── win_count.py
-│   │   ├── head_to_head.py
-│   │   ├── buchholz.py            # Standard and truncated Buchholz
-│   │   └── stat_tiebreaker.py     # Generic stat key tiebreaker
-│   ├── advancement/
-│   │   ├── __init__.py
-│   │   ├── engine.py              # report_result, unwind_result, bye resolution
-│   │   └── placement.py           # Final placement calculation per format
-│   ├── naming/
-│   │   ├── __init__.py
-│   │   └── round_names.py         # Human-readable round name generation
-│   └── utils/
-│       ├── __init__.py
-│       ├── serialization.py       # Bracket ↔ JSON round-trip
-│       ├── validation.py          # Input validation, participant dedup, seed checks
-│       └── math.py                # next_power_of_2, recommend_swiss_rounds, etc.
-└── tests/
-    ├── conftest.py                # Shared fixtures: participants, small brackets
-    ├── formats/
-    │   ├── test_single_elim.py
-    │   ├── test_double_elim.py
-    │   ├── test_round_robin.py
-    │   ├── test_swiss.py
-    │   ├── test_pools.py
-    │   └── test_gauntlet.py
-    ├── seeding/
-    │   ├── test_algorithms.py
-    │   └── test_pool_seeding.py
-    ├── pairing/
-    │   ├── test_monrad.py
-    │   └── test_dutch.py
-    ├── tiebreakers/
-    │   ├── test_buchholz.py
-    │   ├── test_head_to_head.py
-    │   └── test_stat_tiebreaker.py
-    ├── test_advancement.py
-    ├── test_unwind.py
-    ├── test_placement.py
-    ├── test_serialization.py
-    ├── test_naming.py
-    └── test_best_of.py
+├── __init__.py        # the public API: re-exports only
+├── models/            # plain dataclasses and enums
+├── formats/           # generate_* builders, Swiss rounds, late entry, league options
+│   └── registry.py    # the one table of formats: generate by name, phase configs, rebuilds
+├── advancement/       # engine (results, unwinds), queries, placement
+├── tiebreakers/       # standings and the tiebreaker chain
+├── pairing/           # Swiss pairing: Dutch, Monrad, Buchholz fold
+├── seeding/           # seed orders, pools, byes
+├── tournament/        # multi-stage: wiring, phases, corrections, placements
+├── operations.py      # who is in a bracket: reseed, late entry, publish, rename
+├── series.py          # best-of settings
+├── withdrawal.py      # withdraw, reinstate, substitute
+├── play.py            # play_out: a whole event in one call
+├── render.py          # text drawing, behind print(bracket)
+├── invariants.py      # structural checks before saving
+├── changes.py         # what an operation changed, as rows
+├── naming/            # round names
+└── utils/             # serialization, validation, math
+examples/              # runnable, and run by the tests
+tests/                 # mirrors the package
 ```
 
 ---
@@ -400,7 +342,15 @@ def report_choice(
     bracket: Bracket,
     match_id: int,
     chosen_opponent_id: Any,             # Gauntlet opponent choice by higher seed
+    *, audit: Audit | None = None,       # recorded as a "report_choice" event
 ) -> Bracket
+
+def play_out(
+    bracket: Bracket,
+    pick: Callable[[Participant, Participant], Participant | None] = <better seed>,
+) -> Bracket
+# Plays every remaining match in one call; None from pick is a draw. Same board and history as
+# reporting each match, for one copy of the board per wave instead of one per match.
 
 def unwind_result(
     bracket: Bracket,
@@ -420,6 +370,7 @@ def is_complete(bracket: Bracket) -> bool
 def get_winner(bracket: Bracket) -> Participant | None
 def get_participant(bracket: Bracket, participant_id: Any) -> Participant | None
 def get_match(bracket: Bracket, match_id: int) -> Match | None
+def render(what: Bracket | Tournament) -> str   # text drawing, for reading; also str(bracket)
 ```
 
 ### Swiss-specific

@@ -29,28 +29,63 @@ Requires Python 3.10+.
 ```python
 import pybracket as pb
 
-players = [
-    pb.Participant(id=i, seed=i, name=f"Player {i}")
-    for i in range(1, 9)
-]
+players = pb.players(["Peach", "Mario", "Yoshi", "Daisy"])   # best seed first
+bracket = pb.generate_single_elim(players)
 
-bracket = pb.generate_single_elim(players, third_place_match=True)
+match = pb.get_ready_matches(bracket)[0]                      # Peach vs Daisy
+bracket = pb.report_result(bracket, match.id, match.participant1_id)
+print(bracket)
+```
 
-# Play the tournament: report results until complete.
-while not pb.is_complete(bracket):
-    for match in pb.get_ready_matches(bracket):
-        # The caller decides who wins (lower seed wins, here).
-        p1 = pb.get_participant(bracket, match.participant1_id)
-        p2 = pb.get_participant(bracket, match.participant2_id)
-        winner = min((p1, p2), key=lambda p: p.seed)
-        bracket = pb.report_result(bracket, match.id, winner.id)
+```text
+single elim · 4 players · published · 1 played
 
-champion = pb.get_winner(bracket)
-print(f"Winner: {champion.name}")
+Semifinals  Final
+Peach ┐
+      ├─#1  Peach ┐
+Daisy ┘           │
+                  ├─#3
+Mario ┐           │
+      ├─#2  ──────┘
+Yoshi ┘
 
+Ready: #2 Mario vs Yoshi
+```
+
+Report results until `pb.is_complete(bracket)`, or let `play_out` finish the event:
+
+```python
+bracket = pb.play_out(bracket)               # the better seed always wins; or pass pick(a, b)
+print(pb.get_winner(bracket).name)
 for placement in pb.get_placements(bracket):
     print(placement.position_label, placement.participant_id)
 ```
+
+`play_out` is quick enough to simulate with: [examples/win_odds.py](examples/win_odds.py) plays
+thousands of brackets to estimate each player's chances, and
+[examples/pools_to_bracket.py](examples/pools_to_bracket.py) runs pools into a playoff.
+
+In an application, build `pb.Participant(id=..., seed=..., name=...)` with your own ids instead of
+`pb.players`, and store what `pb.bracket_to_dict` gives you.
+
+## The API at a glance
+
+Every function takes a bracket and returns a new one. The old one is never changed.
+
+| To | Use |
+|---|---|
+| Start an event | `generate_single_elim`, `generate_double_elim`, `generate_round_robin`, `generate_swiss`, `generate_gauntlet`, `generate_league`, or `generate("swiss", players, rounds=5)` when the format is data |
+| See it | `print(bracket)`, `render`, `get_ready_matches`, `get_standings`, `get_placements`, `get_winner`, `is_complete` |
+| Play it | `report_result`, `report_results` (a batch), `report_game` (one game of a series), `report_draw`, `report_choice` (gauntlet), `advance_swiss_round`, `play_out` |
+| Fix it | `unwind_result`, `unwind_game`, `edit_swiss_result` |
+| Change the field before play | `with_participants`, `reseed`, `publish_bracket` |
+| Change the field during play | `add_participant`, `withdraw`, `reinstate`, `substitute`, `rename_participant` |
+| Set the rules | `set_best_of`, `PointsSystem`, the `...Tiebreaker` classes, the league `with_*` functions |
+| Chain formats | `generate_tournament`, `PhaseSpec`, `Qualification`, `advance_phase`, `tournament_placements` |
+| Store it | `bracket_to_json`, `bracket_from_json`, `check_invariants`, `bracket_changes` |
+
+Anywhere an option is an enum, its string value works too: `pairing_method="monrad"`,
+`withdraw(b, 4, "forfeit_remaining")`.
 
 ### Swiss
 
@@ -249,7 +284,8 @@ waits as an unbuilt `DRAFT` until its sources complete and one `advance_phase` c
 Format options ride in `config` under the same keys the `generate_*` builders take — e.g.
 `pb.PhaseSpec("swiss", "swiss", config={"rounds": 5, "tiebreakers": [pb.BuchholzTiebreaker()]})`.
 `tiebreakers` accepts the same objects as the standalone generators (or their serialized spec
-dicts) and is honored when the phase's brackets are built and ranked. One asymmetry: a league
+dicts) and is honored when the phase's brackets are built and ranked. An option the format
+doesn't have raises, naming the phase. One asymmetry: a league
 phase's divisions are its `groups=` — they label one shared bracket rather than splitting it —
 so write `pb.PhaseSpec("season", "league", groups=2)`, not `config={"divisions": 2}`.
 

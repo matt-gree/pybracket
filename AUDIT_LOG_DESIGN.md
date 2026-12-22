@@ -158,6 +158,7 @@ would otherwise need arguing:
   "who created this bracket, when" is exactly the kind of question a log exists to answer.
 
 The operations: every `generate_*`, `report_result`, `report_game`, `report_draw`,
+`report_choice`,
 `unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
 `reseed`, `publish_bracket`, `set_best_of`, and the league transforms (`with_home_away`,
 `with_points`, `with_best_of`, `with_cross_division`, `with_fixtures`).
@@ -175,8 +176,8 @@ re-pairs by looping `advance_swiss_round` — both recording ops — so left alo
 away two paired rounds went unrecorded. Exactly backwards: the policy is the part a TO would have
 to explain.
 
-The fix is a non-recording internal beside each recording public one — `_report_result_unrecorded`,
-`_advance_round_unrecorded`, alongside the older `_unwind_result_unguarded` — with the public
+The fix is a non-recording internal beside each recording public one — `report_result_unrecorded`,
+`_advance_round_unrecorded`, alongside the older `unwind_result_unguarded` — with the public
 wrapper doing nothing but delegating and recording. Any future op assembled from public ops needs
 the same treatment.
 

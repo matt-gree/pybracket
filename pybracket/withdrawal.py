@@ -13,14 +13,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .advancement.engine import (
+    Edit,
     UnwindSignal,
-    _Edit,
-    _guard_stale_swiss,
     compute_occupant_counts,
-    get_match,
-    get_participant,
+    guard_stale_swiss,
+    recompute_statuses,
 )
-from .advancement.engine import _recompute_statuses as _recompute
+from .advancement.queries import get_match, get_participant
 from .errors import (
     BracketStateError,
     InvalidResultError,
@@ -291,7 +290,7 @@ def _apply_expunge(
                 roster.remove(pid)
                 break
 
-    _recompute(b, compute_occupant_counts(b))
+    recompute_statuses(b, compute_occupant_counts(b))
     return b, signals, ids, {"snapshot": snapshot}
 
 
@@ -343,7 +342,7 @@ def _apply(
     touched = [m.id for m in _unplayed(b, pid)]
 
     if policy is WithdrawalPolicy.FORFEIT_REMAINING:
-        edit = _Edit(b)
+        edit = Edit(b)
         for mid in touched:
             m = edit.match(mid)
             edit.report(
@@ -358,7 +357,7 @@ def _apply(
             raise InvalidResultError(
                 "VOID_REMAINING credits nobody, so stats= has nothing to attach to."
             )
-        edit = _Edit(b)
+        edit = Edit(b)
         for mid in touched:
             edit.match(mid).status = MatchStatus.NOT_NEEDED
         edit.finish()
@@ -372,7 +371,7 @@ def _apply(
 def withdraw(
     bracket: Bracket,
     participant_id: Any,
-    policy: WithdrawalPolicy,
+    policy: WithdrawalPolicy | str,
     *,
     stats: dict[str, Any] | None = None,
     audit: Audit | None = None,
@@ -396,6 +395,7 @@ def withdraw(
     it threw away, or, under ``EXPUNGE``, every match it removed — so the caller can scrub the
     game records behind them. Reverse it with :func:`reinstate`.
     """
+    policy = WithdrawalPolicy.coerce(policy)
     b, signals, touched, extra = _apply(bracket, participant_id, policy, stats)
     # One event, not one per forfeited fixture: the caller made a single decision, and the matches
     # it touched are its consequence — which reinstate() then reads back, because nothing on the
@@ -454,13 +454,14 @@ def _ranks(bracket: Bracket) -> dict[Any, int]:
 def withdrawal_impact(
     bracket: Bracket,
     participant_id: Any,
-    policy: WithdrawalPolicy,
+    policy: WithdrawalPolicy | str,
 ) -> WithdrawalImpact:
     """Preview what :func:`withdraw` would do, without touching anything.
 
     Raises for a policy this bracket cannot take (``EXPUNGE`` outside league and round-robin),
     rather than reporting an impact that could never happen.
     """
+    policy = WithdrawalPolicy.coerce(policy)
     after, signals, _touched, _extra = _apply(bracket, participant_id, policy, None)
 
     played = _played(bracket, participant_id)
@@ -666,7 +667,7 @@ def _reinstate_expunged(
 
     b = copy.deepcopy(bracket)
     _restore(b, snapshot, own + held)
-    _recompute(b, compute_occupant_counts(b))
+    recompute_statuses(b, compute_occupant_counts(b))
     record(
         b,
         "reinstate",
@@ -718,7 +719,7 @@ def reinstate(
     bracket: Bracket,
     participant_id: Any,
     *,
-    swiss_policy: SwissEditPolicy | None = None,
+    swiss_policy: SwissEditPolicy | str | None = None,
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Undo a withdrawal, putting back what its policy took.
@@ -747,6 +748,8 @@ def reinstate(
     Returns the new bracket and a signal for every result this discarded (empty unless
     ``REGENERATE`` threw away played rounds).
     """
+    if swiss_policy is not None:
+        swiss_policy = SwissEditPolicy.coerce(swiss_policy)
     # The log answers first, because the flag cannot answer for EXPUNGE at all: an expunged
     # participant is *supposed* to be missing from the board, so "are they there, and are they
     # flagged" is a question about the other two policies only.
@@ -781,11 +784,11 @@ def reinstate(
             # The forfeit win it hands back is a real result that later Swiss rounds were paired
             # from, and no pointer links back to them. Same problem as correcting a paired-past
             # result, so the same refusal — unless the caller has said what to do about it.
-            _guard_stale_swiss(bracket, mid, _REINSTATE_REMEDY)
+            guard_stale_swiss(bracket, mid, _REINSTATE_REMEDY)
 
     b = copy.deepcopy(bracket)
     signals: list[UnwindSignal] = []
-    edit = _Edit(b)
+    edit = Edit(b)
     for mid in touched:
         if policy is WithdrawalPolicy.FORFEIT_REMAINING:
             signals.extend(edit.unwind(mid))

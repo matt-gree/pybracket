@@ -9,10 +9,10 @@ from typing import Any
 from ..advancement.engine import (
     REAL_RESULTS,
     UnwindSignal,
-    _report_result_unrecorded,
-    _unwind_game_unguarded,
-    _unwind_result_unguarded,
+    report_result_unrecorded,
     settle_initial,
+    unwind_game_unguarded,
+    unwind_result_unguarded,
 )
 from ..errors import (
     BracketStateError,
@@ -155,12 +155,12 @@ def _build_round(
 def generate_swiss(
     participants: list[Participant],
     rounds: int | None = None,
-    pairing_method: PairingMethod = PairingMethod.DUTCH,
+    pairing_method: PairingMethod | str = PairingMethod.DUTCH,
     tiebreakers: list[Tiebreaker] | None = None,
     allow_bye: bool = True,
     points: PointsSystem | None = None,
     accelerated_rounds: int = 0,
-    state: BracketState = BracketState.PUBLISHED,
+    state: BracketState | str = BracketState.PUBLISHED,
     audit: Audit | None = None,
 ) -> Bracket:
     """Generate a Swiss bracket and pair the first round (later rounds via advance_swiss_round).
@@ -178,6 +178,7 @@ def generate_swiss(
     for play, so a tournament phase can review/reseed before ``publish_phase``.
     """
     validate_participants(participants)
+    pairing_method = PairingMethod.coerce(pairing_method)
     if accelerated_rounds < 0:
         raise ValidationError(f"accelerated_rounds must be >= 0, got {accelerated_rounds}.")
     total_rounds = rounds if rounds is not None else recommend_swiss_rounds(len(participants))
@@ -207,7 +208,7 @@ def generate_swiss(
 
     bracket = Bracket(
         format="swiss",
-        state=state,
+        state=BracketState.coerce(state),
         participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=round_list,
@@ -261,7 +262,7 @@ def _normalize_awards(
                 f"Participant {pid!r} is withdrawn; a withdrawn player is not paired and "
                 "needs no bye. reinstate() brings them back."
             )
-        out.append((pid, ByeCredit(credit) if isinstance(credit, str) else credit))
+        out.append((pid, ByeCredit.coerce(credit)))
     return out
 
 
@@ -677,8 +678,8 @@ def swiss_edit_impact(
     changed = False
     conflicts: list[str] = []
     if new_winner_id is not None:
-        probe, _ = _unwind_result_unguarded(bracket, match_id)
-        probe = _report_result_unrecorded(probe, match_id, new_winner_id)
+        probe, _ = unwind_result_unguarded(bracket, match_id)
+        probe = report_result_unrecorded(probe, match_id, new_winner_id)
 
         regen, _ = _apply_edit_policy(
             copy.deepcopy(probe), r, SwissEditPolicy.REGENERATE, _entrants(m)
@@ -711,7 +712,7 @@ def _cascade(signals: list[UnwindSignal], match_id: int) -> list[int]:
 def unwind_swiss_result(
     bracket: Bracket,
     match_id: int,
-    policy: SwissEditPolicy,
+    policy: SwissEditPolicy | str,
     *,
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
@@ -721,10 +722,11 @@ def unwind_swiss_result(
     stale rounds but cannot re-pair them yet: re-report the result, then call
     ``advance_swiss_round``. Use :func:`edit_swiss_result` to correct and re-pair in one step.
     """
+    policy = SwissEditPolicy.coerce(policy)
     m = _require_swiss_match(bracket, match_id)
     pair = _entrants(m)
     round_number = m.round_number
-    b, signals = _unwind_result_unguarded(bracket, match_id)
+    b, signals = unwind_result_unguarded(bracket, match_id)
     b, extra = _apply_edit_policy(b, round_number, policy, pair)
     signals = signals + extra
     record(b, "unwind_swiss_result", target=match_id,
@@ -736,7 +738,7 @@ def unwind_swiss_result(
 def unwind_swiss_game(
     bracket: Bracket,
     match_id: int,
-    policy: SwissEditPolicy,
+    policy: SwissEditPolicy | str,
     *,
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
@@ -746,11 +748,12 @@ def unwind_swiss_game(
     later rounds were paired from. A mid-series pop decides nothing, leaves the standings alone,
     and the policy is ignored.
     """
+    policy = SwissEditPolicy.coerce(policy)
     m = _require_swiss_match(bracket, match_id)
     pair = _entrants(m)
     round_number = m.round_number
     decided = m.status is MatchStatus.COMPLETED
-    b, signals = _unwind_game_unguarded(bracket, match_id)
+    b, signals = unwind_game_unguarded(bracket, match_id)
     if decided:
         b, extra = _apply_edit_policy(b, round_number, policy, pair)
         signals = signals + extra
@@ -765,8 +768,8 @@ def edit_swiss_result(
     bracket: Bracket,
     match_id: int,
     new_winner_id: Any,
-    policy: SwissEditPolicy,
-    advancement_type: AdvancementType = AdvancementType.RESULT,
+    policy: SwissEditPolicy | str,
+    advancement_type: AdvancementType | str = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     *,
@@ -779,11 +782,12 @@ def edit_swiss_result(
     ``voided``/``voided_by_swap``) and, for ``SWAP``, any Swiss invariant it broke
     (``swiss_edit``: ``conflict``, on the sentinel match id ``-1``).
     """
+    policy = SwissEditPolicy.coerce(policy)
     m = _require_swiss_match(bracket, match_id)
     pair = _entrants(m)
     round_number = m.round_number
-    b, signals = _unwind_result_unguarded(bracket, match_id)
-    b = _report_result_unrecorded(b, match_id, new_winner_id, advancement_type, metadata, stats)
+    b, signals = unwind_result_unguarded(bracket, match_id)
+    b = report_result_unrecorded(b, match_id, new_winner_id, advancement_type, metadata, stats)
     b, extra = _apply_edit_policy(b, round_number, policy, pair)
     signals = signals + extra
     record(b, "edit_swiss_result", target=match_id,

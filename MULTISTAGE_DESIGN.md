@@ -8,7 +8,7 @@ and the high-pool / low-pool merge from
 
 ### Implementation status
 
-Landed (`pybracket/models/tournament.py`, `pybracket/tournament.py`, serialization, tests in
+Landed (`pybracket/models/tournament.py`, `pybracket/tournament/`, serialization, tests in
 `tests/test_tournament.py`, 16 cases):
 
 - `SlotRef` / `Qualification` / `Phase` / `Tournament` / `PhaseSpec` / `Ranked` models, with
@@ -246,8 +246,10 @@ qualifier_seed_order(sources, 8, snake_shuffle=True)
 
 Two generalizations to the existing code:
 
-1. The rematch-avoidance repair (`_repair_first_round`) keys on "same source phase/group"
-   instead of "same pool" — same logic, broader notion of provenance.
+1. The rematch-avoidance repair (`repair_first_round`) keys on "same source phase/group"
+   instead of "same pool" — same logic, broader notion of provenance. It trades entrants who
+   finished nearest each other, so two pools of two cross over (A1 v B2, B1 v A2), and a bye
+   never passes to someone who finished lower.
 2. Source order is the priority used to break ties within a band (high pool ahead of low).
 
 Whatever the default produces, the `DRAFT` → reorder → `publish` escape hatch lets the TO fix

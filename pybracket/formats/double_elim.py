@@ -17,19 +17,22 @@ from ..naming.round_names import (
     losers_round_name,
     winners_round_name,
 )
-from ..seeding.algorithms import (
-    ORDERINGS,
-    assert_protected_seeds,
-    seed_slots,
-    standard_bracket_positions,
-)
-from ..seeding.byes import ByeCompletion, complete_bye_rounds, expand_byes_to_slots
-from ..utils.math import log2_int, next_power_of_2
+from ..seeding.algorithms import ORDERINGS
+from ..seeding.byes import complete_bye_rounds, expand_byes_to_slots
+from ..utils.math import log2_int
 from ..utils.validation import validate_participants
-from .base import IdGen, build_standard_bracket, make_match
+from .base import (
+    Arrange,
+    IdGen,
+    build_standard_bracket,
+    check_elim_options,
+    make_match,
+    seat_by_seed,
+)
 
 __all__ = [
     "generate_double_elim",
+    "seat_double_elim",
     "build_double_elim",
     "double_elim_survivor_options",
 ]
@@ -441,6 +444,8 @@ def generate_double_elim(
     survivors: int | None = None,
     compact: bool = True,
     audit: Audit | None = None,
+    *,
+    state: BracketState | str = BracketState.PUBLISHED,
 ) -> Bracket:
     """Generate a double-elimination bracket with losers bracket and grand final.
 
@@ -459,68 +464,65 @@ def generate_double_elim(
     Pass ``compact=False`` to keep the raw power-of-two padded structure (with explicit bye
     matches) — the original layout, which the compact form is proven to play identically to.
     """
-    validate_participants(participants)
-
-    if bye_rounds is not None:
-        if protected_seeds:
-            raise ValidationError(
-                "protected_seeds and bye_rounds cannot be combined; bye_rounds fully "
-                "determines the round structure."
-            )
-        if survivors is not None:
-            raise ValidationError(
-                "survivors (truncation) cannot be combined with bye_rounds."
-            )
-        bracket = _build_bye_rounds_double_elim(
-            participants, bye_rounds, grand_final_reset, compact
-        )
-        record(bracket, "generate_double_elim", audit=audit)
-        return bracket
-
-    if survivors is not None and protected_seeds:
-        raise ValidationError(
-            "survivors (truncation) cannot be combined with protected_seeds."
-        )
-
-    ordered = sorted(participants, key=lambda p: p.seed)
-    size = next_power_of_2(len(ordered))
-    log2_int(size)  # assert power of two
-
-    if protected_seeds:
-        positions = standard_bracket_positions(size)
-        seed_at_slot: list[int | None] = [
-            pos if pos <= len(ordered) else None for pos in positions
-        ]
-        assert_protected_seeds(seed_at_slot, protected_seeds, size)
-
-    slots = seed_slots(ordered, size)
-    bracket = build_double_elim(
-        slots,
+    bracket = seat_double_elim(
         participants,
         grand_final_reset=grand_final_reset,
-        config={"protected_seeds": protected_seeds},
-        compact=compact,
+        protected_seeds=protected_seeds,
+        bye_rounds=bye_rounds,
         survivors=survivors,
+        compact=compact,
+        state=BracketState.coerce(state),
     )
     record(bracket, "generate_double_elim", audit=audit)
     return bracket
 
 
-def _build_bye_rounds_double_elim(
+def seat_double_elim(
     participants: list[Participant],
-    bye_rounds: dict[int, int],
-    grand_final_reset: bool,
+    *,
+    grand_final_reset: bool = True,
+    protected_seeds: int = 0,
+    bye_rounds: dict[int, int] | None = None,
+    survivors: int | None = None,
     compact: bool = True,
+    state: BracketState = BracketState.PUBLISHED,
+    arrange: Arrange | None = None,
 ) -> Bracket:
-    """Build a double-elim from a (possibly partial) per-seed bye configuration (byes <= 2).
+    """``generate_double_elim`` without the history entry, for a caller that records its own act.
 
-    The request is completed into a tiling ``2**rounds`` configuration, expanded into a full slot
-    list with the byed slots empty, and handed to the ordinary :func:`build_double_elim`. The
-    occupant-count engine then auto-advances bye'd seeds through the winners bracket and skips the
-    loser-drops those byes would have produced, so the losers bracket fills exactly as it would
-    for the equivalent non-byed field.
+    ``arrange`` adjusts the seated slots. Custom byes seat strictly by seed and ignore it.
     """
+    validate_participants(participants)
+    check_elim_options(protected_seeds, bye_rounds, survivors)
     ordered = sorted(participants, key=lambda p: p.seed)
+    if bye_rounds is not None:
+        slots, config = _slots_for_byes(ordered, bye_rounds)
+    else:
+        slots = seat_by_seed(ordered, protected_seeds, arrange)
+        config = {"protected_seeds": protected_seeds}
+    if not compact:
+        config["compact"] = False  # so a rebuild (reseed, with_participants) keeps the layout
+    return build_double_elim(
+        slots,
+        participants,
+        grand_final_reset=grand_final_reset,
+        state=state,
+        config=config,
+        compact=compact,
+        survivors=survivors,
+    )
+
+
+def _slots_for_byes(
+    ordered: list[Participant], bye_rounds: dict[int, int]
+) -> tuple[list[Participant | None], dict[str, Any]]:
+    """Slots and config for a (possibly partial) per-seed bye configuration (byes <= 2).
+
+    The request is completed into a tiling ``2**rounds`` configuration and expanded into a full
+    slot list with the byed slots empty. The occupant-count engine then auto-advances bye'd seeds
+    through the winners bracket and skips the loser-drops those byes would have produced, so the
+    losers bracket fills exactly as it would for the equivalent non-byed field.
+    """
     completion = complete_bye_rounds(len(ordered), bye_rounds)
     if max(completion.completed.values(), default=0) > MAX_DOUBLE_ELIM_BYE_LEVEL:
         raise ValidationError(
@@ -528,26 +530,9 @@ def _build_bye_rounds_double_elim(
             "Use allowable_bye_options(n, max_bye_level=2) to see the configurations this "
             "field supports."
         )
-
-    by_seed = {p.seed: p for p in ordered}
-    slots: list[Participant | None] = [
+    # By rank, not seed number: seeds may have gaps where an entrant dropped out.
+    by_seed = dict(enumerate(ordered, start=1))
+    slots = [
         by_seed[s] if s is not None else None for s in expand_byes_to_slots(completion.completed)
     ]
-    return build_double_elim(
-        slots,
-        participants,
-        grand_final_reset=grand_final_reset,
-        config=_bye_config(completion),
-        compact=compact,
-    )
-
-
-def _bye_config(completion: ByeCompletion) -> dict[str, Any]:
-    """Config block recording the completed byes and what the engine added to the request."""
-    config: dict[str, Any] = {"bye_rounds": dict(completion.completed)}
-    if completion.added:
-        config["bye_rounds_requested"] = {
-            s: completion.requested.get(s, 0) for s in sorted(completion.requested)
-        }
-        config["bye_rounds_added"] = dict(completion.added)
-    return config
+    return slots, completion.to_config()

@@ -1,15 +1,27 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import Any
 
-from ..models.bracket import Bracket
+from ..errors import ValidationError
 from ..models.enums import BracketSide, MatchStatus
 from ..models.match import Match
 from ..models.participant import Participant
+from ..seeding.algorithms import assert_protected_seeds, seed_slots, standard_bracket_positions
+from ..utils.math import next_power_of_2
 
-__all__ = ["BaseFormat", "IdGen", "make_match", "build_standard_bracket"]
+__all__ = [
+    "Arrange",
+    "IdGen",
+    "build_standard_bracket",
+    "check_elim_options",
+    "make_match",
+    "seat_by_seed",
+]
+
+# A last adjustment to the seated slots, in place. A tournament phase uses it to undo first-round
+# rematches between players from the same pool.
+Arrange = Callable[[list[Participant | None]], None]
 
 
 class IdGen:
@@ -105,12 +117,33 @@ def build_standard_bracket(
     return matches, round_match_ids, final_id
 
 
-class BaseFormat(ABC):
-    """Abstract base for bracket formats. Concrete formats expose module-level generate_*()."""
+def check_elim_options(
+    protected_seeds: int, bye_rounds: dict[int, int] | None, survivors: int | None
+) -> None:
+    """Refuse option pairs that each decide the shape of an elimination bracket."""
+    if bye_rounds is not None and protected_seeds:
+        raise ValidationError(
+            "protected_seeds and bye_rounds cannot be combined; bye_rounds fully "
+            "determines the round structure."
+        )
+    if bye_rounds is not None and survivors is not None:
+        raise ValidationError("survivors (truncation) cannot be combined with bye_rounds.")
+    if survivors is not None and protected_seeds:
+        raise ValidationError("survivors (truncation) cannot be combined with protected_seeds.")
 
-    format_name: str
 
-    @abstractmethod
-    def generate(self, participants: list[Participant], **kwargs: Any) -> Bracket:
-        """Produce a fully-initialised Bracket for this format."""
-        raise NotImplementedError
+def seat_by_seed(
+    ordered: list[Participant], protected_seeds: int = 0, arrange: Arrange | None = None
+) -> list[Participant | None]:
+    """Slots for a seed-ordered field, padded to a power of two with ``None`` (a bye)."""
+    size = next_power_of_2(len(ordered))
+    if protected_seeds:
+        assert_protected_seeds(
+            [pos if pos <= len(ordered) else None for pos in standard_bracket_positions(size)],
+            protected_seeds,
+            size,
+        )
+    slots = seed_slots(ordered, size)
+    if arrange is not None:
+        arrange(slots)
+    return slots

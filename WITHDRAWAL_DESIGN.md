@@ -135,7 +135,7 @@ somewhere `Participant` isn't — a caller reading a standings row has no way to
 ### Two traps this creates
 
 1. **Every field-by-field rebuild drops unknown fields.** There are **three**, not the one this
-   doc originally named: `_reseed` in `tournament.py` (crossing a phase boundary), `_reseed_rebuild`
+   doc originally named: `_reseed` in `tournament/phases.py` (crossing a phase boundary), `_reseed_rebuild`
    in `operations.py` (`reseed()` regenerates rather than mutates), and `_participant_from_dict`.
    A new field is silently lost at each. All three carry it explicitly and all three are pinned by
    a test — the phase-boundary one is not reachable until step 4, and is pinned anyway, because

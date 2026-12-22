@@ -71,6 +71,16 @@ class Tournament:
     # AUDIT_LOG_DESIGN.md.
     seq: int = 0  # The seq of the tournament's latest event; see ``Bracket.seq``.
 
+    def __repr__(self) -> str:
+        phases = ", ".join(f"{p.id} ({p.format}, {p.state.value})" for p in self.phases)
+        return f"<Tournament: {len(self.participants)} participants, phases: {phases}>"
+
+    def __str__(self) -> str:
+        """Every phase as text. See :func:`~pybracket.render`."""
+        from ..render import render
+
+        return render(self)
+
 
 @dataclass(frozen=True)
 class Ranked:

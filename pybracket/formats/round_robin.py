@@ -43,7 +43,7 @@ def generate_round_robin(
     tiebreakers: list[Tiebreaker] | None = None,
     points: PointsSystem | None = None,
     times: int = 1,
-    state: BracketState = BracketState.PUBLISHED,
+    state: BracketState | str = BracketState.PUBLISHED,
     pool_index: int | None = None,
     audit: Audit | None = None,
 ) -> Bracket:
@@ -109,7 +109,7 @@ def generate_round_robin(
 
     bracket = Bracket(
         format="round_robin",
-        state=state,
+        state=BracketState.coerce(state),
         participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,

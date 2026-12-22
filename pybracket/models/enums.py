@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import TypeVar
+
+from ..errors import ValidationError
 
 __all__ = [
     "MatchStatus",
@@ -17,12 +20,30 @@ __all__ = [
 ]
 
 
+E = TypeVar("E", bound="_Enum")
+
+
 class _Enum(Enum):
     """An enum hashed by identity. Members are singletons, so this means the same thing, but
     ``Enum``'s own hash runs Python code, on every set or dict lookup in every loop over matches.
     """
 
     __hash__ = object.__hash__
+
+    @classmethod
+    def coerce(cls: type[E], value: E | str) -> E:
+        """The member itself, or the one with this value, so callers can pass ``"forfeit"``.
+
+        Every public function that takes an enum starts here. Code past that point compares
+        members with ``is``, where a string would silently match nothing.
+        """
+        if isinstance(value, cls):
+            return value
+        try:
+            return cls(value)
+        except ValueError:
+            options = ", ".join(repr(m.value) for m in cls)
+            raise ValidationError(f"{value!r} is not a {cls.__name__}: use one of {options}.") from None
 
 
 class MatchStatus(_Enum):

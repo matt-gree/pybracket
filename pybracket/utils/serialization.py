@@ -313,11 +313,10 @@ def _config_from_dict(config: dict[str, Any]) -> dict[str, Any]:
     cd = out.get("cross_division")
     if isinstance(cd, dict):
         out["cross_division"] = CrossDivision.from_spec(cd)
-    # 'bye_rounds' (single_elim) is a seed->count map; JSON turns its int keys into strings,
-    # so coerce them back so dict and JSON round-trips agree.
-    bye_rounds = out.get("bye_rounds")
-    if isinstance(bye_rounds, dict):
-        out["bye_rounds"] = {int(k): int(v) for k, v in bye_rounds.items()}
+    # The bye maps go from seed to count; JSON turns their int keys into strings.
+    for key in ("bye_rounds", "bye_rounds_requested", "bye_rounds_added"):
+        if isinstance(out.get(key), dict):
+            out[key] = {int(seed): int(count) for seed, count in out[key].items()}
     return out
 
 

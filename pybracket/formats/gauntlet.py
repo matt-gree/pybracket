@@ -246,7 +246,7 @@ def generate_gauntlet(
     style: Literal["single", "dual"],
     opponent_choice: bool = False,
     choice_scope: Literal["round", "semifinals"] = "round",
-    state: BracketState = BracketState.PUBLISHED,
+    state: BracketState | str = BracketState.PUBLISHED,
     audit: Audit | None = None,
 ) -> Bracket:
     """Generate a single-sided (linear chain) or dual-sided (two-ladder) gauntlet.
@@ -255,6 +255,7 @@ def generate_gauntlet(
     tournament phase can review/reseed before ``publish_phase``.
     """
     validate_participants(participants)
+    state = BracketState.coerce(state)
     if style == "single":
         if opponent_choice:
             # A single gauntlet is a fixed ladder: the next opponent is always the next seed
