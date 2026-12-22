@@ -216,7 +216,8 @@ Per-phase state reuses `BracketState` (`DRAFT` → `PUBLISHED` → `COMPLETE`).
 
 - A phase is **draftable** iff every phase named by its `entrants` `SlotRef`s is `COMPLETE`.
 - `draft_phase` resolves sources → seed order (per `Qualification.seeding`) → builds the
-  phase's bracket(s) in `DRAFT`. `new_seed_order` overrides, flipping `seeding` to `manual`.
+  phase's bracket(s) in `DRAFT`. `new_seed_order` overrides, flipping `seeding` to `manual`. It is the whole
+  entry list, so it can also name a participant who did not qualify.
 - `preview_phase` does the same with placeholder qualifiers and never requires sources to be
   played — it can cascade through *all* downstream phases for a full bracket preview.
 - `publish_phase` re-settles and flips `DRAFT` → `PUBLISHED`.
@@ -328,6 +329,8 @@ resolved qualifier set and seeding for each dependent and compare:
   from the source; revert dependents first, or use `edit_phase_result`.
 - `end_phase` / `end_tournament` (`tournament/ending.py`) end what won't be finished, bracket by
   bracket through `end_bracket`. An ended phase is complete, so its dependents can be drafted.
+  `settle` (a `SettlePolicy`) says how to rank pools whose players played different numbers of
+  matches. Finished pools are left alone unless named with `group`.
   `resume_phase` is refused while a dependent is live, for the same reason as an unwind.
 - `edit_changes_advancement(...)` / `dependent_phases(t, id, *, transitive=, live_only=)` —
   side-effect-free queries (a UI can preview the revert set before committing).

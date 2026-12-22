@@ -57,6 +57,10 @@ class StandingsContext:
             for pid in participant_ids
         } if points_system is not None else dict.fromkeys(participant_ids, 0.0)
 
+    def matches_played(self, pid: Any) -> int:
+        """Matches with a result, byes that scored included."""
+        return self.wins[pid] + self.losses[pid] + self.draws[pid]
+
     def _bump_adv(self, pid: Any, adv: AdvancementType) -> None:
         counts = self.adv_counts[pid]
         counts[adv] = counts.get(adv, 0) + 1

@@ -371,11 +371,15 @@ def edit_game(bracket, match_id, game_number, winner_id, *, stats, metadata, mod
 
 def end_series(bracket, match_id, winner_id=None, *, advancement_type, metadata, audit) -> Bracket
 def resume_series(bracket, match_id, *, audit) -> tuple[Bracket, list[UnwindSignal]]
-def end_bracket(bracket, winner_id=None, *, audit) -> Bracket
+def end_bracket(bracket, winner_id=None, *, settle="total", no_shows=None, audit) -> Bracket
+def ending_options(bracket, no_shows=None) -> dict[SettlePolicy, list[Standing]]
+def find_no_shows(bracket) -> list[Any]
 def resume_bracket(bracket, *, audit) -> Bracket      # the board exactly as it was
-def end_phase(t, phase_id, winner_id=None, *, group=None, audit) -> Tournament
+def end_phase(
+    t, phase_id, winner_id=None, *, group=None, settle="total", no_shows=None, audit
+) -> Tournament
 def resume_phase(t, phase_id, *, group=None, audit) -> Tournament
-def end_tournament(t, *, audit) -> Tournament
+def end_tournament(t, *, settle="total", audit) -> Tournament
 def resume_tournament(t, *, audit) -> Tournament
 
 def unwind_result(

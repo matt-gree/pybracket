@@ -11,6 +11,7 @@ from .enums import (
     ByeCredit,
     MatchStatus,
     PairingMethod,
+    SettlePolicy,
     SwissEditPolicy,
     WithdrawalPolicy,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "PairingMethod",
     "SwissEditPolicy",
     "WithdrawalPolicy",
+    "SettlePolicy",
     "Participant",
     "players",
     "Placement",

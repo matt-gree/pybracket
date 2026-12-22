@@ -103,7 +103,8 @@ def get_winner(bracket: Bracket) -> Participant | None:
         return None
     gf, reset = grand_final_matches(bracket)
     if gf is not None:
-        if reset is not None and reset.participant1_id is not None and reset.winner_id is None:
+        due = reset is not None and reset.winner_id is None and reset.participant1_id is not None
+        if ended is not None and due:
             return None  # ended early with the deciding set still to play
         decider = reset if (reset is not None and reset.status is MatchStatus.COMPLETED) else gf
         if decider.winner_id is not None:

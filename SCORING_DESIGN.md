@@ -84,6 +84,13 @@ Series score and decisions:
   Removing a game puts its mode back. A mode with no game left is refused. A pair is kept as a tuple, so
   `("Mario", "Wario")` still matches after JSON has turned it into a list.
 
+An unfinished table is ranked by the `SettlePolicy` stored in `config["ended"]`. Averaging divides
+every tiebreaker that is a sum by what it sums over (matches, games or opponents) and leaves
+percentages and caller-supplied ratings alone. The rules follow real ones: points per game settled
+English football's 2019-20 season, FIDE ignores a player who completed under half a round robin,
+and the ATP Finals separates equal records by matches played. Weighting by strength of opponents
+(generalized row sum, Bradley-Terry) was left out: players can't check it by hand.
+
 `end_series` settles a series short of its length and stores nothing extra: a `COMPLETED` match
 whose games don't decide it was ended early. That is how `resume_series` knows it, and why
 correcting one of its games doesn't reopen it. Its winner follows the score, unless it was given to

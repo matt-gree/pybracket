@@ -7,7 +7,7 @@ from functools import partial
 from typing import Any
 
 from ..advancement.engine import open_for_play
-from ..errors import BracketStateError, ValidationError
+from ..errors import BracketStateError, ParticipantNotFoundError, ValidationError
 from ..events import record
 from ..formats.registry import build, phase_config
 from ..models.audit import Audit
@@ -187,8 +187,11 @@ def draft_phase(
     """Resolve a phase's entrants from finished upstream results and build it in ``DRAFT``.
 
     The bracket(s) are fully built and settled but left ``DRAFT`` so the TO can review (and,
-    via ``new_seed_order`` — a list of participant ids, seed 1 first — reorder) before
+    via ``new_seed_order`` — a list of participant ids, seed 1 first — change it) before
     publishing. Requires every source phase to be complete.
+
+    ``new_seed_order`` is the whole entry list. It can leave a qualifier out, or put in anyone in
+    the tournament who didn't qualify. Drafting again replaces the draft.
     """
     guard_tournament_ended(t)
     phase = find_phase(t, phase_id)
@@ -202,8 +205,7 @@ def draft_phase(
     seed_order, ranked_by_source = resolve_entrants(t, phase.entrants, preview=False)
     repair = phase.entrants.seeding == "snake"
     if new_seed_order is not None:
-        by_id = {p.id: p for p in seed_order}
-        seed_order = [by_id[pid] for pid in new_seed_order]
+        seed_order = _named_entrants(t, new_seed_order)
         ranked_by_source = [seed_order]
         repair = False
 
@@ -220,6 +222,17 @@ def draft_phase(
                  "manual": new_seed_order is not None},
            audit=audit)
     return new
+
+
+def _named_entrants(t: Tournament, ids: list[Any]) -> list[Participant]:
+    by_id = {p.id: p for p in t.participants}
+    if unknown := [pid for pid in ids if pid not in by_id]:
+        raise ParticipantNotFoundError(
+            f"new_seed_order {unknown!r} are not in this tournament.", participant_ids=unknown
+        )
+    if gone := [pid for pid in ids if by_id[pid].withdrawn]:
+        raise ValidationError(f"new_seed_order {gone!r} have withdrawn; reinstate() them first.")
+    return [by_id[pid] for pid in ids]
 
 
 def preview_phase(

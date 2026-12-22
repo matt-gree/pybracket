@@ -24,7 +24,7 @@ from .advancement import (
     unwind_result,
 )
 from .changes import BracketChanges, TournamentChanges, bracket_changes, tournament_changes
-from .ending import end_bracket, resume_bracket
+from .ending import end_bracket, ending_options, find_no_shows, resume_bracket
 from .errors import (
     BracketStateError,
     InvalidResultError,
@@ -88,6 +88,7 @@ from .models import (
     Ranked,
     Round,
     Series,
+    SettlePolicy,
     SlotRef,
     Standing,
     SwissEditPolicy,
@@ -195,6 +196,7 @@ __all__ = [
     "PairingMethod",
     "SwissEditPolicy",
     "WithdrawalPolicy",
+    "SettlePolicy",
     "Participant",
     "players",
     "Placement",
@@ -262,6 +264,8 @@ __all__ = [
     "end_series",
     "resume_series",
     "end_bracket",
+    "ending_options",
+    "find_no_shows",
     "resume_bracket",
     "end_phase",
     "resume_phase",

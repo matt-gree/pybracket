@@ -52,7 +52,8 @@ Roughly bottom-up:
   pre-play, any format), `add_participant` (late entry: Swiss, round robin, league; the scheduling
   is `formats/late_entry.py`), `rename_participant`, `publish_bracket`.
 - **series.py** — `set_best_of`, and `carry_series`, which keeps it when a bracket is rebuilt.
-- **ending.py** — `end_bracket` / `resume_bracket`, for a bracket that won't be finished.
+- **ending.py** — `end_bracket` / `resume_bracket`, for a bracket that won't be finished,
+  and `SettlePolicy` for ranking an uneven table. `tiebreakers/standings.py` applies the policy.
 - **play.py**, **render.py** — `play_out` (a whole event in one call) and the text drawing behind
   `print(bracket)`. When you debug a bracket, print it.
 - **invariants.py** — `check_invariants` / `bracket_violations`: the structural checks a caller

@@ -36,7 +36,10 @@ def render(what: Bracket | Tournament) -> str:
     names = {p.id: _short(p.name) for p in what.participants}
     title = what.format.replace("_", " ")
     played = sum(m.status is MatchStatus.COMPLETED for m in what.matches)
-    state = "ended early" if "ended" in what.config else what.state.value
+    ended = what.config.get("ended")
+    state = what.state.value if ended is None else "ended early"
+    if ended is not None and ended["settle"] != "total":
+        state += f" ({ended['settle'].replace('_', ' ')})"
     blocks = [f"{title} · {len(what.participants)} players · {state} · {played} played"]
     blocks += _tables(what, names) if what.format in STANDINGS_FORMATS else _trees(what, names)
     blocks.append(_footer(what, names))
@@ -131,6 +134,7 @@ def _table(b: Bracket, standings: list[Standing], names: dict[Any, str]) -> str:
     rows = [["", "", "W", "L", *(["D"] if draws else []), *(["Pts"] if points else [])]]
     for s in standings:
         name = names.get(s.participant_id, "?") + (" (out)" if s.withdrawn else "")
+        name += " (no-show)" if s.no_show else ""
         row = [str(s.rank), name, str(s.wins), str(s.losses)]
         rows.append(row + ([str(s.draws)] if draws else []) + ([f"{s.points:g}"] if points else []))
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]

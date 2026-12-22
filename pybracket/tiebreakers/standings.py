@@ -4,6 +4,8 @@ from typing import Any
 
 from ..errors import ParticipantNotFoundError
 from ..models.bracket import Bracket
+from ..models.enums import SettlePolicy
+from ..models.match import Match
 from ..models.points import PointsSystem
 from ..models.standing import Standing
 from .accumulated import AccumulatedTiebreaker
@@ -109,6 +111,10 @@ def get_standings(
 
     ``participant_ids`` restricts ranking to a subset (e.g. one league division's teams), ranked
     by their full record against everyone they played; the rest of the field is ignored.
+
+    A bracket ended early is ranked by the :class:`~pybracket.SettlePolicy` it was ended with, and
+    its no-shows come last. Where that ranks by average, ``tiebreaker_scores`` holds averages, and
+    players level on the first of them are separated by who played more matches.
     """
     pids = (
         list(participant_ids)
@@ -121,8 +127,30 @@ def get_standings(
         raise ParticipantNotFoundError(
             f"participant_ids {missing!r} are not in this bracket.", participant_ids=missing
         )
+    ended = bracket.config.get("ended") or {}
+    settle = SettlePolicy(ended.get("settle", SettlePolicy.TOTAL))
+    no_shows = set(ended.get("no_shows", ()))
+    average = settle is not SettlePolicy.TOTAL
+    if not no_shows:
+        return _rank(bracket, pids, bracket.matches, average)
+    counted = bracket.matches
+    if settle is SettlePolicy.DROP_NO_SHOWS:
+        counted = [m for m in counted if not no_shows & {m.participant1_id, m.participant2_id}]
+    table = _rank(bracket, [pid for pid in pids if pid not in no_shows], counted, average)
+    # The no-shows keep the record they really had, below everyone else.
+    last = _rank(bracket, [pid for pid in pids if pid in no_shows], bracket.matches, average)
+    for s in last:
+        s.rank += len(table)
+        s.no_show = True
+    return table + last
+
+
+def _rank(
+    bracket: Bracket, pids: list[Any], matches: list[Match], average: bool
+) -> list[Standing]:
+    """The table of ``pids`` over ``matches``, on totals or on averages."""
     ctx = StandingsContext(
-        bracket.matches,
+        matches,
         pids,
         points_system=_points_system(bracket),
         bye_scores_win=bracket.format == "swiss",
@@ -134,8 +162,15 @@ def get_standings(
     score_map: dict[Any, dict[str, float]] = {
         pid: {tb.name: tb.score(pid, ctx) for tb in scalars} for pid in pids
     }
+    keys = [tb.name for tb in scalars]
+    if average:
+        for pid in pids:
+            for tb in scalars:
+                score_map[pid][tb.name] /= _sample(tb, pid, ctx)
+            score_map[pid]["matches_played"] = float(ctx.matches_played(pid))
+        keys.insert(1, "matches_played")
     score_key: dict[Any, tuple[float, ...]] = {
-        pid: tuple(score_map[pid][tb.name] for tb in scalars) for pid in pids
+        pid: tuple(score_map[pid][key] for key in keys) for pid in pids
     }
     seed_of = {p.id: p.seed for p in bracket.participants}
     withdrawn_ids = {p.id for p in bracket.participants if p.withdrawn}
@@ -173,6 +208,22 @@ def get_standings(
             )
         rank += len(group)
     return standings
+
+
+def _sample(tb: Tiebreaker, pid: Any, ctx: StandingsContext) -> int:
+    """How many matches, games or opponents a tiebreaker's score adds up over, at least 1.
+
+    A score that isn't a sum (a percentage, a rating the caller supplied) is left alone.
+    """
+    n = 1
+    if isinstance(tb, WinCountTiebreaker):
+        n = ctx.matches_played(pid)
+    elif isinstance(tb, AccumulatedTiebreaker) and tb.agg in ("for", "against", "diff"):
+        per_match = tb.input in ("wins", "draws", "points")
+        n = ctx.matches_played(pid) if per_match else ctx.count[pid]
+    elif isinstance(tb, BuchholzTiebreaker):
+        n = len(ctx.opponents[pid]) - tb.truncated
+    return max(n, 1)
 
 
 def _scalar_groups(

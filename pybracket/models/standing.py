@@ -33,3 +33,6 @@ class Standing:
     # Mirrors Participant.withdrawn so a table can be rendered without a second lookup. Under
     # VOID_REMAINING this row has fewer games played than the rest; whether to say so, strike the
     # row through, or ignore it is the caller's call. The library renders nothing.
+    no_show: bool = False
+    # In a table ended early: they left most of their matches unplayed (or the caller said so), so
+    # they rank below everyone else. See SettlePolicy.

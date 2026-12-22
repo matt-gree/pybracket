@@ -13,6 +13,7 @@ __all__ = [
     "PairingMethod",
     "SwissEditPolicy",
     "WithdrawalPolicy",
+    "SettlePolicy",
     "BracketFormat",
     "OPEN_STATUSES",
     "STANDINGS_FORMATS",
@@ -133,6 +134,22 @@ class WithdrawalPolicy(_Enum):
     FORFEIT_REMAINING = "forfeit_remaining"  # Unplayed matches become FORFEIT wins for the opponent.
     VOID_REMAINING = "void_remaining"  # Unplayed matches become NOT_NEEDED; nobody is credited.
     EXPUNGE = "expunge"  # Struck from the competition: they and all their matches leave the board.
+
+
+class SettlePolicy(_Enum):
+    """How a table is ranked when it was ended with matches unplayed.
+
+    Records are then uneven, and somebody gains or loses by it whichever way they are compared, so
+    the caller picks. ``TOTAL`` favours whoever played more, ``AVERAGE`` whoever stopped while
+    ahead. The other two deal with the no-shows, the players who left most of their matches
+    unplayed, and then compare everyone else by average. Use
+    :func:`~pybracket.ending_options` to see the table each would give.
+    """
+
+    TOTAL = "total"  # Rank on wins (or points) as they stand. An unplayed match is worth nothing.
+    AVERAGE = "average"  # Rank on wins (or points) per match played.
+    DROP_NO_SHOWS = "drop_no_shows"  # Results against a no-show don't count for anyone.
+    FORFEIT_NO_SHOWS = "forfeit_no_shows"  # A no-show loses each match they left unplayed.
 
 
 class BracketFormat(_Enum):

@@ -264,8 +264,11 @@ def _check_state(bracket: Bracket, out: list[str]) -> None:
         return
     for mid, _ in bracket.config.get("ended", {}).get("open", []):
         m = next((x for x in bracket.matches if x.id == mid), None)
-        if m is None or m.status is not MatchStatus.NOT_NEEDED:
-            out.append(f"Match {mid} was closed when the bracket was ended, but is not NOT_NEEDED.")
+        closed = m is not None and (
+            m.status is MatchStatus.NOT_NEEDED or m.advancement_type is AdvancementType.FORFEIT
+        )
+        if not closed:
+            out.append(f"Match {mid} was closed when the bracket was ended, but is open.")
     complete = is_complete(bracket)
     if complete and bracket.state is not BracketState.COMPLETE:
         out.append("Every match is settled but the bracket is not COMPLETE.")

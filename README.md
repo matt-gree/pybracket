@@ -447,9 +447,38 @@ Not everything gets finished. Each of these keeps every result already in, and h
 | Pools running late | `end_phase(t, "pools")` | `resume_phase` | The next phase can be drafted. |
 | The whole event | `end_tournament(t)` | `resume_tournament` | Everyone gets a final placement, and phases that never started are skipped. |
 
-Nobody is credited for a match that wasn't played. A series under way when its bracket ends doesn't
+Unless you choose forfeits below, nobody is credited for a match that wasn't played. A series under way when its bracket ends doesn't
 count, so call `end_series` on it first if it should. After that, a score can still be corrected,
 but to change who won, resume, make the change and end it again.
+
+#### Pools that weren't played out
+
+When a few players leave without finishing, everyone else has played a different number of matches.
+No way of comparing them is fair to all, so you pick one with `settle`:
+
+| `settle` | How the table is ranked | Who it can hurt |
+|---|---|---|
+| `"total"` (default) | On wins or points as they stand | Anyone whose opponent never turned up |
+| `"average"` | On wins or points per match, then whoever played more | Anyone who played on and lost, against someone who stopped ahead |
+| `"drop_no_shows"` | Results against a no-show count for nobody | Anyone who beat them |
+| `"forfeit_no_shows"` | A no-show loses every match they left unplayed | Anyone who played them and lost |
+
+```python
+pool = t.phases[0].brackets[0]
+pb.find_no_shows(pool)                   # -> ids of those who left most of their matches unplayed
+pb.ending_options(pool)                  # -> the table under each rule; changes nothing
+
+t = pb.end_phase(t, "pools", settle="drop_no_shows")   # no_shows=[...] to name them yourself
+t = pb.advance_phase(t, "cut")                         # build the bracket and open it
+```
+
+Everything but `"total"` ranks no-shows below everyone else. They are whoever played less than half
+as much of their schedule as the player who played the most, so a pool stopped early for everyone
+singles nobody out. That can't tell whose fault it was, so pass `no_shows` when you know better.
+
+A no-show can still reach the bracket if it takes everyone. To keep them out, withdraw them with
+`withdraw_participant`. To put in someone who didn't qualify, list the whole field:
+`advance_phase(t, "cut", [*ids, late_id])`. Best of all is to choose the rule before play starts.
 
 ### Withdrawal
 

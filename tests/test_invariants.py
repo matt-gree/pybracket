@@ -155,6 +155,8 @@ def test_a_partial_history_is_valid() -> None:
 
 _DRAWS = pb.PointsSystem(draws_allowed=True)
 
+_TABLES = ("round_robin", "league", "swiss")
+
 BUILDERS: dict[str, Callable[[int], Bracket]] = {
     "single_elim": lambda n: pb.generate_single_elim(make_participants(n), third_place_match=n >= 4),
     "double_elim": lambda n: pb.generate_double_elim(make_participants(n)),
@@ -183,7 +185,12 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
         return pb.resume_bracket(b)
     if roll > 0.97:
         name = rng.choice([None, *(p.id for p in b.participants)])
-        return pb.end_bracket(b, name if b.format in ("single_elim", "double_elim") else None)
+        if b.format not in _TABLES:
+            return pb.end_bracket(b, name)
+        return pb.end_bracket(
+            b, settle=rng.choice(list(pb.SettlePolicy)),
+            no_shows=rng.choice([None, [], [rng.choice(b.participants).id]]),
+        )
     roll = rng.random()
     if roll < 0.08 and (under_way := [m for m in ready if m.games]):
         m = rng.choice(under_way)
@@ -303,7 +310,9 @@ def test_ending_and_resuming_restores_the_board(fmt: str, n: int, seed: int) -> 
             b = pb.resume_bracket(b)
     if pb.is_complete(b):
         return
-    ended = pb.end_bracket(b)
+    ended = pb.end_bracket(b) if b.format not in _TABLES else (
+        pb.end_bracket(b, settle=rng.choice(list(pb.SettlePolicy)))
+    )
     pb.check_invariants(ended)
     assert pb.is_complete(ended) and pb.get_ready_matches(ended) == []
     again = pb.bracket_from_json(pb.bracket_to_json(ended))

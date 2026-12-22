@@ -199,6 +199,17 @@ class TestEndBracket:
         assert pb.get_winner(b) is None
         assert [p.position_label for p in pb.get_placements(b)][:3] == ["Top 2", "Top 2", "3rd"]
 
+    def test_a_deciding_set_voided_by_a_withdrawal_is_not_an_ending(self) -> None:
+        b = pb.generate_double_elim(make_participants(4))
+        while len(ready := pb.get_ready_matches(b)) and ready[0].bracket_side.value != "grand_final":
+            b = pb.report_result(b, ready[0].id, ready[0].participant1_id)
+        final = pb.get_ready_matches(b)[0]
+        b = pb.report_result(b, final.id, final.participant2_id)
+        b, _ = pb.withdraw(b, final.participant2_id, "void_remaining")
+        winner = pb.get_winner(b)
+        assert winner is not None and winner.id == final.participant2_id
+        assert [p.position for p in pb.get_placements(b)] == [1, 2, 3, 4]
+
     @pytest.mark.parametrize("make", [
         lambda: pb.generate_round_robin(make_participants(6)),
         lambda: pb.generate_league(make_participants(6), divisions=2),
