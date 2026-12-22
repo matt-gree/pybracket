@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from ..advancement.engine import settle_initial
+from ..advancement.engine import guard_ended, settle_initial
 from ..errors import BracketStateError, ValidationError
 from ..events import carry_history, record
 from ..models.audit import Audit
@@ -46,6 +46,7 @@ def _rebuild_league(bracket: Bracket, **overrides: Any) -> Bracket:
             f"League transforms apply only to a league bracket, not {bracket.format}. "
             "generate_league() makes one."
         )
+    guard_ended(bracket)
     if any(m.advancement_type in PLAYED_RESULTS for m in bracket.matches):
         raise BracketStateError("Cannot transform a league once results have been reported.")
     new = rebuild(bracket, bracket.participants, **overrides)

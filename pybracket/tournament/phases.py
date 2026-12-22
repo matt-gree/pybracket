@@ -17,7 +17,7 @@ from ..models.participant import Participant
 from ..models.tournament import Phase, PhaseSpec, Tournament
 from ..seeding.pool_seeding import repair_first_round, snake_pool_assignment
 from ..utils.validation import validate_participants
-from .wiring import find_phase, is_phase_draftable, resolve_entrants
+from .wiring import find_phase, guard_tournament_ended, is_phase_draftable, resolve_entrants
 
 __all__ = [
     "generate_tournament",
@@ -190,6 +190,7 @@ def draft_phase(
     via ``new_seed_order`` — a list of participant ids, seed 1 first — reorder) before
     publishing. Requires every source phase to be complete.
     """
+    guard_tournament_ended(t)
     phase = find_phase(t, phase_id)
     if phase.entrants is None:
         raise ValidationError(f"Phase {phase_id!r} is the field phase; it is not drafted.")
@@ -226,6 +227,7 @@ def preview_phase(
 ) -> Tournament:
     """Build a preliminary ``DRAFT`` for a phase using placeholder qualifiers, before its
     sources have finished. Each bracket is flagged ``config["preview"] = True``."""
+    guard_tournament_ended(t)
     phase = find_phase(t, phase_id)
     if phase.entrants is None:
         raise ValidationError(f"Phase {phase_id!r} is the field phase; nothing to preview.")
@@ -250,6 +252,7 @@ def publish_phase(
     t: Tournament, phase_id: str, *, audit: Audit | None = None
 ) -> Tournament:
     """Flip a ``DRAFT`` phase to ``PUBLISHED``, re-settling its bracket(s) for play."""
+    guard_tournament_ended(t)
     phase = find_phase(t, phase_id)
     if phase.state is not BracketState.DRAFT or not phase.brackets:
         raise BracketStateError(f"Phase {phase_id!r} must be a built DRAFT to publish.")
@@ -277,6 +280,7 @@ def revert_phase(
     Note this discards the phase's brackets and their histories outright — the tournament log
     keeps the fact of the teardown, but a reverted phase's play is gone. Re-drafting builds fresh.
     """
+    guard_tournament_ended(t)
     phase = find_phase(t, phase_id)
     if phase.entrants is None:
         raise ValidationError(f"Phase {phase_id!r} is the field phase; it cannot be reverted.")

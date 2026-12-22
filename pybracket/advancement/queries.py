@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..models.bracket import Bracket
-from ..models.enums import STANDINGS_FORMATS, BracketSide, MatchStatus
+from ..models.enums import OPEN_STATUSES, STANDINGS_FORMATS, BracketSide, MatchStatus
 from ..models.match import Match
 from ..models.participant import Participant
 
@@ -60,8 +60,8 @@ def get_ready_matches(bracket: Bracket) -> list[Match]:
 
 
 def is_complete(bracket: Bracket) -> bool:
-    """True when no match remains to be played."""
-    if bracket.format == "swiss":
+    """True when no match remains to be played, or the bracket was ended early."""
+    if bracket.format == "swiss" and "ended" not in bracket.config:
         target = int(bracket.config.get("rounds", 0))
         generated = max((m.round_number for m in bracket.matches), default=0)
         if generated < target:
@@ -72,17 +72,28 @@ def is_complete(bracket: Bracket) -> bool:
             if m.status is MatchStatus.READY:
                 return False
             continue
-        if m.status in (MatchStatus.READY, MatchStatus.PENDING, MatchStatus.PENDING_CHOICE):
+        if m.status in OPEN_STATUSES:
             return False
     return True
 
 
 def get_winner(bracket: Bracket) -> Participant | None:
-    """The overall tournament winner, or None if not yet decided."""
+    """The overall tournament winner, or None if not yet decided.
+
+    A bracket ended early (:func:`~pybracket.end_bracket`) has the winner it was given. Without
+    one, a standings format goes to its leader, and an elimination has none unless its final was
+    played.
+    """
     if not is_complete(bracket):
         return None
     if bracket.config.get("truncated_to"):
         return None  # a truncated qualifier bracket has co-survivors, no single champion
+    ended = bracket.config.get("ended")
+    if ended is not None:
+        if ended["winner_id"] is not None:
+            return get_participant(bracket, ended["winner_id"])
+        if not any(m.status is MatchStatus.COMPLETED for m in bracket.matches):
+            return None  # nothing was played
     if bracket.format in STANDINGS_FORMATS:
         from ..tiebreakers.standings import get_standings
 
@@ -92,6 +103,8 @@ def get_winner(bracket: Bracket) -> Participant | None:
         return None
     gf, reset = grand_final_matches(bracket)
     if gf is not None:
+        if reset is not None and reset.participant1_id is not None and reset.winner_id is None:
+            return None  # ended early with the deciding set still to play
         decider = reset if (reset is not None and reset.status is MatchStatus.COMPLETED) else gf
         if decider.winner_id is not None:
             return get_participant(bracket, decider.winner_id)

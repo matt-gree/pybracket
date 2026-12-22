@@ -58,8 +58,8 @@ def test_play_all_game_stats_accumulate_for_every_game() -> None:
 
 def test_play_all_level_series_is_a_draw_only_where_draws_are_on() -> None:
     sides = [pb.Participant("A", 1, "A"), pb.Participant("B", 2, "B")]
-    with pytest.raises(pb.ValidationError):
-        pb.set_best_of(pb.generate_round_robin(sides), Series(4, play_all=True))
+    with pytest.raises(pb.ValidationError, match="play_all=True"):
+        pb.set_best_of(pb.generate_round_robin(sides), 4)
 
     drawn = pb.generate_round_robin(sides, points=pb.PointsSystem(draws_allowed=True))
     b = pb.set_best_of(drawn, Series(4, play_all=True))

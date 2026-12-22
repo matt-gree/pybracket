@@ -22,6 +22,7 @@ from ..models.match import Match
 from ..models.participant import Participant
 from ..models.points import PointsSystem
 from ..models.round import Round
+from ..models.series import _as_json, as_label
 from ..models.tournament import Phase, Qualification, SlotRef, Tournament
 
 __all__ = [
@@ -238,7 +239,7 @@ def _match_to_dict(m: Match) -> dict[str, Any]:
     if m.play_all:
         out["play_all"] = True
     if m.game_plan:
-        out["game_plan"] = list(m.game_plan)
+        out["game_plan"] = [_as_json(g) for g in m.game_plan]
     return out
 
 
@@ -263,7 +264,7 @@ def _match_from_dict(d: dict[str, Any]) -> Match:
         games=[_game_from_dict(g) for g in d.get("games", [])],
         stats=_stats_from_dict(d.get("stats", {})),
         play_all=bool(d.get("play_all", False)),
-        game_plan=list(d.get("game_plan", [])),
+        game_plan=[as_label(g) for g in d.get("game_plan", [])],
     )
 
 

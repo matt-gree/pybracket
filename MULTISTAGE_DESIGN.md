@@ -326,6 +326,9 @@ resolved qualifier set and seeding for each dependent and compare:
 - `unwind_phase_result(t, phase_id, match_id, *, group=0)` — a *pure* unwind (leaves the source
   incomplete). Refused while any dependent is live, since it always strands what was drafted
   from the source; revert dependents first, or use `edit_phase_result`.
+- `end_phase` / `end_tournament` (`tournament/ending.py`) end what won't be finished, bracket by
+  bracket through `end_bracket`. An ended phase is complete, so its dependents can be drafted.
+  `resume_phase` is refused while a dependent is live, for the same reason as an unwind.
 - `edit_changes_advancement(...)` / `dependent_phases(t, id, *, transitive=, live_only=)` —
   side-effect-free queries (a UI can preview the revert set before committing).
 

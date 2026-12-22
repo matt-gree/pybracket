@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from .advancement.placement import still_in
 from .advancement.queries import get_ready_matches, get_winner, is_complete
 from .formats.league import division_standings, league_divisions
 from .models.bracket import Bracket
@@ -35,7 +36,8 @@ def render(what: Bracket | Tournament) -> str:
     names = {p.id: _short(p.name) for p in what.participants}
     title = what.format.replace("_", " ")
     played = sum(m.status is MatchStatus.COMPLETED for m in what.matches)
-    blocks = [f"{title} · {len(what.participants)} players · {what.state.value} · {played} played"]
+    state = "ended early" if "ended" in what.config else what.state.value
+    blocks = [f"{title} · {len(what.participants)} players · {state} · {played} played"]
     blocks += _tables(what, names) if what.format in STANDINGS_FORMATS else _trees(what, names)
     blocks.append(_footer(what, names))
     return "\n\n".join(block.rstrip() for block in blocks if block)
@@ -78,6 +80,9 @@ def _footer(b: Bracket, names: dict[Any, str]) -> str:
     champion = get_winner(b)
     if champion is not None:
         return f"Winner: {_short(champion.name)}"
+    if "ended" in b.config and b.format not in STANDINGS_FORMATS:
+        alive = ", ".join(names[pid] for pid in still_in(b))
+        return "No winner." + (f" Still in: {alive}" if alive else "")
     if is_complete(b):
         return "Complete"
     choices = [m for m in b.matches if m.status is MatchStatus.PENDING_CHOICE]

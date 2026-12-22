@@ -10,7 +10,7 @@ from ..models.placement import Placement
 from ..naming.round_names import ordinal
 from .queries import get_winner
 
-__all__ = ["get_placements"]
+__all__ = ["get_placements", "unsettled_matches", "still_in"]
 
 _STAGE_OFFSET = {
     BracketSide.WINNERS: 0,
@@ -53,10 +53,60 @@ def _add_eliminated(
             position += 1
 
 
+def unsettled_matches(bracket: Bracket) -> list[Match]:
+    """The matches nobody has won, whether still to play or closed when the bracket was ended.
+
+    Third-place matches are left out: nobody in one can still win.
+    """
+    return [
+        m
+        for m in bracket.matches
+        if m.status not in (MatchStatus.COMPLETED, MatchStatus.BYE)
+        and not m.metadata.get("consolation")
+    ]
+
+
+def _players(m: Match) -> list[Any]:
+    return [pid for pid in (m.participant1_id, m.participant2_id) if pid is not None]
+
+
+def still_in(bracket: Bracket) -> list[Any]:
+    """Who could still win an elimination, whoever got furthest first.
+
+    Unbeaten players in a double elimination come before those with a loss, and seed breaks ties.
+    """
+    order = {BracketSide.LOSERS: 0, BracketSide.WINNERS: 1000, BracketSide.GRAND_FINAL: 2000}
+    out: set[Any] = set()
+    reached: dict[Any, int] = {}
+    third_place = {m.id for m in bracket.matches if m.metadata.get("consolation")}
+    for m in bracket.matches:
+        if m.id in third_place:
+            continue
+        if m.winner_id is not None:
+            stage = order[m.bracket_side] + m.round_number + 1  # through to the next round
+            reached[m.winner_id] = max(stage, reached.get(m.winner_id, 0))
+        if m.loser_id is not None and m.next_loser_match_id in (None, *third_place):
+            out.add(m.loser_id)
+    for m in unsettled_matches(bracket):
+        for pid in _players(m):
+            out.discard(pid)  # beaten in the first grand final, and waiting to play the second
+            stage = order[m.bracket_side] + m.round_number
+            reached[pid] = max(stage, reached.get(pid, 0))
+    seeds = {p.id: p.seed for p in bracket.participants if not p.withdrawn}
+    alive = [pid for pid in reached if pid in seeds and pid not in out]
+    return sorted(alive, key=lambda pid: (-reached[pid], seeds[pid]))
+
+
 def get_placements(bracket: Bracket) -> list[Placement]:
-    """Final placements computed from bracket structure (only meaningful once complete)."""
+    """Final placements computed from bracket structure (only meaningful once complete).
+
+    In an elimination ended early, everyone still in shares the top ("Top 3"), listed in the order
+    of how far they had got, below the winner if one was named.
+    """
     if bracket.format in STANDINGS_FORMATS:
         return _standings_placements(bracket)
+    if "ended" in bracket.config:
+        return _elimination_placements(bracket)
     if bracket.config.get("truncated_to"):
         if bracket.format == "double_elim":
             return _truncated_de_placements(bracket)
@@ -195,10 +245,24 @@ def _elimination_placements(bracket: Bracket) -> list[Placement]:
         )
 
     seed_of = {p.id: p.seed for p in bracket.participants}
+    withdrawn = {p.id for p in bracket.participants if p.withdrawn}
+    alive: list[Any] = []
+    below = 2  # the champion is first, decided yet or not
+    if "ended" in bracket.config:
+        # A withdrawn player left waiting in a match went out there.
+        for m in unsettled_matches(bracket):
+            last_match.update({pid: m for pid in _players(m) if pid in withdrawn})
+        alive = [pid for pid in still_in(bracket) if pid != champion_id]
+        first = len(placements) + 1
+        label = ordinal(first) if len(alive) == 1 else f"Top {first + len(alive) - 1}"
+        placements += [Placement(pid, i, label, "") for i, pid in enumerate(alive, start=first)]
+        below = len(placements) + 1
     eliminated = [
-        (_stage_value(m), pid, m.id) for pid, m in last_match.items() if pid != champion_id
+        (_stage_value(m), pid, m.id)
+        for pid, m in last_match.items()
+        if pid != champion_id and pid not in alive
     ]
-    _add_eliminated(placements, eliminated, 2, seed_of, bracket)
+    _add_eliminated(placements, eliminated, below, seed_of, bracket)
 
     if consolation is not None and consolation.winner_id is not None:
         _apply_consolation(placements, consolation)

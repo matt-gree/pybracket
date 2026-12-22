@@ -369,6 +369,15 @@ def edit_game(bracket, match_id, game_number, winner_id, *, stats, metadata, mod
 # The same for one logged game of a series. Later matches are cleared only if the match's own
 # outcome changes; games the corrected series never needed are dropped and signalled.
 
+def end_series(bracket, match_id, winner_id=None, *, advancement_type, metadata, audit) -> Bracket
+def resume_series(bracket, match_id, *, audit) -> tuple[Bracket, list[UnwindSignal]]
+def end_bracket(bracket, winner_id=None, *, audit) -> Bracket
+def resume_bracket(bracket, *, audit) -> Bracket      # the board exactly as it was
+def end_phase(t, phase_id, winner_id=None, *, group=None, audit) -> Tournament
+def resume_phase(t, phase_id, *, group=None, audit) -> Tournament
+def end_tournament(t, *, audit) -> Tournament
+def resume_tournament(t, *, audit) -> Tournament
+
 def unwind_result(
     bracket: Bracket,
     match_id: int,

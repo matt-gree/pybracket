@@ -227,8 +227,9 @@ than re-deal. A rebuild with a new entrant refuses, since there is no division t
 
 `intra_division=False` drops the games within each division. With
 `CrossDivision(pairing="round_robin")` every member of one division plays every member of the
-others and nobody plays their own side: Triple Play is six players, two sides of three, nine
-games in three matchweeks. It needs a `cross_division` (or `fixtures=`), since otherwise there
+others and nobody plays their own side: six players in two sides of three play the nine
+games of a Triple Play night in three matchweeks. It ranks the players; for a night a *team* wins,
+enter two teams and play one nine-game series (see the README). It needs a `cross_division` (or `fixtures=`), since otherwise there
 would be nothing to play.
 
 ### Late entry

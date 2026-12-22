@@ -5,11 +5,13 @@ from .engine import (
     UnwindSignal,
     edit_game,
     edit_result,
+    end_series,
     report_choice,
     report_draw,
     report_game,
     report_result,
     report_results,
+    resume_series,
     unwind_game,
     unwind_result,
 )
@@ -38,6 +40,8 @@ __all__ = [
     "MatchResult",
     "unwind_game",
     "edit_result",
+    "end_series",
+    "resume_series",
     "edit_game",
     "unwind_result",
 ]

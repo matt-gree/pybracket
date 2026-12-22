@@ -179,6 +179,21 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
     ready = pb.get_ready_matches(b)
     played = [m for m in b.matches if m.status is MatchStatus.COMPLETED]
     roll = rng.random()
+    if "ended" in b.config and roll < 0.4:
+        return pb.resume_bracket(b)
+    if roll > 0.97:
+        name = rng.choice([None, *(p.id for p in b.participants)])
+        return pb.end_bracket(b, name if b.format in ("single_elim", "double_elim") else None)
+    roll = rng.random()
+    if roll < 0.08 and (under_way := [m for m in ready if m.games]):
+        m = rng.choice(under_way)
+        return pb.end_series(
+            b, m.id, rng.choice([None, m.participant1_id, m.participant2_id]),
+            advancement_type=rng.choice(["result", "forfeit"]),
+        )
+    if roll < 0.08 and (logged := [m for m in played if m.games]):
+        return pb.resume_series(b, rng.choice(logged).id)[0]
+    roll = rng.random()
     if b.format == "swiss" and not ready and not pb.is_complete(b):
         return pb.advance_swiss_round(b)
     if ready and roll < 0.45:
@@ -225,7 +240,7 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
     seed=st.integers(min_value=0, max_value=2**32 - 1),
     series=st.sampled_from([
         None, pb.Series(3), pb.Series(3, play_all=True), pb.Series(3, games=("a", "b", "c")),
-        pb.Series(5, games=("a", "a", "b")),
+        pb.Series(5, games=("a", "a", "b")), pb.Series(2, play_all=True, games=("a", "b")),
     ]),
 )
 def test_random_commands_keep_every_invariant(
@@ -264,6 +279,39 @@ def test_random_commands_keep_every_invariant(
         for m in new.matches:
             assert sorted(m.game_plan) == sorted(series.games if series else ())
         b = new
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    fmt=st.sampled_from(sorted(BUILDERS)),
+    n=st.integers(min_value=3, max_value=9),
+    seed=st.integers(min_value=0, max_value=2**32 - 1),
+)
+def test_ending_and_resuming_restores_the_board(fmt: str, n: int, seed: int) -> None:
+    """From any point in play, and again with a series in progress."""
+    rng = random.Random(seed)
+    b = pb.set_best_of(BUILDERS[fmt](n), 3)
+    strip = lambda b: {  # noqa: E731
+        k: v for k, v in _snapshot(b).items() if k not in ("events", "seq")
+    }
+    for _ in range(rng.randint(0, 30)):
+        try:
+            b = _step(b, rng)
+        except pb.PybracketError:
+            continue
+        if "ended" in b.config:
+            b = pb.resume_bracket(b)
+    if pb.is_complete(b):
+        return
+    ended = pb.end_bracket(b)
+    pb.check_invariants(ended)
+    assert pb.is_complete(ended) and pb.get_ready_matches(ended) == []
+    again = pb.bracket_from_json(pb.bracket_to_json(ended))
+    assert again == ended
+    placed = [p.participant_id for p in pb.get_placements(ended)]
+    assert len(placed) == len(set(placed)) == len(b.participants)  # everyone, once
+    assert [p.position for p in pb.get_placements(ended)][0] == 1
+    assert strip(pb.resume_bracket(again)) == strip(b)
 
 
 @settings(max_examples=40, deadline=None)

@@ -10,6 +10,7 @@ from ..advancement.engine import (
     REAL_RESULTS,
     UnwindSignal,
     drop_games,
+    guard_ended,
     report_result_unrecorded,
     settle_initial,
     unwind_game_unguarded,
@@ -224,6 +225,7 @@ def _advance_guards(bracket: Bracket) -> tuple[int, int]:
     """Shared preconditions for pairing the next round. Returns (current_round, total_rounds)."""
     if bracket.format != "swiss":
         raise BracketStateError("advance_swiss_round() requires a Swiss bracket.")
+    guard_ended(bracket)
     if bracket.state is BracketState.DRAFT:
         raise BracketStateError("Start the tournament before reporting results.")
 

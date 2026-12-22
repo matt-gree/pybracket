@@ -14,6 +14,7 @@ __all__ = [
     "SwissEditPolicy",
     "WithdrawalPolicy",
     "BracketFormat",
+    "OPEN_STATUSES",
     "STANDINGS_FORMATS",
     "REAL_RESULTS",
     "PLAYED_RESULTS",
@@ -147,6 +148,9 @@ class BracketFormat(_Enum):
 
 # Formats ranked by standings, where nobody advances and so a draw is meaningful.
 STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
+
+# A match with these is still to be played.
+OPEN_STATUSES = frozenset({MatchStatus.PENDING, MatchStatus.READY, MatchStatus.PENDING_CHOICE})
 
 # Results that count as a win and a loss.
 REAL_RESULTS = frozenset(

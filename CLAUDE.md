@@ -36,7 +36,7 @@ Roughly bottom-up:
 - **Advancement** (`pybracket/advancement/engine.py`) — the result engine: `report_result`,
   `report_results` (a batch), `report_game` (per-game best-of series), `report_draw`,
   `edit_result`/`edit_game` (a correction that keeps the winner touches one match),
-  `unwind_result`/`unwind_game`, bye
+  `end_series`/`resume_series`, `unwind_result`/`unwind_game`, bye
   resolution, status recomputation. `open_for_play` is how any bracket goes live. `queries.py`
   answers questions about a board; `placement.py` computes final placements.
 - **Tiebreakers** (`pybracket/tiebreakers/`) — `StandingsContext` accumulates records/stats;
@@ -46,11 +46,13 @@ Roughly bottom-up:
 - **Multi-stage** (`pybracket/tournament/`) — chains phases of heterogeneous formats with
   `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …). `wiring.py`: who
   qualifies from where. `phases.py`: building, draft → publish. `corrections.py`: edits and
-  withdrawals once a later phase may depend on them. `placements.py`: one ranking for the event.
+  withdrawals once a later phase may depend on them. `ending.py`: phases and events that stop
+  early. `placements.py`: one ranking for the event.
 - **operations.py** — who is in a bracket: `reseed`, `with_participants` (reshape the field
   pre-play, any format), `add_participant` (late entry: Swiss, round robin, league; the scheduling
   is `formats/late_entry.py`), `rename_participant`, `publish_bracket`.
 - **series.py** — `set_best_of`, and `carry_series`, which keeps it when a bracket is rebuilt.
+- **ending.py** — `end_bracket` / `resume_bracket`, for a bracket that won't be finished.
 - **play.py**, **render.py** — `play_out` (a whole event in one call) and the text drawing behind
   `print(bracket)`. When you debug a bracket, print it.
 - **invariants.py** — `check_invariants` / `bracket_violations`: the structural checks a caller
@@ -150,6 +152,10 @@ for logic, do not modify.
   the default. New public functions taking an enum must call it.
 - **`game_plan` starts with the modes played**, in the order played; `modes_left` is the rest. So
   remove games only through `drop_games` (engine.py), which puts their modes back in planned order.
+- **An ended bracket is closed.** `config["ended"]` holds what `resume_bracket` needs to put the
+  board back exactly, which only works if nothing moved in between. So every operation that plays on
+  or changes an outcome calls `guard_ended` (engine.py), and a new one must too.
+  `tests/test_ending.py` lists them.
 - **Errors carry a `code` and a `kind`** (`not_found`/`conflict`/`invalid`/`internal`). A new
   error class needs both, and a unique code; `tests/test_storage_contract.py` checks. The library
   never names an HTTP status.

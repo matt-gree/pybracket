@@ -7,6 +7,7 @@ from .advancement import (
     UnwindSignal,
     edit_game,
     edit_result,
+    end_series,
     get_match,
     get_participant,
     get_placements,
@@ -18,10 +19,12 @@ from .advancement import (
     report_game,
     report_result,
     report_results,
+    resume_series,
     unwind_game,
     unwind_result,
 )
 from .changes import BracketChanges, TournamentChanges, bracket_changes, tournament_changes
+from .ending import end_bracket, resume_bracket
 from .errors import (
     BracketStateError,
     InvalidResultError,
@@ -129,6 +132,8 @@ from .tournament import (
     draft_phase,
     edit_changes_advancement,
     edit_phase_result,
+    end_phase,
+    end_tournament,
     generate_tournament,
     is_phase_draftable,
     phase_is_complete,
@@ -137,6 +142,8 @@ from .tournament import (
     places,
     preview_phase,
     publish_phase,
+    resume_phase,
+    resume_tournament,
     revert_phase,
     top,
     top_of_each_group,
@@ -252,6 +259,14 @@ __all__ = [
     "unwind_result",
     "unwind_game",
     "edit_result",
+    "end_series",
+    "resume_series",
+    "end_bracket",
+    "resume_bracket",
+    "end_phase",
+    "resume_phase",
+    "end_tournament",
+    "resume_tournament",
     "edit_game",
     "UnwindSignal",
     # Playing a whole event

@@ -71,16 +71,23 @@ Series score and decisions:
 `set_best_of` takes a `Series(best_of, play_all=False, games=())` anywhere it takes a number:
 
 - **`play_all`** — a fixed-length series. The clinch is ignored: all `best_of` games are played
-  and the side with more game wins takes the match. A Triple Play night is two sides playing a
-  nine-game match where every game counts. A level series follows the even-`best_of` rule
-  above (a draw where draws are enabled, refused otherwise). Stored as `Match.play_all`.
+  and the side with more game wins takes the match. A Triple Play night is two teams playing a
+  nine-game match where every game counts. An even length can end level: a draw where draws are
+  enabled, and otherwise one deciding game (`best_of + 1`), whose mode is free since none was
+  planned. Stored as `Match.play_all`.
 - **`games`** — what each game is planned to be, as opaque labels (`Match.game_plan[i]` is game
   `i + 1`): the ruleset each game of a three-mode best-of-3 uses, say. At most `best_of` of them.
   The library only compares them for equality, and sets them by stage with the length, so they live
   on the match rather than in caller scratch. They can be played in any order:
   `report_game(..., mode=)` moves the mode played up to that game's place, so the front of
   `game_plan` is always what was played and `Match.modes_left` is the rest, in the order planned.
-  Removing a game puts its mode back. A mode with no game left is refused.
+  Removing a game puts its mode back. A mode with no game left is refused. A pair is kept as a tuple, so
+  `("Mario", "Wario")` still matches after JSON has turned it into a list.
+
+`end_series` settles a series short of its length and stores nothing extra: a `COMPLETED` match
+whose games don't decide it was ended early. That is how `resume_series` knows it, and why
+correcting one of its games doesn't reopen it. Its winner follows the score, unless it was given to
+someone other than the leader.
 
 Overrides target a round on every side (`round_overrides={n: ...}`) or one side's round
 (`side_overrides={(side, n): ...}`, a negative `n` counting back from that side's last round), so

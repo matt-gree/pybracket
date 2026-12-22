@@ -21,6 +21,7 @@ from .corrections import (
     withdraw_participant,
     withdrawal_changes_advancement,
 )
+from .ending import end_phase, end_tournament, resume_phase, resume_tournament
 from .phases import (
     advance_phase,
     draft_phase,
@@ -51,6 +52,10 @@ __all__ = [
     "phase_results",
     "phase_is_complete",
     "is_phase_draftable",
+    "end_phase",
+    "resume_phase",
+    "end_tournament",
+    "resume_tournament",
     "tournament_placements",
     "dependent_phases",
     "edit_changes_advancement",

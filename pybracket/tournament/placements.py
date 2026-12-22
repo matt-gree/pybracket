@@ -13,7 +13,7 @@ from typing import Any
 from ..advancement.placement import get_placements
 from ..errors import BracketStateError, ValidationError
 from ..models.bracket import Bracket
-from ..models.enums import STANDINGS_FORMATS
+from ..models.enums import STANDINGS_FORMATS, BracketState
 from ..models.placement import Placement
 from ..models.tournament import Phase, Tournament
 from ..naming.round_names import ordinal
@@ -40,9 +40,13 @@ def tournament_placements(
 
     ``eliminated_in`` names the phase, and the round where the phase's own placement knows it
     (``"playoffs: Quarterfinals"``). Participants no phase ranks (struck from a league by an
-    ``EXPUNGE``) are left out.
+    ``EXPUNGE``) are left out. After :func:`~pybracket.end_tournament`, phases that never started
+    are skipped, so the ones before them decide.
     """
-    unfinished = [p.id for p in t.phases if not all_brackets_complete(p)]
+    phases = _ordered(t, phase_order)
+    if "ended" in t.config:  # phases that never started have nothing to rank
+        phases = [p for p in phases if p.brackets and p.state is not BracketState.DRAFT]
+    unfinished = [p.id for p in phases if not all_brackets_complete(p)]
     if unfinished:
         raise BracketStateError(
             f"Phases {unfinished} are not complete; the event has no final placement yet."
@@ -51,7 +55,7 @@ def tournament_placements(
     placed: set[Any] = set()
     out: list[Placement] = []
     final_phase = True
-    for phase in _ordered(t, phase_order):
+    for phase in phases:
         for tier in _tiers(phase):
             fresh = sorted(
                 (entry for entry in tier if entry[0] not in placed),

@@ -93,6 +93,13 @@ def find_phase(t: Tournament, phase_id: str) -> Phase:
     raise ValidationError(f"No phase with id {phase_id!r}: this tournament has {known}.")
 
 
+def guard_tournament_ended(t: Tournament) -> None:
+    if "ended" in t.config:
+        raise BracketStateError(
+            "This tournament was ended early. Call resume_tournament() first."
+        )
+
+
 def all_brackets_complete(phase: Phase) -> bool:
     return bool(phase.brackets) and all(is_complete(b) for b in phase.brackets)
 

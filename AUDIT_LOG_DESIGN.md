@@ -159,7 +159,8 @@ would otherwise need arguing:
 
 The operations: every `generate_*`, `report_result`, `report_game`, `report_draw`,
 `report_choice`,
-`edit_result`, `edit_game`, `unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
+`edit_result`, `edit_game`, `end_series` / `resume_series`, `end_bracket` / `resume_bracket`,
+`unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
 `reseed`, `publish_bracket`, `set_best_of`, and the league transforms (`with_home_away`,
 `with_points`, `with_best_of`, `with_cross_division`, `with_fixtures`).
 

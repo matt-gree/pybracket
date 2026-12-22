@@ -34,7 +34,8 @@ class Match:
     play_all: bool = False
     # False: a best-of series ends once a side has won more than half (best_of // 2 + 1).
     # True: a fixed-length series, every one of the best_of games is played, and the side with
-    # more game wins takes the match (a level series is a draw, where draws are enabled).
+    # more game wins takes the match. Level after an even length is a draw where draws are
+    # enabled, and otherwise goes to one more game.
     game_plan: list[Any] = field(default_factory=list)
     # What each game is planned to be, as opaque caller labels (a ruleset id, "stars_off"):
     # game_plan[i] is game i + 1. Set with best_of via a Series. A game reported out of order

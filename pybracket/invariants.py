@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from .advancement.engine import draws_allowed
 from .advancement.queries import is_complete
 from .errors import InvariantError
 from .models.bracket import Bracket
@@ -28,6 +29,7 @@ from .models.enums import (
     MatchStatus,
 )
 from .models.match import Match
+from .models.series import series_over
 
 __all__ = ["bracket_violations", "check_invariants"]
 
@@ -129,7 +131,7 @@ def _check_match(
         if status is MatchStatus.PENDING_CHOICE and bracket.format != "gauntlet":
             out.append(f"Match {m.id}: PENDING_CHOICE outside a gauntlet.")
 
-    _check_games(m, out)
+    _check_games(m, draws_allowed(bracket), out)
 
     if status in _SETTLED:
         for value, pointer, name in (
@@ -151,27 +153,27 @@ def _other(m: Match, pid: Any) -> Any:
     return m.participant2_id if pid == m.participant1_id else m.participant1_id
 
 
-def _check_games(m: Match, out: list[str]) -> None:
-    if len(m.game_plan) > m.best_of:
+def _check_games(m: Match, draws: bool, out: list[str]) -> None:
+    most = m.best_of
+    if len(m.games) > most:  # level at full length: one deciding game
+        w1, w2 = m.series_score
+        most += m.play_all and not draws and abs(w1 - w2) == 1
+    if len(m.game_plan) > most:
         out.append(f"Match {m.id}: {len(m.game_plan)} planned games in a best-of-{m.best_of}.")
     if not m.games:
         return
     numbers = [g.number for g in m.games]
     if numbers != list(range(1, len(numbers) + 1)):
         out.append(f"Match {m.id}: games are numbered {numbers}, not 1..{len(numbers)}.")
-    if len(m.games) > m.best_of:
+    if len(m.games) > most:
         out.append(f"Match {m.id}: {len(m.games)} games logged in a best-of-{m.best_of}.")
     slots = (m.participant1_id, m.participant2_id)
     for g in m.games:
         if g.winner_id is not None and g.winner_id not in slots:
             out.append(f"Match {m.id}: game {g.number} winner {g.winner_id!r} is not in the match.")
-    if m.status is MatchStatus.READY:
+    if m.status is MatchStatus.READY and series_over(m, draws):
         w1, w2 = m.series_score
-        decided = len(m.games) >= m.best_of or (
-            not m.play_all and max(w1, w2) >= m.best_of // 2 + 1
-        )
-        if decided:
-            out.append(f"Match {m.id}: the series is decided ({w1}-{w2}) but the match is READY.")
+        out.append(f"Match {m.id}: the series is decided ({w1}-{w2}) but the match is READY.")
 
 
 def _check_feeders(bracket: Bracket, by_id: dict[int, Match], out: list[str]) -> None:
@@ -260,6 +262,10 @@ def _check_state(bracket: Bracket, out: list[str]) -> None:
         if played:
             out.append(f"A DRAFT bracket has results on matches {sorted(played)}.")
         return
+    for mid, _ in bracket.config.get("ended", {}).get("open", []):
+        m = next((x for x in bracket.matches if x.id == mid), None)
+        if m is None or m.status is not MatchStatus.NOT_NEEDED:
+            out.append(f"Match {mid} was closed when the bracket was ended, but is not NOT_NEEDED.")
     complete = is_complete(bracket)
     if complete and bracket.state is not BracketState.COMPLETE:
         out.append("Every match is settled but the bracket is not COMPLETE.")

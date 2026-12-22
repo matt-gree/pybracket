@@ -17,6 +17,7 @@ from .advancement.engine import (
     UnwindSignal,
     compute_occupant_counts,
     drop_games,
+    guard_ended,
     guard_stale_swiss,
     recompute_statuses,
 )
@@ -319,6 +320,7 @@ def _apply(
     _require_active(bracket, pid)
     if policy is WithdrawalPolicy.EXPUNGE:
         _require_expungeable(bracket)
+        guard_ended(bracket)
     b = copy.deepcopy(bracket)
 
     if policy is WithdrawalPolicy.EXPUNGE:
@@ -762,6 +764,7 @@ def reinstate(
 
     if policy is WithdrawalPolicy.EXPUNGE:
         assert data is not None
+        guard_ended(bracket)
         return _reinstate_expunged(bracket, participant_id, data, audit)
 
     p = get_participant(bracket, participant_id)
@@ -775,6 +778,8 @@ def reinstate(
     if data is None or policy is None:
         raise BracketStateError(_NO_RECORD.format(pid=participant_id))
     touched: list[int] = list(data["matches"])
+    if touched:
+        guard_ended(bracket)
 
     for mid in touched:
         _require_untouched(bracket, mid, participant_id, policy)
@@ -866,6 +871,7 @@ def substitute(
             "Cannot substitute in a draft bracket: nothing has been played, so reshape "
             "the field with with_participants() instead."
         )
+    guard_ended(bracket)
 
     b = copy.deepcopy(bracket)
     existing = get_participant(b, replacement.id)

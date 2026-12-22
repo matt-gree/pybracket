@@ -6,7 +6,7 @@ import copy
 from dataclasses import replace
 from typing import Any
 
-from .advancement.engine import draws_allowed
+from .advancement.engine import draws_allowed, guard_ended
 from .errors import BracketStateError, ValidationError
 from .events import record
 from .models.audit import Audit
@@ -44,9 +44,10 @@ def set_best_of(
     kept in the bracket's config, so Swiss rounds paired later are played the same way.
 
     Refused for any match whose series would change after it has begun (a result or a game is
-    in). An even length (a series that can end level) is allowed only where draws are enabled,
-    since a level series settles as a match draw.
+    in). An even length can end level, which is a match draw. Where draws are not enabled it needs
+    ``play_all``, and a level series then goes to one deciding game.
     """
+    guard_ended(bracket)
     default = Series.coerce(best_of)
     rounds = {int(n): Series.coerce(v) for n, v in (round_overrides or {}).items()}
     sides = {
@@ -109,9 +110,10 @@ def _as_played(series: Series, m: Match) -> Series:
 def _validate_series(bracket: Bracket, series: Series) -> None:
     if series.best_of < 1:
         raise ValidationError("best_of must be a positive integer.")
-    if series.best_of % 2 == 0 and not draws_allowed(bracket):
+    if series.best_of % 2 == 0 and not series.play_all and not draws_allowed(bracket):
         raise ValidationError(
-            "An even best_of is only allowed when draws are enabled (a level series draws)."
+            "An even best_of is only allowed when draws are enabled (a level series draws), or "
+            "with Series(n, play_all=True), where a level series goes to one deciding game."
         )
     if len(series.games) > series.best_of:
         raise ValidationError(

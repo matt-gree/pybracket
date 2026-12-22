@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .advancement.engine import open_for_play, settle_initial
+from .advancement.engine import guard_ended, open_for_play, settle_initial
 from .errors import (
     BracketStateError,
     ParticipantNotFoundError,
@@ -70,6 +70,7 @@ def reseed(
 
 
 def _reseed_rebuild(bracket: Bracket, new_seed_order: list[Any]) -> Bracket:
+    guard_ended(bracket)
     if bracket.state is not BracketState.DRAFT and _has_played(bracket):
         raise BracketStateError(
             "Cannot reseed a published bracket once matches have been played."
@@ -106,6 +107,7 @@ def with_participants(
     A manual-fixtures league is refused: its schedule names participant ids the library did not
     choose and cannot rewrite — regenerate it with ``generate_league(..., fixtures=...)``.
     """
+    guard_ended(bracket)
     if bracket.state is not BracketState.DRAFT and _has_played(bracket):
         hint = (
             " For a started Swiss event, late entry is add_participant()."
@@ -182,6 +184,7 @@ def add_participant(
         raise BracketStateError(
             "This bracket is still DRAFT; grow the field with with_participants() instead."
         )
+    guard_ended(bracket)
     existing = next((p for p in bracket.participants if p.id == participant.id), None)
     if existing is not None:
         if existing.withdrawn:

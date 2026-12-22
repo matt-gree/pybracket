@@ -78,6 +78,7 @@ Every function takes a bracket and returns a new one. The old one is never chang
 | See it | `print(bracket)`, `render`, `get_ready_matches`, `get_standings`, `get_placements`, `get_winner`, `is_complete` |
 | Play it | `report_result`, `report_results` (a batch), `report_game` (one game of a series), `report_draw`, `report_choice` (gauntlet), `advance_swiss_round`, `play_out` |
 | Fix it | `edit_result`, `edit_game` (one game of a series), `unwind_result`, `unwind_game`, `edit_swiss_result` |
+| End it early | `end_series`, `end_bracket`, `end_phase`, `end_tournament`, and `resume_*` to undo |
 | Change the field before play | `with_participants`, `reseed`, `publish_bracket` |
 | Change the field during play | `add_participant`, `withdraw`, `reinstate`, `substitute`, `rename_participant` |
 | Set the rules | `set_best_of`, `PointsSystem`, the `...Tiebreaker` classes, the league `with_*` functions |
@@ -153,7 +154,7 @@ pb.get_match(bracket, match_id).series_score   # -> (games_p1, games_p2)
 # A Series says more than a number: play every game (a fixed-length series), and what each
 # game is planned to be (opaque labels: the ruleset each game of a three-mode best-of-3 uses).
 bracket = pb.set_best_of(bracket, pb.Series(3, games=("stars_off", "stars_on", "big_balla")))
-night = pb.set_best_of(two_sides, pb.Series(9, play_all=True))   # all nine games count
+night = pb.set_best_of(two_teams, pb.Series(9, play_all=True))   # all nine games count
 m = pb.get_match(bracket, match_id)
 m.modes_left                                      # -> ["stars_off", "stars_on", "big_balla"]
 # Played in another order? Say which one it was, and it is marked off.
@@ -182,6 +183,23 @@ standings[0].stat_totals["runs"]   # -> {"for": 45.0, "against": 30.0} — table
 
 See [SCORING_DESIGN.md](SCORING_DESIGN.md).
 
+### Team nights (Triple Play, two against two)
+
+Enter the teams. A night is then one match between two of them, with a game for each pairing, and
+a team tournament is an ordinary bracket of nights.
+
+```python
+pairings = [(a, b) for a in ("Mario", "Luigi", "Peach") for b in ("Bowser", "Wario", "Birdo")]
+night = pb.generate_single_elim(pb.players(["Team A", "Team B"]))
+night = pb.set_best_of(night, pb.Series(9, play_all=True, games=tuple(pairings)))
+night = pb.report_game(night, 1, team_a, mode=("Mario", "Wario"), metadata={"game_id": 88})
+pb.get_match(night, 1).modes_left        # -> the eight pairings still to play
+```
+
+Every pairing of two against two is four games, which can end level. Where draws aren't enabled,
+one deciding game follows, between any pairing. Who is on a team, and each player's own record,
+are yours to keep.
+
 ### Leagues (regular-season play)
 
 A `league` is a round-robin season with a schedule, optional divisions, cross-division play,
@@ -199,8 +217,8 @@ pb.league_schedule(league)         # matchweeks -> fixtures (home/away/division)
 ```
 
 Divisions can be chosen rather than snake-dealt, and `intra_division=False` plays only across
-them. Two sides of three, each player meeting the other side's three, is Triple Play: nine
-games in three matchweeks.
+them. This gives six individuals the nine games of a Triple Play night, with a table of players
+and no winning side; to have a team win the night, enter teams instead (above).
 
 ```python
 night = pb.generate_league(players,
@@ -417,6 +435,21 @@ game of a series use `edit_game(bracket, match_id, game_number, winner_id)`, whi
 later matches only if the series now goes to someone else or isn't over. `unwind_result` takes a
 result out altogether. In a multi-stage event use `edit_phase_result`, which also refuses a
 correction that would change who advanced into a phase already under way.
+
+### Ending early
+
+Not everything gets finished. Each of these keeps every result already in, and has an exact undo.
+
+| It stopped | Call | Undo | What happens |
+|---|---|---|---|
+| A series, at 5-2 of nine | `end_series(b, match_id)` | `resume_series` | The leader wins the match and its games are kept. Pass `winner_id` to say otherwise. |
+| A bracket | `end_bracket(b)` | `resume_bracket` | Unplayed matches are closed. A table is ranked as it stands; in an elimination everyone still in shares the top ("Top 3"), unless you pass `winner_id`. |
+| Pools running late | `end_phase(t, "pools")` | `resume_phase` | The next phase can be drafted. |
+| The whole event | `end_tournament(t)` | `resume_tournament` | Everyone gets a final placement, and phases that never started are skipped. |
+
+Nobody is credited for a match that wasn't played. A series under way when its bracket ends doesn't
+count, so call `end_series` on it first if it should. After that, a score can still be corrected,
+but to change who won, resume, make the change and end it again.
 
 ### Withdrawal
 
