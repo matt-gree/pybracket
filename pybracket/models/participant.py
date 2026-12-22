@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._copy import copy_flat, remember
+from ._copy import copy_flat, remember, shallow
 
 __all__ = ["Participant"]
 
@@ -25,6 +24,6 @@ class Participant:
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Participant:
         # See models/_copy.py: copy what this model owns, share only immutable values.
-        new = copy.copy(self)
+        new = shallow(self)
         new.stats = copy_flat(self.stats)
         return remember(memo, self, new)

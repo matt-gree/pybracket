@@ -31,6 +31,7 @@ from .formats.swiss import edit_swiss_result, generate_swiss, unwind_swiss_resul
 from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.enums import (
+    STANDINGS_FORMATS,
     AdvancementType,
     BracketState,
     PairingMethod,
@@ -86,7 +87,6 @@ __all__ = [
     "place",
 ]
 
-_STANDINGS_FORMATS = ("round_robin", "swiss", "league")
 
 
 # --------------------------------------------------------------------------------------
@@ -165,7 +165,7 @@ def is_phase_draftable(t: Tournament, phase_id: str) -> bool:
 
 
 def _group_results(bracket: Bracket, group_index: int) -> list[Ranked]:
-    if bracket.format in _STANDINGS_FORMATS:
+    if bracket.format in STANDINGS_FORMATS:
         return [
             Ranked(s.participant_id, s.rank, group_index) for s in get_standings(bracket)
         ]
@@ -822,7 +822,7 @@ def _apply_edit(
     bracket = phase.brackets[group]
     if bracket.format == "swiss" and swiss_policy is not None:
         phase.brackets[group], signals = edit_swiss_result(
-            bracket, match_id, new_winner_id, swiss_policy, advancement_type, metadata
+            bracket, match_id, new_winner_id, swiss_policy, advancement_type, metadata, audit=audit
         )
         return new_t, signals
     _guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
@@ -950,7 +950,9 @@ def unwind_phase_result(
         raise ValidationError(f"Phase {phase_id!r} has no group {group}.")
     bracket = phase.brackets[group]
     if bracket.format == "swiss" and swiss_policy is not None:
-        phase.brackets[group], signals = unwind_swiss_result(bracket, match_id, swiss_policy)
+        phase.brackets[group], signals = unwind_swiss_result(
+            bracket, match_id, swiss_policy, audit=audit
+        )
     else:
         _guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
         phase.brackets[group], signals = unwind_result(bracket, match_id, audit=audit)

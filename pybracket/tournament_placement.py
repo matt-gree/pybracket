@@ -13,6 +13,7 @@ from typing import Any
 from .advancement.placement import get_placements
 from .errors import BracketStateError, ValidationError
 from .models.bracket import Bracket
+from .models.enums import STANDINGS_FORMATS
 from .models.placement import Placement
 from .models.tournament import Phase, Tournament
 from .naming.round_names import ordinal
@@ -21,7 +22,6 @@ from .tournament import _divisioned_league, _phase_complete
 
 __all__ = ["tournament_placements"]
 
-_STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
 
 
 def tournament_placements(
@@ -110,7 +110,7 @@ def _tiers(phase: Phase) -> list[list[tuple[Any, str]]]:
 
 def _ranks(bracket: Bracket) -> list[tuple[Any, int, str]]:
     """``(id, rank, round name)``, where tied finishers share the rank of the first of them."""
-    if bracket.format in _STANDINGS_FORMATS:
+    if bracket.format in STANDINGS_FORMATS:
         return [(s.participant_id, s.rank, "") for s in get_standings(bracket)]
     out: list[tuple[Any, int, str]] = []
     first_of: dict[str, int] = {}

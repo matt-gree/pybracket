@@ -3,7 +3,7 @@
 Within each score group, players are ordered by difficulty-so-far — their Buchholz score,
 descending — with seed breaking ties, and the group is *folded*: hardest-schedule plays
 easiest-schedule, second-hardest plays second-easiest. Rematches are avoided by the shared
-backtracking pairer; an odd group's lowest-ordered player floats down, as in Dutch.
+pairer (matching.py); an odd group's lowest-ordered player floats down, as in Dutch.
 
 The difficulty numbers are the caller's (``advance_swiss_round`` computes them from the
 same context Buchholz standings use), so this module stays a pure ordering strategy with
@@ -16,7 +16,8 @@ from typing import Any
 
 from ..errors import ValidationError
 from ..models.participant import Participant
-from .monrad import assign_bye, pair_fewest_rematches, rank_participants
+from .matching import pair_fewest_rematches
+from .monrad import assign_bye, rank_participants
 
 __all__ = ["buchholz_fold_pairings", "fold_order"]
 

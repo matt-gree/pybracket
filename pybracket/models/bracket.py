@@ -4,7 +4,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._copy import remember
+from ._copy import remember, shallow
 from .audit import Event
 from .enums import BracketState
 from .match import Match
@@ -38,14 +38,14 @@ class Bracket:
     # optimistic-lock version. ``events`` may then hold only some entries, or none.
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Bracket:
-        """A full, independent copy, at about a fifth of the generic deep copy's cost.
+        """A full, independent copy, at about a tenth of the generic deep copy's cost.
 
         Every operation starts by copying its input, so this is on every request's path. See
         models/_copy.py for what is copied and what is safely shared (frozen history entries).
         """
         if memo is None:
             memo = {}
-        new = copy.copy(self)
+        new = shallow(self)
         remember(memo, self, new)
         new.participants = [p.__deepcopy__(memo) for p in self.participants]
         new.matches = [m.__deepcopy__(memo) for m in self.matches]

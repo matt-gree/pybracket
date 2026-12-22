@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._copy import copy_flat, copy_list, copy_stats, remember
+from ._copy import copy_flat, copy_list, copy_stats, remember, shallow
 from .enums import AdvancementType, BracketSide, ByeCredit, MatchStatus
 from .game import Game
 
@@ -44,6 +43,11 @@ class Match:
     # bye scores for its recipient. None = structural bye, scored by the format's default.
 
     @property
+    def is_grand_final_reset(self) -> bool:
+        """The second grand-final set, played only if the losers-bracket finalist wins the first."""
+        return self.round_number == 2 and self.bracket_side is BracketSide.GRAND_FINAL
+
+    @property
     def series_score(self) -> tuple[int, int]:
         """Games won by (participant1, participant2) across the logged games."""
         p1, p2 = self.participant1_id, self.participant2_id
@@ -53,9 +57,9 @@ class Match:
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Match:
         # See models/_copy.py: copy what this model owns, share only immutable values.
-        new = copy.copy(self)
-        new.metadata = copy_flat(self.metadata)
-        new.games = [g.__deepcopy__(memo) for g in self.games]
-        new.stats = copy_stats(self.stats)
-        new.game_plan = copy_list(self.game_plan)
+        new = shallow(self)
+        new.metadata = copy_flat(self.metadata) if self.metadata else {}
+        new.games = [g.__deepcopy__(memo) for g in self.games] if self.games else []
+        new.stats = copy_stats(self.stats) if self.stats else {}
+        new.game_plan = copy_list(self.game_plan) if self.game_plan else []
         return remember(memo, self, new)

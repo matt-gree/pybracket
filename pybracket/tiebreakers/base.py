@@ -2,15 +2,11 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from ..models.enums import AdvancementType, ByeCredit, MatchStatus
+from ..models.enums import REAL_RESULTS, AdvancementType, ByeCredit, MatchStatus
 from ..models.match import Match
 from ..models.points import PointsSystem
 
 __all__ = ["StandingsContext", "Tiebreaker", "RelationalTiebreaker"]
-
-_REAL = frozenset(
-    {AdvancementType.RESULT, AdvancementType.FORFEIT, AdvancementType.WALKOVER}
-)
 
 
 class StandingsContext:
@@ -44,7 +40,9 @@ class StandingsContext:
         self.losses: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.draws: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.opponents: dict[Any, list[Any]] = {pid: [] for pid in participant_ids}
+        # Per opponent: net record (wins minus losses), and wins alone.
         self.head_to_head: dict[Any, dict[Any, int]] = {pid: {} for pid in participant_ids}
+        self.wins_over: dict[Any, dict[Any, int]] = {pid: {} for pid in participant_ids}
         self.adv_counts: dict[Any, dict[AdvancementType, int]] = {
             pid: {} for pid in participant_ids
         }
@@ -84,7 +82,7 @@ class StandingsContext:
             if adv is AdvancementType.DRAW:
                 self._ingest_draw(m, known)
                 continue
-            if adv not in _REAL or adv is None:
+            if adv not in REAL_RESULTS or adv is None:
                 continue
             winner, loser = m.winner_id, m.loser_id
             if winner in known:
@@ -95,6 +93,7 @@ class StandingsContext:
                     self.head_to_head[winner][loser] = (
                         self.head_to_head[winner].get(loser, 0) + 1
                     )
+                    self.wins_over[winner][loser] = self.wins_over[winner].get(loser, 0) + 1
             if loser in known:
                 self.losses[loser] += 1
                 if winner is not None:
@@ -175,5 +174,4 @@ class RelationalTiebreaker(Tiebreaker, Protocol):
         participant_id: Any,
         cohort: set[Any],
         ctx: StandingsContext,
-        matches: list[Match],
     ) -> float: ...

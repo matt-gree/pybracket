@@ -343,10 +343,6 @@ def _finalize(
     return bracket
 
 
-def _is_reset(m: Match) -> bool:
-    return m.bracket_side is BracketSide.GRAND_FINAL and m.round_number == 2
-
-
 def _collapse_byes(bracket: Bracket) -> Bracket:
     """Contract pass-through bye matches into a compact bracket the engine plays natively.
 
@@ -361,7 +357,7 @@ def _collapse_byes(bracket: Bracket) -> Bracket:
     """
     counts = compute_occupant_counts(bracket)
     by_id = {m.id: m for m in bracket.matches}
-    kept_ids = {m.id for m in bracket.matches if counts[m.id] == 2 or _is_reset(m)}
+    kept_ids = {m.id for m in bracket.matches if counts[m.id] == 2 or m.is_grand_final_reset}
     if len(kept_ids) == len(bracket.matches):
         return bracket  # clean power-of-two field: no byes to collapse
 

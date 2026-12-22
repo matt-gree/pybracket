@@ -141,10 +141,14 @@ def _stats_to_dict(stats: dict[str, dict[Any, float]]) -> dict[str, dict[Any, fl
     # `default=` hook never sees dict *keys*, so a UUID id that serializes fine as a slot value
     # would crash here. Stringify on write; `_coerce_bracket_stat_ids` maps the keys back to the
     # typed participant ids on load (which is already how int keys survive the JSON round-trip).
+    if not stats:
+        return {}
     return {name: {str(pid): v for pid, v in vals.items()} for name, vals in stats.items()}
 
 
 def _stats_from_dict(stats: dict[str, Any]) -> dict[str, dict[Any, float]]:
+    if not stats:
+        return {}
     # Per-id stat contributions, keyed by stat name then participant id. JSON stringifies the
     # inner id keys; the keys are mapped back to their typed participant ids by
     # `_coerce_bracket_stat_ids` once the participant list is known.
@@ -178,7 +182,8 @@ def _coerce_bracket_stat_ids(bracket: Bracket) -> None:
     if not id_by_str:
         return
     for m in bracket.matches:
-        _coerce_stat_ids(m.stats, id_by_str)
+        if m.stats:
+            _coerce_stat_ids(m.stats, id_by_str)
         for g in m.games:
             _coerce_stat_ids(g.stats, id_by_str)
 
@@ -203,27 +208,38 @@ def _game_from_dict(d: dict[str, Any]) -> Game:
     )
 
 
+# Calling an enum on a value, or reading ``.value``, runs Python code, three times per match. These
+# tables and ``_value_`` (the plain attribute behind ``.value``) avoid it. An unknown value still reaches the enum, which raises.
+_SIDES = {e.value: e for e in BracketSide}
+_STATUSES = {e.value: e for e in MatchStatus}
+_ADVANCEMENTS = {e.value: e for e in AdvancementType}
+
+
 def _match_to_dict(m: Match) -> dict[str, Any]:
-    return {
+    out = {
         "id": m.id,
         "round_number": m.round_number,
-        "bracket_side": m.bracket_side.value,
+        "bracket_side": m.bracket_side._value_,
         "participant1_id": m.participant1_id,
         "participant2_id": m.participant2_id,
         "winner_id": m.winner_id,
         "loser_id": m.loser_id,
-        "advancement_type": m.advancement_type.value if m.advancement_type else None,
+        "advancement_type": m.advancement_type._value_ if m.advancement_type else None,
         "next_winner_match_id": m.next_winner_match_id,
         "next_loser_match_id": m.next_loser_match_id,
-        "status": m.status.value,
+        "status": m.status._value_,
         "best_of": m.best_of,
         "metadata": dict(m.metadata),
-        "games": [_game_to_dict(g) for g in m.games],
+        "games": [_game_to_dict(g) for g in m.games] if m.games else [],
         "stats": _stats_to_dict(m.stats),
-        **({"bye_credit": m.bye_credit.value} if m.bye_credit is not None else {}),
-        **({"play_all": True} if m.play_all else {}),
-        **({"game_plan": list(m.game_plan)} if m.game_plan else {}),
     }
+    if m.bye_credit is not None:
+        out["bye_credit"] = m.bye_credit.value
+    if m.play_all:
+        out["play_all"] = True
+    if m.game_plan:
+        out["game_plan"] = list(m.game_plan)
+    return out
 
 
 def _match_from_dict(d: dict[str, Any]) -> Match:
@@ -233,15 +249,15 @@ def _match_from_dict(d: dict[str, Any]) -> Match:
         bye_credit=ByeCredit(credit) if credit else None,
         id=d["id"],
         round_number=d["round_number"],
-        bracket_side=BracketSide(d["bracket_side"]),
+        bracket_side=_SIDES.get(d["bracket_side"]) or BracketSide(d["bracket_side"]),
         participant1_id=d["participant1_id"],
         participant2_id=d["participant2_id"],
         winner_id=d["winner_id"],
         loser_id=d["loser_id"],
-        advancement_type=AdvancementType(adv) if adv else None,
+        advancement_type=(_ADVANCEMENTS.get(adv) or AdvancementType(adv)) if adv else None,
         next_winner_match_id=d["next_winner_match_id"],
         next_loser_match_id=d["next_loser_match_id"],
-        status=MatchStatus(d["status"]),
+        status=_STATUSES.get(d["status"]) or MatchStatus(d["status"]),
         best_of=d.get("best_of", 1),
         metadata=dict(d.get("metadata", {})),
         games=[_game_from_dict(g) for g in d.get("games", [])],

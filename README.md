@@ -542,7 +542,7 @@ claiming there is no withdrawal. A tournament works the same way:
 **Write only the rows that moved.** `pb.bracket_changes(old, new)` compares two versions: the
 matches and participants added, removed and changed, whether the rounds or the board's state or
 config changed, and the new history entries. It is right for every operation, including the ones
-that rebuild the bracket, and takes about 0.4 ms on 511 matches. `pb.tournament_changes` does the
+that rebuild the bracket, and takes about 0.3 ms on 511 matches. `pb.tournament_changes` does the
 same per phase bracket, keyed by `(phase id, group)`.
 
 ```python
@@ -551,6 +551,11 @@ upsert_match_rows(new, ch.matches_added + ch.matches_changed)
 delete_match_rows(ch.matches_removed)
 push_to_spectators(ch.matches_touched)
 ```
+
+**Load an event that was already played in one call.** `pb.report_results(bracket, results)` takes
+a list of `pb.MatchResult(match_id, winner_id, ...)` and gives the same bracket and history as one
+`report_result` per entry, but copies the board once: a 256-player double elimination replays in
+about 3 ms instead of half a second. If any result is refused, none are applied.
 
 **Map errors without reading their messages.** Every `pb.PybracketError` has a stable `code`
 (`"match_not_found"`, `"bracket_state"`, ...), a `kind`, and `details` with the ids involved

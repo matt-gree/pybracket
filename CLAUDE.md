@@ -14,7 +14,9 @@ The repo uses a local `.venv` (Python 3.10+). Dev install: `pip install -e ".[de
 - Lint: `python -m ruff check pybracket/ tests/`
 - Types: `python -m mypy pybracket/` — `--strict`; `files = ["pybracket"]` in pyproject
 
-All three must stay green. Tests live under `tests/`.
+- Speed: `python -m benchmarks.bench` (about a minute); `--json F` saves the numbers to compare
+
+Tests, lint and types must stay green. Tests live under `tests/`.
 
 ## Architecture
 
@@ -27,7 +29,8 @@ Roughly bottom-up:
 - **Formats** (`pybracket/formats/`) — `generate_*` builders producing a fully-scheduled
   `Bracket`: single/double elim, round-robin, Swiss, gauntlet, and **league**.
 - **Advancement** (`pybracket/advancement/engine.py`) — the result engine: `report_result`,
-  `report_game` (per-game best-of series), `report_draw`, `unwind_result`/`unwind_game`, bye
+  `report_results` (a batch), `report_game` (per-game best-of series), `report_draw`,
+  `unwind_result`/`unwind_game`, bye
   resolution, status recomputation. `placement.py` computes final placements.
 - **Tiebreakers** (`pybracket/tiebreakers/`) — `StandingsContext` accumulates records/stats;
   `get_standings` ranks by a caller-owned chain: `AccumulatedTiebreaker` scalars (for/against/
@@ -122,6 +125,11 @@ for logic, do not modify.
   *serialized*, not deep-copied: the caller owns persistence, so undo must survive a save. **The
   trap: `_coerce_bracket_stat_ids` walks `bracket.matches` on load, never `bracket.events`** — so
   anything parking board state in an event must re-coerce stat ids itself or restore string keys.
+- **An operation copies the board once.** One made of many steps (a withdrawal's forfeits, a batch
+  of results) builds one `_Edit` (`advancement/engine.py`) on its copy, calls `report`/`unwind` per
+  step, then `finish`. Never loop over a function that returns a new bracket: a 64-player round
+  robin withdrawal took 360 ms that way and takes 3 ms now. `finish` also runs the gauntlet's
+  opponent-choice hooks, which recomputing statuses alone would skip.
 - **`seq`, not `len(events)`, numbers the history.** A board can be saved without its history
   (`include_events=False`) and loaded with some of it or none, so `bracket.events` may be partial.
   `record` numbers from `seq`; anything that reads the history must expect gaps. Only `reinstate`

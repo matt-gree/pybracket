@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .advancement import (
+    MatchResult,
     UnwindSignal,
     get_match,
     get_participant,
@@ -14,6 +15,7 @@ from .advancement import (
     report_draw,
     report_game,
     report_result,
+    report_results,
     unwind_game,
     unwind_result,
 )
@@ -233,6 +235,8 @@ __all__ = [
     "ByeProfile",
     # Result reporting
     "report_result",
+    "report_results",
+    "MatchResult",
     "report_game",
     "report_draw",
     "report_choice",

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..models.match import Match
 from .base import StandingsContext
 
 __all__ = ["HeadToHeadTiebreaker"]
@@ -26,7 +25,6 @@ class HeadToHeadTiebreaker:
         participant_id: Any,
         cohort: set[Any],
         ctx: StandingsContext,
-        matches: list[Match],
     ) -> float:
         return float(
             sum(

@@ -1152,3 +1152,27 @@ def test_tournament_expunge_leaves_group_results_readable() -> None:
     )
     t2, _ = pb.withdraw_participant(t, 6, WithdrawalPolicy.EXPUNGE)
     assert [r.participant_id for r in pb.phase_results(t2, "season", group=1)] == [2, 3]
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_voiding_leaves_a_semifinal_held_for_an_opponent_choice(undo: bool) -> None:
+    # Seed 1 is about to pick which survivor to face, so the other semifinal must wait: starting
+    # it would play an opponent who may still be picked. Settling a withdrawal used to open it.
+    b = pb.generate_gauntlet(
+        make_participants(5), style="dual", opponent_choice=True, choice_scope="round"
+    )
+    if undo:
+        b, _ = pb.withdraw(b, 2, pb.WithdrawalPolicy.VOID_REMAINING)
+    first = pb.get_ready_matches(b)[0]
+    b = pb.report_result(b, first.id, first.participant2_id)
+    held = [m.id for m in b.matches if m.status is pb.MatchStatus.PENDING and 2 in (
+        m.participant1_id, m.participant2_id)]
+    assert held and any(m.status is pb.MatchStatus.PENDING_CHOICE for m in b.matches)
+
+    if undo:
+        b, _ = pb.reinstate(b, 2)
+    else:
+        b, _ = pb.withdraw(b, first.participant1_id, pb.WithdrawalPolicy.VOID_REMAINING)
+    for mid in held:
+        m = pb.get_match(b, mid)
+        assert m is not None and m.status is pb.MatchStatus.PENDING

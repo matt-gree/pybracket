@@ -11,10 +11,21 @@ __all__ = [
     "SwissEditPolicy",
     "WithdrawalPolicy",
     "BracketFormat",
+    "STANDINGS_FORMATS",
+    "REAL_RESULTS",
+    "PLAYED_RESULTS",
 ]
 
 
-class MatchStatus(Enum):
+class _Enum(Enum):
+    """An enum hashed by identity. Members are singletons, so this means the same thing, but
+    ``Enum``'s own hash runs Python code, on every set or dict lookup in every loop over matches.
+    """
+
+    __hash__ = object.__hash__
+
+
+class MatchStatus(_Enum):
     PENDING = "pending"  # Waiting on a prior match to resolve
     READY = "ready"  # Both participants known, match can be played
     BYE = "bye"  # Auto-advance, no game played
@@ -23,13 +34,13 @@ class MatchStatus(Enum):
     NOT_NEEDED = "not_needed"  # Match existed in the structure but was never required to be played
 
 
-class BracketSide(Enum):
+class BracketSide(_Enum):
     WINNERS = "winners"
     LOSERS = "losers"
     GRAND_FINAL = "grand_final"
 
 
-class AdvancementType(Enum):
+class AdvancementType(_Enum):
     RESULT = "result"  # Normal match result
     BYE = "bye"  # Planned bye (no opponent)
     FORFEIT = "forfeit"  # Opponent no-showed or withdrew mid-match
@@ -37,7 +48,7 @@ class AdvancementType(Enum):
     DRAW = "draw"  # No winner (standings formats only, where draws are enabled)
 
 
-class BracketState(Enum):
+class BracketState(_Enum):
     # Standalone generate_* brackets are born PUBLISHED (reseed() still works until a match is
     # played). DRAFT appears in the tournament flow — draft_phase builds a reviewable proposal
     # that publish_phase locks in — or when a generator is called with state=DRAFT explicitly.
@@ -46,7 +57,7 @@ class BracketState(Enum):
     COMPLETE = "complete"  # All matches resolved
 
 
-class ByeCredit(Enum):
+class ByeCredit(_Enum):
     """What an *awarded* bye scores for its recipient (``Match.bye_credit``).
 
     ``WIN`` is a full-point bye (what a structural Swiss bye scores), ``DRAW`` is the
@@ -61,7 +72,7 @@ class ByeCredit(Enum):
     ZERO = "zero"
 
 
-class PairingMethod(Enum):
+class PairingMethod(_Enum):
     MONRAD = "monrad"
     DUTCH = "dutch"
     BUCHHOLZ = "buchholz"
@@ -69,7 +80,7 @@ class PairingMethod(Enum):
     # group by Buchholz (hardest schedule first) and pair the group's ends inward.
 
 
-class SwissEditPolicy(Enum):
+class SwissEditPolicy(_Enum):
     """What happens to already-paired later Swiss rounds when an earlier result is corrected.
 
     Correcting a result changes the standings the later rounds were paired from, so those
@@ -84,7 +95,7 @@ class SwissEditPolicy(Enum):
     REGENERATE_UNPLAYED = "regenerate_unplayed"  # Re-pair only the trailing rounds with no results.
 
 
-class WithdrawalPolicy(Enum):
+class WithdrawalPolicy(_Enum):
     """What happens to a withdrawn participant's record when they stop competing.
 
     A team folding mid-season leaves a table where they played 12 of 18 games and everyone else
@@ -102,7 +113,7 @@ class WithdrawalPolicy(Enum):
     EXPUNGE = "expunge"  # Struck from the competition: they and all their matches leave the board.
 
 
-class BracketFormat(Enum):
+class BracketFormat(_Enum):
     SINGLE_ELIM = "single_elim"
     DOUBLE_ELIM = "double_elim"
     ROUND_ROBIN = "round_robin"
@@ -111,3 +122,16 @@ class BracketFormat(Enum):
     LEAGUE = "league"  # round-robin season with schedule, points, divisions, cross-division play
     # "pools" is not a bracket format: it is a phase of N parallel round-robin brackets
     # (Phase(format="round_robin", groups=N)). See pybracket/tournament.py.
+
+
+# Formats ranked by standings, where nobody advances and so a draw is meaningful.
+STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
+
+# Results that count as a win and a loss.
+REAL_RESULTS = frozenset(
+    {AdvancementType.RESULT, AdvancementType.FORFEIT, AdvancementType.WALKOVER}
+)
+
+# A reported result of any kind, draws included: a game somebody actually played. The test for
+# "has this started?", as distinct from REAL_RESULTS, which is "does this count as a win/loss?".
+PLAYED_RESULTS = REAL_RESULTS | {AdvancementType.DRAW}

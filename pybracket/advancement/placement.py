@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from itertools import groupby
 from typing import Any
 
 from ..models.bracket import Bracket
-from ..models.enums import BracketSide, MatchStatus
+from ..models.enums import STANDINGS_FORMATS, BracketSide, MatchStatus
 from ..models.match import Match
 from ..models.placement import Placement
 from ..naming.round_names import ordinal
-from .engine import get_winner, is_complete
+from .engine import get_winner
 
 __all__ = ["get_placements"]
 
@@ -22,16 +23,39 @@ def _stage_value(m: Match) -> int:
     return _STAGE_OFFSET[m.bracket_side] + m.round_number
 
 
-def _round_name_of(bracket: Bracket, match_id: int) -> str:
-    for r in bracket.rounds:
-        if match_id in r.match_ids:
-            return r.name
-    return ""
+def _add_eliminated(
+    placements: list[Placement],
+    out: list[tuple[int, Any, int]],
+    position: int,
+    seed_of: dict[Any, int],
+    bracket: Bracket,
+) -> None:
+    """Append the players knocked out, from ``position`` down, given as
+    ``(stage, participant id, match id)``.
+
+    A later stage places higher. Everyone out at the same stage shares a "Top N" label, in seed
+    order.
+    """
+    round_name = {mid: r.name for r in reversed(bracket.rounds) for mid in r.match_ids}
+    ranked = sorted(out, key=lambda t: (-t[0], seed_of.get(t[1], 0)))
+    for _, tied in groupby(ranked, key=lambda t: t[0]):
+        group = list(tied)
+        label = ordinal(position) if len(group) == 1 else f"Top {position + len(group) - 1}"
+        for _, pid, match_id in group:
+            placements.append(
+                Placement(
+                    participant_id=pid,
+                    position=position,
+                    position_label=label,
+                    eliminated_in=round_name.get(match_id, ""),
+                )
+            )
+            position += 1
 
 
 def get_placements(bracket: Bracket) -> list[Placement]:
     """Final placements computed from bracket structure (only meaningful once complete)."""
-    if bracket.format in ("round_robin", "swiss", "league"):
+    if bracket.format in STANDINGS_FORMATS:
         return _standings_placements(bracket)
     if bracket.config.get("truncated_to"):
         if bracket.format == "double_elim":
@@ -81,25 +105,7 @@ def _truncated_de_placements(bracket: Bracket) -> list[Placement]:
         and m.loser_id is not None
         and m.loser_id not in survivor_set
     ]
-    losers.sort(key=lambda t: (-t[0], seed_of.get(t[1], 0)))
-    position = survivors_n + 1
-    i = 0
-    while i < len(losers):
-        rnd = losers[i][0]
-        group = [t for t in losers[i:] if t[0] == rnd]
-        upper = position + len(group) - 1
-        label = ordinal(position) if len(group) == 1 else f"Top {upper}"
-        for _, pid, match_id in group:
-            placements.append(
-                Placement(
-                    participant_id=pid,
-                    position=position,
-                    position_label=label,
-                    eliminated_in=_round_name_of(bracket, match_id),
-                )
-            )
-            position += 1
-        i += len(group)
+    _add_eliminated(placements, losers, survivors_n + 1, seed_of, bracket)
     return placements
 
 
@@ -134,25 +140,7 @@ def _truncated_placements(bracket: Bracket) -> list[Placement]:
 
     # Losers ranked by the round they exited in (later round = better placement).
     losers = [(m.round_number, m.loser_id, m.id) for m in played if m.loser_id is not None]
-    losers.sort(key=lambda t: (-t[0], seed_of.get(t[1], 0)))
-    position = survivors_n + 1
-    i = 0
-    while i < len(losers):
-        rnd = losers[i][0]
-        group = [t for t in losers[i:] if t[0] == rnd]
-        upper = position + len(group) - 1
-        label = ordinal(position) if len(group) == 1 else f"Top {upper}"
-        for _, pid, match_id in group:
-            placements.append(
-                Placement(
-                    participant_id=pid,
-                    position=position,
-                    position_label=label,
-                    eliminated_in=_round_name_of(bracket, match_id),
-                )
-            )
-            position += 1
-        i += len(group)
+    _add_eliminated(placements, losers, survivors_n + 1, seed_of, bracket)
     return placements
 
 
@@ -206,29 +194,11 @@ def _elimination_placements(bracket: Bracket) -> list[Placement]:
             )
         )
 
-    eliminated = [pid for pid in last_match if pid != champion_id]
     seed_of = {p.id: p.seed for p in bracket.participants}
-    eliminated.sort(key=lambda pid: (-_stage_value(last_match[pid]), seed_of.get(pid, 0)))
-
-    position = 2
-    i = 0
-    while i < len(eliminated):
-        value = _stage_value(last_match[eliminated[i]])
-        group = [pid for pid in eliminated[i:] if _stage_value(last_match[pid]) == value]
-        size = len(group)
-        upper = position + size - 1
-        label = ordinal(position) if size == 1 else f"Top {upper}"
-        for pid in group:
-            placements.append(
-                Placement(
-                    participant_id=pid,
-                    position=position,
-                    position_label=label,
-                    eliminated_in=_round_name_of(bracket, last_match[pid].id),
-                )
-            )
-            position += 1
-        i += size
+    eliminated = [
+        (_stage_value(m), pid, m.id) for pid, m in last_match.items() if pid != champion_id
+    ]
+    _add_eliminated(placements, eliminated, 2, seed_of, bracket)
 
     if consolation is not None and consolation.winner_id is not None:
         _apply_consolation(placements, consolation)
@@ -248,8 +218,3 @@ def _apply_consolation(placements: list[Placement], consolation: Match) -> None:
             p.position = 4
             p.position_label = "4th"
             p.eliminated_in = "Third Place Match"
-
-
-# Re-exported for convenience; placement only matters once the bracket is complete.
-def _placements_ready(bracket: Bracket) -> bool:
-    return is_complete(bracket)

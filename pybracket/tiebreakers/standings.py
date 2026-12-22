@@ -4,7 +4,6 @@ from typing import Any
 
 from ..errors import ParticipantNotFoundError
 from ..models.bracket import Bracket
-from ..models.match import Match
 from ..models.points import PointsSystem
 from ..models.standing import Standing
 from .accumulated import AccumulatedTiebreaker
@@ -144,7 +143,7 @@ def get_standings(
     order = sorted(pids, key=lambda pid: (tuple(-s for s in score_key[pid]), seed_of[pid]))
     groups = _scalar_groups(order, score_key)
     for tb in relationals:
-        groups = _refine_cohorts(groups, tb, ctx, bracket.matches, seed_of)
+        groups = _refine_cohorts(groups, tb, ctx, seed_of)
 
     standings: list[Standing] = []
     rank = 1
@@ -195,7 +194,6 @@ def _refine_cohorts(
     groups: list[list[Any]],
     tb: RelationalTiebreaker,
     ctx: StandingsContext,
-    matches: list[Match],
     seed_of: dict[Any, int],
 ) -> list[list[Any]]:
     """Reorder each still-tied cohort by a relational tiebreaker, splitting where it separates."""
@@ -205,7 +203,7 @@ def _refine_cohorts(
             refined.append(group)
             continue
         cohort = set(group)
-        value = {pid: tb.cohort_value(pid, cohort, ctx, matches) for pid in group}
+        value = {pid: tb.cohort_value(pid, cohort, ctx) for pid in group}
         ordered = sorted(group, key=lambda pid: (-value[pid], seed_of[pid]))
         i, n = 0, len(ordered)
         while i < n:

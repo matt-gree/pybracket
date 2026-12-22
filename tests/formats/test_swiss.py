@@ -277,20 +277,56 @@ def test_fewest_rematches_beats_the_old_neighbour_fallback() -> None:
     assert sum(frozenset(p) in played for p in pairs) == 1
 
 
-def test_a_dense_history_pairs_within_the_search_budget() -> None:
-    # Near-round-robin history used to make the search exponential (seconds at 56-64 players).
+def _fewest(n: int, played: set[frozenset[int]]) -> int:
+    """The true minimum number of rematches, by trying every pairing."""
+    from functools import cache
+
+    @cache
+    def best(left: frozenset[int]) -> int:
+        if not left:
+            return 0
+        x = min(left)
+        return min(
+            (frozenset((x, y)) in played) + best(left - {x, y}) for y in left if y != x
+        )
+
+    return best(frozenset(range(n)))
+
+
+def test_pairing_always_finds_the_fewest_rematches() -> None:
     import random
-    import time
 
     from pybracket.pairing import pair_fewest_rematches
 
-    rng = random.Random(7)
-    ids = list(range(64))
-    played = {frozenset((a, b)) for a in ids for b in ids if a < b and rng.random() < 0.9}
-    start = time.perf_counter()
-    pairs = pair_fewest_rematches(ids, played)
-    assert time.perf_counter() - start < 5
-    assert sorted(x for pair in pairs for x in pair) == ids
+    rng = random.Random(1)
+    for _ in range(150):
+        n = rng.choice((4, 6, 8, 10))
+        density = rng.uniform(0.3, 1.0)
+        played = {frozenset((a, b)) for a in range(n) for b in range(a) if rng.random() < density}
+        pairs = pair_fewest_rematches(list(range(n)), played)
+        assert sorted(x for pair in pairs for x in pair) == list(range(n))
+        assert sum(frozenset(p) in played for p in pairs) == _fewest(n, played)
+
+
+def test_a_dense_history_finds_the_round_without_rematches() -> None:
+    # 48 players who have met 90% of the field, with one rematch-free round left open. The old
+    # backtracking search ran out of budget here after 0.8 s and scheduled two rematches.
+    import random
+
+    from pybracket.pairing import pair_fewest_rematches
+
+    for seed in range(4):
+        rng = random.Random(seed)
+        ids = list(range(48))
+        hidden = ids[:]
+        rng.shuffle(hidden)
+        open_round = {frozenset(hidden[i : i + 2]) for i in range(0, 48, 2)}
+        played = {
+            frozenset((a, b)) for a in ids for b in range(a) if rng.random() < 0.9
+        } - open_round
+        pairs = pair_fewest_rematches(ids, played)
+        assert sorted(x for pair in pairs for x in pair) == ids
+        assert not any(frozenset(p) in played for p in pairs)
 
 
 def test_a_forced_rematch_is_named_in_the_rounds_history() -> None:

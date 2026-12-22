@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass
 from typing import Any
 
-from ._copy import remember
+from ._copy import remember, shallow
 from .enums import BracketSide
 
 __all__ = ["Round"]
@@ -20,6 +19,6 @@ class Round:
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Round:
         # See models/_copy.py: copy what this model owns, share only immutable values.
-        new = copy.copy(self)
+        new = shallow(self)
         new.match_ids = list(self.match_ids)
         return remember(memo, self, new)

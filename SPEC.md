@@ -540,7 +540,7 @@ def bracket_from_json(json_str: str) -> Bracket
     rematches. This is the reference algorithm — implement it precisely per the handbook.
   - **Buchholz (esports/CS-Major)**: round 1 splits by seed like Dutch; later rounds order
     each score group by Buchholz (hardest schedule first, seed breaking ties) and pair the
-    group's ends inward, with the same no-rematch backtracking and downfloats.
+    group's ends inward, with the same rematch avoidance and downfloats.
 - **Accelerated pairing**: `accelerated_rounds=N` gives the top half of the field by seed
   one virtual win in pairing scores for the first N rounds (scaled to `points.win` when a
   points system is set). Pairing-only — standings never see the virtual point. Simplified
@@ -570,7 +570,8 @@ def bracket_from_json(json_str: str) -> Bracket
 - **Tiebreakers**: implement Buchholz (sum of opponents' win counts) and truncated Buchholz
   (same but drop the lowest opponent score). Head-to-head as a secondary tiebreaker.
   `StatTiebreaker` for caller-defined stats.
-- **No rematches**: both Monrad and Dutch implementations must guarantee no repeated pairings.
+- **No rematches**: every pairing method must avoid repeated pairings whenever a rematch-free round
+  exists, and otherwise use the fewest possible (`pairing/matching.py`, an exact maximum matching).
   Write explicit tests for this invariant at 4, 8, 16, and 32 players.
 
 ### Pools → Bracket (a two-phase `Tournament`)

@@ -5,7 +5,8 @@ from typing import Any
 
 from ..errors import ValidationError
 from ..models.participant import Participant
-from .monrad import assign_bye, pair_fewest_rematches, rank_participants
+from .matching import pair_fewest_rematches
+from .monrad import assign_bye, rank_participants
 
 __all__ = ["dutch_pairings", "dutch_order"]
 
@@ -14,7 +15,7 @@ __all__ = ["dutch_pairings", "dutch_order"]
 #   - within a bracket the top half S1 is paired against the bottom half S2 (rule B / C.5),
 #   - an odd player in a bracket downfloats to the next bracket (rule A.4 / B),
 #   - rematches are forbidden (absolute criterion B.1), satisfied here by transposition
-#     (reordering S2 / backtracking) rather than failing.
+#     (reordering S2) where a rematch-free round exists, and with the fewest rematches where not.
 # Color allocation (FIDE E) is not modelled: most games pybracket targets have no colors.
 
 

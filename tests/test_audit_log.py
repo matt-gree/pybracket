@@ -464,3 +464,25 @@ def test_previewing_a_swiss_edit_records_nothing() -> None:
     before = list(b.events)
     pb.swiss_edit_impact(b, m.id, loser)
     assert b.events == before
+
+
+@pytest.mark.parametrize("op", ["edit", "unwind"])
+def test_a_swiss_phase_correction_names_who_made_it_in_the_brackets_own_log(op: str) -> None:
+    # Every other format passed the audit down; the Swiss path dropped it.
+    t = pb.generate_tournament(
+        make_participants(8), phases=[pb.PhaseSpec("swiss", "swiss", config={"rounds": 2})]
+    )
+    b = t.phases[0].brackets[0]
+    for m in pb.get_ready_matches(b):
+        b = pb.report_result(b, m.id, m.participant1_id)
+    t.phases[0].brackets[0] = pb.advance_swiss_round(b)
+    match = t.phases[0].brackets[0].matches[0]
+    who = pb.Audit(by="matt", at="2026-12-22")
+    keep = pb.SwissEditPolicy.KEEP
+    if op == "edit":
+        t = pb.edit_phase_result(
+            t, "swiss", match.id, match.participant2_id, swiss_policy=keep, audit=who
+        )
+    else:
+        t, _ = pb.unwind_phase_result(t, "swiss", match.id, swiss_policy=keep, audit=who)
+    assert t.phases[0].brackets[0].events[-1].audit == who

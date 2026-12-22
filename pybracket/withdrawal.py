@@ -13,11 +13,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .advancement.engine import (
-    PLAYED_RESULTS,
     UnwindSignal,
+    _Edit,
     _guard_stale_swiss,
-    _report_result_unrecorded,
-    _unwind_result_unguarded,
     compute_occupant_counts,
     get_match,
     get_participant,
@@ -33,6 +31,8 @@ from .events import record
 from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.enums import (
+    PLAYED_RESULTS,
+    STANDINGS_FORMATS,
     AdvancementType,
     BracketState,
     MatchStatus,
@@ -57,7 +57,6 @@ __all__ = [
     "substitute",
 ]
 
-_STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
 
 # Where EXPUNGE is coherent. Nothing advances out of these matches — no next-match pointers — so
 # removing one cannot strand a slot somebody else was filled into. See WITHDRAWAL_DESIGN.md.
@@ -344,23 +343,25 @@ def _apply(
     touched = [m.id for m in _unplayed(b, pid)]
 
     if policy is WithdrawalPolicy.FORFEIT_REMAINING:
+        edit = _Edit(b)
         for mid in touched:
-            m = next(x for x in b.matches if x.id == mid)
-            b = _report_result_unrecorded(
-                b,
+            m = edit.match(mid)
+            edit.report(
                 mid,
                 _opponent(m, pid),
                 AdvancementType.FORFEIT,
                 stats=_forfeit_stats(stats, m, pid),
             )
+        edit.finish()
     else:  # VOID_REMAINING — the match existed in the structure and was never needed.
         if stats is not None:
             raise InvalidResultError(
                 "VOID_REMAINING credits nobody, so stats= has nothing to attach to."
             )
+        edit = _Edit(b)
         for mid in touched:
-            next(x for x in b.matches if x.id == mid).status = MatchStatus.NOT_NEEDED
-        _recompute(b, compute_occupant_counts(b))
+            edit.match(mid).status = MatchStatus.NOT_NEEDED
+        edit.finish()
 
     p = get_participant(b, pid)
     assert p is not None  # _require_active checked
@@ -484,7 +485,7 @@ def withdrawal_impact(
             opponents[opp] = opponents.get(opp, 0) + 1
 
     delta: dict[Any, tuple[int, int]] = {}
-    if bracket.format in _STANDINGS_FORMATS:
+    if bracket.format in STANDINGS_FORMATS:
         before, now = _ranks(bracket), _ranks(after)
         # `now` has no row for an expunged participant — that is the point of the policy — so this
         # reports where everyone *else* lands. `participant_id` and `policy` already say what
@@ -784,13 +785,13 @@ def reinstate(
 
     b = copy.deepcopy(bracket)
     signals: list[UnwindSignal] = []
+    edit = _Edit(b)
     for mid in touched:
         if policy is WithdrawalPolicy.FORFEIT_REMAINING:
-            b, sig = _unwind_result_unguarded(b, mid)
-            signals.extend(sig)
+            signals.extend(edit.unwind(mid))
         else:
-            next(x for x in b.matches if x.id == mid).status = MatchStatus.READY
-    _recompute(b, compute_occupant_counts(b))
+            edit.match(mid).status = MatchStatus.READY
+    edit.finish()
 
     p = get_participant(b, participant_id)
     assert p is not None
