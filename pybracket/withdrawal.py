@@ -16,6 +16,7 @@ from .advancement.engine import (
     Edit,
     UnwindSignal,
     compute_occupant_counts,
+    drop_games,
     guard_stale_swiss,
     recompute_statuses,
 )
@@ -265,7 +266,7 @@ def _apply_expunge(
     # A signal per removed match, carrying its own metadata: the caller's game records and match
     # rows for these are now orphaned, and this is the existing channel for telling them to scrub.
     signals = [
-        UnwindSignal(match_id=m.id, metadata={**dict(m.metadata), "withdrawal": "expunged"})
+        UnwindSignal(m.id, {**m.metadata, "withdrawal": "expunged"}, tuple(m.games))
         for m in mine
     ]
 
@@ -331,12 +332,9 @@ def _apply(
         # goes back as a signal rather than vanishing.
         if m.games:
             signals.append(
-                UnwindSignal(
-                    match_id=m.id,
-                    metadata={**dict(m.metadata), "withdrawal": "series_voided"},
-                )
+                UnwindSignal(m.id, {**m.metadata, "withdrawal": "series_voided"}, tuple(m.games))
             )
-            m.games.clear()
+            drop_games(b, m)
             m.stats = {}
 
     touched = [m.id for m in _unplayed(b, pid)]
@@ -912,9 +910,9 @@ def substitute(
             continue
         if m.games:
             signals.append(
-                UnwindSignal(match_id=m.id, metadata={"substitution": "series_voided"})
+                UnwindSignal(m.id, {"substitution": "series_voided"}, tuple(m.games))
             )
-            m.games = []
+            drop_games(b, m)
         if m.participant1_id == out_id:
             m.participant1_id = incoming.id
         else:

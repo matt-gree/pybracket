@@ -187,10 +187,22 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
         return pb.report_result(b, m.id, winner, stats={"runs": (rng.randint(0, 9), 1)})
     if ready and roll < 0.65:
         m = rng.choice(ready)
-        return pb.report_game(b, m.id, rng.choice([m.participant1_id, m.participant2_id]))
-    if ready and roll < 0.72:
+        mode = rng.choice([None, *m.modes_left])
+        return pb.report_game(
+            b, m.id, rng.choice([m.participant1_id, m.participant2_id]), mode=mode
+        )
+    if ready and roll < 0.70:
         return pb.report_draw(b, rng.choice(ready).id)
-    if played and roll < 0.85:
+    if roll < 0.80 and (logged := [m for m in b.matches if m.games]):
+        m = rng.choice(logged)
+        winner = rng.choice([m.participant1_id, m.participant2_id])
+        mode = rng.choice([None, *m.modes_left])
+        return pb.edit_game(b, m.id, rng.randint(1, len(m.games)), winner, mode=mode)[0]
+    if played and roll < 0.80:
+        m = rng.choice(played)
+        winner = rng.choice([m.participant1_id, m.participant2_id, None])
+        return pb.edit_result(b, m.id, winner, metadata={"fixed": True})[0]
+    if played and roll < 0.87:
         return pb.unwind_result(b, rng.choice(played).id)[0]
     if roll < 0.92:
         with_games = [m for m in b.matches if m.games]
@@ -211,7 +223,10 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
     fmt=st.sampled_from(sorted(BUILDERS)),
     n=st.integers(min_value=3, max_value=9),
     seed=st.integers(min_value=0, max_value=2**32 - 1),
-    series=st.sampled_from([None, pb.Series(3), pb.Series(3, play_all=True)]),
+    series=st.sampled_from([
+        None, pb.Series(3), pb.Series(3, play_all=True), pb.Series(3, games=("a", "b", "c")),
+        pb.Series(5, games=("a", "a", "b")),
+    ]),
 )
 def test_random_commands_keep_every_invariant(
     fmt: str, n: int, seed: int, series: pb.Series | None
@@ -221,6 +236,7 @@ def test_random_commands_keep_every_invariant(
     if series is not None:
         b = pb.set_best_of(b, series)
     pb.check_invariants(b)
+    table = {row.match_id: row for row in pb.match_rows(b)}
     for _ in range(40):
         before = _snapshot(b)
         kept = copy.deepcopy(b)
@@ -237,6 +253,16 @@ def test_random_commands_keep_every_invariant(
         assert new.seq == b.seq + (new is not b)
         ch = pb.bracket_changes(b, new)
         assert [e.seq for e in ch.events] == ([new.seq] if new is not b else [])
+        # Writing only the changed rows leaves the same table as rebuilding all of it.
+        for mid in ch.matches_removed:
+            del table[mid]
+        moved = None if ch.rounds_changed else ch.matches_added + ch.matches_changed
+        for row in pb.match_rows(new, moved):
+            table[row.match_id] = row
+        assert table == {row.match_id: row for row in pb.match_rows(new)}
+        # However the modes were played, dropped and swapped, a match keeps the set it was given.
+        for m in new.matches:
+            assert sorted(m.game_plan) == sorted(series.games if series else ())
         b = new
 
 

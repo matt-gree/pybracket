@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from typing import Any
 
 from .advancement.engine import draws_allowed
@@ -12,7 +13,7 @@ from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.enums import PLAYED_RESULTS, BracketSide, BracketState
 from .models.match import Match
-from .models.series import Series, apply_series, series_for, side_of
+from .models.series import Series, apply_series, plan_after, series_for, side_of
 
 __all__ = ["set_best_of", "carry_series"]
 
@@ -65,7 +66,7 @@ def set_best_of(
             m.id
             for m in bracket.matches
             if (m.advancement_type in PLAYED_RESULTS or m.games)
-            and _series_of(m) != assigned(m)
+            and _series_of(m) != _as_played(assigned(m), m)
         ]
         if changed:
             raise BracketStateError(
@@ -98,6 +99,11 @@ def set_best_of(
 
 def _series_of(m: Match) -> Series:
     return Series(best_of=m.best_of, play_all=m.play_all, games=tuple(m.game_plan))
+
+
+def _as_played(series: Series, m: Match) -> Series:
+    """``series`` with its modes in the order this match has been playing them."""
+    return replace(series, games=tuple(plan_after(series.games, m.game_plan[: len(m.games)])))
 
 
 def _validate_series(bracket: Bracket, series: Series) -> None:

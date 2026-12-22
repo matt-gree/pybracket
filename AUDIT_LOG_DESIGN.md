@@ -159,7 +159,7 @@ would otherwise need arguing:
 
 The operations: every `generate_*`, `report_result`, `report_game`, `report_draw`,
 `report_choice`,
-`unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
+`edit_result`, `edit_game`, `unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
 `reseed`, `publish_bracket`, `set_best_of`, and the league transforms (`with_home_away`,
 `with_points`, `with_best_of`, `with_cross_division`, `with_fixtures`).
 
@@ -183,8 +183,8 @@ the same treatment.
 
 This is the same distinction as the unwind cascade, one layer down: the re-pairing is a
 *consequence* of one decision, not a series of acts. The multi-stage case is **not** an exception
-to it — `edit_phase_result` does leave `unwind_result` + `report_result` on the bracket, but those
-land in a *different log* from the `edit_phase_result` event, and the rule is per log.
+to it — `edit_phase_result` does leave an `edit_result` on the bracket, but that
+lands in a *different log* from the `edit_phase_result` event, and the rule is per log.
 
 **The trap: most transforms regenerate rather than mutate.** `_rebuild_league` calls
 `generate_league`, which returns a *fresh* `Bracket` with an empty `events` list — so the history
@@ -201,7 +201,7 @@ any single bracket's doing. Per-bracket events stay on the phase's bracket.
 
 **Two logs, two granularities, and that is the point.** `edit_phase_result` records one
 `edit_phase_result` on the tournament — the decision — and the phase's bracket records the
-`unwind_result` then `report_result` that carried it out. Neither duplicates the other: the
+`edit_result` that carried it out. Neither duplicates the other: the
 tournament log answers "what did the organizer do", the bracket log answers "what happened to this
 board". "One event per public operation call" applies *per log*.
 

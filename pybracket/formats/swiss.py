@@ -9,6 +9,7 @@ from typing import Any
 from ..advancement.engine import (
     REAL_RESULTS,
     UnwindSignal,
+    drop_games,
     report_result_unrecorded,
     settle_initial,
     unwind_game_unguarded,
@@ -528,7 +529,7 @@ def _pair_conflicts(bracket: Bracket) -> list[str]:
 def _drop_rounds_after(b: Bracket, round_number: int) -> list[UnwindSignal]:
     """Remove every match after ``round_number``, signalling each real result thrown away."""
     signals = [
-        UnwindSignal(match_id=m.id, metadata={**dict(m.metadata), "swiss_edit": "voided"})
+        UnwindSignal(m.id, {**m.metadata, "swiss_edit": "voided"}, tuple(m.games))
         for m in b.matches
         if m.round_number > round_number and _has_result(m)
     ]
@@ -576,16 +577,14 @@ def _swap_entrants_after(
             elif val == c:
                 setattr(m, slot, a)
                 touched = True
-        if touched and _has_result(m):
+        if touched and (_has_result(m) or m.games):
             signals.append(
-                UnwindSignal(
-                    match_id=m.id, metadata={**dict(m.metadata), "swiss_edit": "voided_by_swap"}
-                )
+                UnwindSignal(m.id, {**m.metadata, "swiss_edit": "voided_by_swap"}, tuple(m.games))
             )
             m.winner_id = None
             m.loser_id = None
             m.advancement_type = None
-            m.games.clear()
+            drop_games(b, m)
             m.stats = {}
             m.status = MatchStatus.READY
     return signals

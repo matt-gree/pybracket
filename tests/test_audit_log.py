@@ -324,7 +324,7 @@ def test_editing_a_phase_result_records_on_both_logs() -> None:
     assert _ops(t)[-1] == "edit_phase_result"
     assert t.events[-1].target == "pools"
     assert t.events[-1].data["match_id"] == m.id
-    assert _ops(t.phases[0].brackets[0])[-2:] == ["unwind_result", "report_result"]
+    assert _ops(t.phases[0].brackets[0])[-2:] == ["report_result", "edit_result"]
 
 
 def test_unwinding_a_phase_result_records() -> None:

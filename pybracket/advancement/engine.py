@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +26,7 @@ from ..models.enums import (
 from ..models.game import Game
 from ..models.match import Match
 from ..models.points import PointsSystem
+from ..models.series import plan_after, series_for
 from .queries import get_match, get_ready_matches, grand_final_matches, is_complete
 
 __all__ = [
@@ -38,6 +39,8 @@ __all__ = [
     "report_choice",
     "unwind_result",
     "unwind_game",
+    "edit_result",
+    "edit_game",
     "compute_occupant_counts",
     "settle_initial",
     "open_for_play",
@@ -48,8 +51,11 @@ __all__ = [
 
 @dataclass
 class UnwindSignal:
+    """A result an operation cleared, so the caller can scrub or re-match what was behind it."""
+
     match_id: int
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)  # the match's own
+    games: tuple[Game, ...] = ()  # the series games that went with it, each with its metadata
 
 
 # --------------------------------------------------------------------------------------
@@ -351,10 +357,13 @@ class Edit:
         winner_id: Any,
         stats: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        mode: Any | None = None,
     ) -> None:
         """Log one game of a series, and settle the match if that game decided it."""
         _require_playable(m, self.matches, "series is already decided; unwind it first")
         loser_id = _loser_to(m, winner_id)
+        if mode is not None:
+            _play_mode(self.b, m, len(m.games), mode)
         m.games.append(
             Game(
                 number=len(m.games) + 1,
@@ -364,23 +373,27 @@ class Edit:
                 metadata=dict(metadata) if metadata else {},
             )
         )
+        self._settle_series(m)
+
+    def _settle_series(self, m: Match) -> None:
+        """Settle the match if the games logged decide its series."""
+        if not _series_over(m):
+            return
         w1, w2 = m.series_score
-        clinched = not m.play_all and max(w1, w2) >= m.best_of // 2 + 1
-        if clinched or (len(m.games) >= m.best_of and w1 != w2):
-            # A best-of series ends at the clinch; a play-all series only after its last game.
+        if w1 != w2:
             ahead, behind = m.participant1_id, m.participant2_id
             if w2 > w1:
                 ahead, behind = behind, ahead
             self.decide(m, ahead, behind, AdvancementType.RESULT)
-        elif len(m.games) >= m.best_of:
-            # The series ended level (an even length). A standings match with draws enabled is a
-            # match draw; otherwise the series must produce a winner (an odd length, or a decider).
-            if not draws_allowed(self.b):
-                raise InvalidResultError(
-                    f"Match {m.id} series is level after {m.best_of} games and draws are not "
-                    "enabled; use an odd best_of or enable draws."
-                )
-            self.draw(m)
+            return
+        # The series ended level (an even length). A standings match with draws enabled is a
+        # match draw; otherwise the series must produce a winner (an odd length, or a decider).
+        if not draws_allowed(self.b):
+            raise InvalidResultError(
+                f"Match {m.id} series is level after {m.best_of} games and draws are not "
+                "enabled; use an odd best_of or enable draws."
+            )
+        self.draw(m)
 
     def report_draw(
         self,
@@ -432,9 +445,142 @@ class Edit:
         if m.advancement_type not in PLAYED_RESULTS:
             raise BracketStateError(f"Match {match_id} has no reported result to unwind.")
         signals = self.reopen(match_id)
-        m.games.clear()
+        _own(signals, match_id).games = tuple(m.games)
+        drop_games(self.b, m)
         m.stats = {}
         return signals
+
+    def edit(
+        self,
+        match_id: int,
+        winner_id: Any | None,
+        advancement_type: AdvancementType | str | None = None,
+        metadata: dict[str, Any] | None = None,
+        stats: dict[str, Any] | None = None,
+    ) -> list[UnwindSignal]:
+        """Correct a match-level result. Only a different outcome reaches the matches after it."""
+        m = self.match(match_id)
+        if m.advancement_type not in PLAYED_RESULTS:
+            raise BracketStateError(f"Match {match_id} has no reported result to edit.")
+        if winner_id is not None:
+            _loser_to(m, winner_id)
+        changed = winner_id != m.winner_id
+        if m.games and (changed or stats is not None or advancement_type is not None):
+            raise InvalidResultError(
+                f"Match {match_id} was reported game by game; correct the game with edit_game()."
+            )
+        if not changed:
+            if advancement_type is not None:
+                kind = AdvancementType.coerce(advancement_type)
+                if winner_id is None or kind not in REAL_RESULTS:
+                    raise InvalidResultError(
+                        "advancement_type must be RESULT, FORFEIT, or WALKOVER, and needs a winner."
+                    )
+                m.advancement_type = kind
+            _attach(m, metadata, stats)
+            return []
+        guard_stale_swiss(self.b, match_id)
+        signals = self.unwind(match_id)
+        if winner_id is None:
+            self.report_draw(match_id, metadata, stats)
+        else:
+            self.report(
+                match_id, winner_id, advancement_type or AdvancementType.RESULT, metadata, stats
+            )
+        return signals
+
+    def edit_game(
+        self,
+        match_id: int,
+        number: int,
+        winner_id: Any,
+        stats: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        mode: Any | None = None,
+    ) -> list[UnwindSignal]:
+        """Correct one logged game. Only a different match outcome reaches the matches after it."""
+        m = self.match(match_id)
+        if not 1 <= number <= len(m.games):
+            raise BracketStateError(
+                f"Match {match_id} has no game {number} to edit; it has {len(m.games)} logged."
+            )
+        game = m.games[number - 1]
+        loser_id = _loser_to(m, winner_id)
+        if winner_id != game.winner_id:
+            game.winner_id, game.loser_id, game.stats = winner_id, loser_id, {}
+        if stats is not None:
+            game.stats = _normalize_stats(stats, m.participant1_id, m.participant2_id)
+        if metadata is not None:
+            game.metadata = {**game.metadata, **metadata}
+        if mode is not None:
+            _play_mode(self.b, m, number - 1, mode)
+
+        # The corrected series may have been over sooner, so the games after that never counted.
+        signals: list[UnwindSignal] = []
+        logged, m.games = m.games, []
+        while len(m.games) < len(logged) and not _series_over(m):
+            m.games.append(logged[len(m.games)])
+        keep = len(m.games)
+        if surplus := tuple(logged[keep:]):
+            signals.append(UnwindSignal(match_id, dict(m.metadata), surplus))
+            m.games = logged
+            drop_games(self.b, m, keep)
+
+        if m.status is not MatchStatus.COMPLETED:
+            self._settle_series(m)
+            return signals
+        w1, w2 = m.series_score
+        ahead = None if w1 == w2 else m.participant1_id if w1 > w2 else m.participant2_id
+        if _series_over(m) and ahead == m.winner_id:
+            return signals
+        guard_stale_swiss(self.b, match_id, _SWISS_GAME_REMEDY)
+        signals += [s for s in self.reopen(match_id) if s.match_id != match_id]
+        self._settle_series(m)
+        return signals
+
+
+def _series_over(m: Match) -> bool:
+    """Whether the games logged end the series: at the clinch, or for play-all at the last game."""
+    clinched = not m.play_all and max(m.series_score) >= m.best_of // 2 + 1
+    return clinched or len(m.games) >= m.best_of
+
+
+def drop_games(b: Bracket, m: Match, keep: int = 0) -> None:
+    """Remove a match's games after the first ``keep``, and put their modes back in the plan."""
+    del m.games[keep:]
+    if m.game_plan:
+        m.game_plan = plan_after(_planned_order(b, m), m.game_plan[:keep])
+
+
+def _planned_order(b: Bracket, m: Match) -> Sequence[Any]:
+    """The match's modes in the order first planned, whatever order they are being played in."""
+    series = series_for(b.config, m)
+    if series is not None:
+        planned, now = series.games, m.game_plan
+        if len(planned) == len(now) == len(plan_after(planned, now)):  # the same modes
+            return planned
+    return m.game_plan  # written onto the match by hand
+
+
+def _own(signals: list[UnwindSignal], match_id: int) -> UnwindSignal:
+    return next(s for s in signals if s.match_id == match_id)
+
+
+def _play_mode(b: Bracket, m: Match, index: int, mode: Any) -> None:
+    """Make ``mode`` the one played in game ``index + 1``, taking it from the modes still left."""
+    if not m.game_plan:
+        raise InvalidResultError(
+            f"Match {m.id} has no planned modes; set them with set_best_of(b, Series(3, games=...))."
+        )
+    if index < len(m.game_plan) and m.game_plan[index] == mode:
+        return
+    left = m.game_plan[len(m.games) :]
+    if mode not in left:
+        still = ", ".join(repr(x) for x in left) or "none"
+        raise InvalidResultError(f"Match {m.id} has no {mode!r} game left to play; left: {still}.")
+    now = m.game_plan[: len(m.games)]
+    now[index : index + 1] = [mode]
+    m.game_plan = plan_after(_planned_order(b, m), now)
 
 
 def _require_playable(
@@ -605,6 +751,7 @@ def report_game(
     *,
     stats: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
+    mode: Any | None = None,
     audit: Audit | None = None,
 ) -> Bracket:
     """Report one game of a best-of-N series, returning a new bracket.
@@ -616,16 +763,106 @@ def report_game(
 
     A ``play_all`` match (a fixed-length series, see :class:`~pybracket.Series`) ignores the
     clinch: it stays READY until all ``best_of`` games are in, then goes to whoever won more.
-    The game being played is ``match.game_plan[len(match.games)]`` when a plan was set.
+
+    Where the series has planned modes (``Series(3, games=("stars_off", "stars_on", ...))``) the
+    game counts as the next one in ``match.modes_left``. Pass ``mode`` when they played another:
+    it is marked off, the rest keep their order, and a mode with no game left raises.
     """
     _require_not_draft(bracket)
 
     edit = Edit(copy.deepcopy(bracket))
     m = edit.match(match_id)
-    edit.game(m, winner_id, stats, metadata)
+    edit.game(m, winner_id, stats, metadata, mode)
     b = edit.finish()
     record_game(b, m, winner_id, audit)
     return b
+
+
+def edit_result(
+    bracket: Bracket,
+    match_id: int,
+    winner_id: Any | None,
+    advancement_type: AdvancementType | str | None = None,
+    metadata: dict[str, Any] | None = None,
+    stats: dict[str, Any] | None = None,
+    *,
+    audit: Audit | None = None,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Correct a reported result, clearing later matches only if the outcome changes.
+
+    Fixing the score or the game behind a result whose winner was right leaves everything played
+    since in place, and returns no signals::
+
+        b, _ = pb.edit_result(b, 1, winner_id=4, stats={"runs": (9, 2)}, metadata={"game_id": 88})
+
+    A different winner does what ``unwind_result`` then ``report_result`` would, as one act, and
+    the signals name every result it cleared. ``winner_id=None`` is a draw, where draws are
+    enabled. The bracket passed in is untouched, so a preview is this call with the result thrown
+    away.
+
+    ``stats`` replace the old ones, which are dropped anyway if the winner changes, and
+    ``metadata`` keys are merged in. ``advancement_type`` is kept unless given, and is ``RESULT``
+    for a new winner. A series reported game by game is corrected with :func:`edit_game`. In a
+    Swiss event with later rounds paired, a changed outcome needs ``edit_swiss_result``; without
+    one, the pairings already made stand.
+    """
+    _require_not_draft(bracket)
+    edit = Edit(copy.deepcopy(bracket))
+    signals = edit.edit(match_id, winner_id, advancement_type, metadata, stats)
+    b, m = edit.finish(), edit.match(match_id)
+    assert m.advancement_type is not None  # still has a result
+    record(
+        b,
+        "edit_result",
+        target=match_id,
+        data={
+            "winner_id": m.winner_id,
+            "loser_id": m.loser_id,
+            "advancement_type": m.advancement_type.value,
+            "cascaded": [s.match_id for s in signals if s.match_id != match_id],
+        },
+        audit=audit,
+    )
+    return b, signals
+
+
+def edit_game(
+    bracket: Bracket,
+    match_id: int,
+    game_number: int,
+    winner_id: Any,
+    *,
+    stats: dict[str, Any] | None = None,
+    metadata: dict[str, Any] | None = None,
+    mode: Any | None = None,
+    audit: Audit | None = None,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Correct one game of a series, clearing later matches only if the match's outcome changes.
+
+    ``stats`` and ``metadata`` work as in :func:`edit_result`, on the game. ``mode`` swaps in one
+    of ``match.modes_left`` for the mode the game was recorded as.
+
+    A new winner may leave the series undecided, which reopens the match with its games intact, or
+    decide it sooner, which drops the games after that. Dropped games come back in a signal for
+    this match, along with one for each later result cleared.
+    """
+    _require_not_draft(bracket)
+    edit = Edit(copy.deepcopy(bracket))
+    signals = edit.edit_game(match_id, game_number, winner_id, stats, metadata, mode)
+    b = edit.finish()
+    record(
+        b,
+        "edit_game",
+        target=match_id,
+        data={
+            "game_number": game_number,
+            "winner_id": winner_id,
+            "decided": edit.match(match_id).winner_id,
+            "cascaded": [s.match_id for s in signals if s.match_id != match_id],
+        },
+        audit=audit,
+    )
+    return b, signals
 
 
 def record_game(b: Bracket, m: Match, winner_id: Any, audit: Audit | None = None) -> None:
@@ -804,15 +1041,21 @@ def _unwind_match_cascade(
                 # A series under way downstream loses a player, so the games already logged
                 # were played by someone who no longer belongs in this match. They go, and the
                 # caller hears about it the same way as for a cleared result.
-                signals.append(UnwindSignal(match_id=target.id, metadata=dict(target.metadata)))
-                target.games.clear()
+                signals.append(
+                    UnwindSignal(target.id, dict(target.metadata), tuple(target.games))
+                )
+                drop_games(b, target)
                 target.stats = {}
             elif cleared and target.is_grand_final_reset:
                 target.status = MatchStatus.PENDING
                 target.winner_id = None
                 target.loser_id = None
                 target.advancement_type = None
-                target.games.clear()
+                if target.games:
+                    signals.append(
+                        UnwindSignal(target.id, dict(target.metadata), tuple(target.games))
+                    )
+                    drop_games(b, target)
                 target.stats = {}
 
         # Unwinding the grand final's first set re-opens a reset that had settled to
@@ -826,7 +1069,9 @@ def _unwind_match_cascade(
             reset.status = MatchStatus.PENDING
 
         if cur.advancement_type in REAL_RESULTS or cur.advancement_type is AdvancementType.DRAW:
-            signals.append(UnwindSignal(match_id=cur.id, metadata=dict(cur.metadata)))
+            # The entry match's games are the caller's to keep or drop, so to report as well.
+            lost = tuple(cur.games) if cur.id != entry_id else ()
+            signals.append(UnwindSignal(cur.id, dict(cur.metadata), lost))
 
         # Clear this match's own result.
         cur.winner_id = None
@@ -839,7 +1084,7 @@ def _unwind_match_cascade(
             cur.status = MatchStatus.READY if _filled_count(cur) == 2 else MatchStatus.PENDING
         # Downstream matches lose their series too; the entry match's games are the caller's.
         if cur.id != entry_id:
-            cur.games.clear()
+            drop_games(b, cur)
             cur.stats = {}
 
     return signals, visited
@@ -960,9 +1205,10 @@ def unwind_game_unguarded(
             guard_stale_swiss(bracket, match_id, _SWISS_GAME_REMEDY)
         edit = Edit(b)
         signals = edit.reopen(match_id)
-        m.games.pop()
+        _own(signals, match_id).games = (m.games[-1],)
+        drop_games(b, m, len(m.games) - 1)
         return edit.finish(), signals
 
     # Mid-series correction: drop the last game; the match remains READY for the next.
-    m.games.pop()
+    drop_games(b, m, len(m.games) - 1)
     return b, []

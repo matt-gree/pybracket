@@ -352,11 +352,28 @@ def play_out(
 # Plays every remaining match in one call; None from pick is a draw. Same board and history as
 # reporting each match, for one copy of the board per wave instead of one per match.
 
+def edit_result(
+    bracket: Bracket,
+    match_id: int,
+    winner_id: Any | None,               # None = a draw, where draws are enabled
+    advancement_type: AdvancementType | str | None = None,   # None = keep it
+    metadata: dict | None = None,        # merged into what is there
+    stats: dict | None = None,           # replaces what is there
+    *, audit: Audit | None = None,
+) -> tuple[Bracket, list[UnwindSignal]]
+# Same winner: only this match changes, and everything played since stands.
+# Different outcome: unwind_result + report_result as one act.
+
+def edit_game(bracket, match_id, game_number, winner_id, *, stats, metadata, mode, audit)
+    -> tuple[Bracket, list[UnwindSignal]]
+# The same for one logged game of a series. Later matches are cleared only if the match's own
+# outcome changes; games the corrected series never needed are dropped and signalled.
+
 def unwind_result(
     bracket: Bracket,
     match_id: int,
 ) -> tuple[Bracket, list[UnwindSignal]]
-# UnwindSignal: dataclass containing match_id and metadata of every match
+# UnwindSignal: dataclass containing match_id, metadata and logged games of every match
 # that was invalidated downstream. Caller uses this to scrub game records.
 ```
 
@@ -370,6 +387,7 @@ def is_complete(bracket: Bracket) -> bool
 def get_winner(bracket: Bracket) -> Participant | None
 def get_participant(bracket: Bracket, participant_id: Any) -> Participant | None
 def get_match(bracket: Bracket, match_id: int) -> Match | None
+def match_rows(what, match_ids=None, *, phase=None, group=None) -> list[MatchRow]   # flat, stable
 def render(what: Bracket | Tournament) -> str   # text drawing, for reading; also str(bracket)
 ```
 

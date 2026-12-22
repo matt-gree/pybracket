@@ -77,12 +77,12 @@ Every function takes a bracket and returns a new one. The old one is never chang
 | Start an event | `generate_single_elim`, `generate_double_elim`, `generate_round_robin`, `generate_swiss`, `generate_gauntlet`, `generate_league`, or `generate("swiss", players, rounds=5)` when the format is data |
 | See it | `print(bracket)`, `render`, `get_ready_matches`, `get_standings`, `get_placements`, `get_winner`, `is_complete` |
 | Play it | `report_result`, `report_results` (a batch), `report_game` (one game of a series), `report_draw`, `report_choice` (gauntlet), `advance_swiss_round`, `play_out` |
-| Fix it | `unwind_result`, `unwind_game`, `edit_swiss_result` |
+| Fix it | `edit_result`, `edit_game` (one game of a series), `unwind_result`, `unwind_game`, `edit_swiss_result` |
 | Change the field before play | `with_participants`, `reseed`, `publish_bracket` |
 | Change the field during play | `add_participant`, `withdraw`, `reinstate`, `substitute`, `rename_participant` |
 | Set the rules | `set_best_of`, `PointsSystem`, the `...Tiebreaker` classes, the league `with_*` functions |
 | Chain formats | `generate_tournament`, `PhaseSpec`, `Qualification`, `advance_phase`, `tournament_placements` |
-| Store it | `bracket_to_json`, `bracket_from_json`, `check_invariants`, `bracket_changes` |
+| Store it | `bracket_to_json`, `bracket_from_json`, `check_invariants`, `bracket_changes`, `match_rows` |
 
 Anywhere an option is an enum, its string value works too: `pairing_method="monrad"`,
 `withdraw(b, 4, "forfeit_remaining")`.
@@ -155,7 +155,9 @@ pb.get_match(bracket, match_id).series_score   # -> (games_p1, games_p2)
 bracket = pb.set_best_of(bracket, pb.Series(3, games=("stars_off", "stars_on", "big_balla")))
 night = pb.set_best_of(two_sides, pb.Series(9, play_all=True))   # all nine games count
 m = pb.get_match(bracket, match_id)
-m.game_plan[len(m.games)]                         # -> the next game's label
+m.modes_left                                      # -> ["stars_off", "stars_on", "big_balla"]
+# Played in another order? Say which one it was, and it is marked off.
+bracket = pb.report_game(bracket, match_id, winner_id, mode="stars_on")
 
 # Best-of by stage: (side, round), a negative round counting from that side's end.
 de = pb.set_best_of(de, 1, side_overrides={
@@ -399,11 +401,22 @@ See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md).
 ### Correcting a result
 
 ```python
-bracket, signals = pb.unwind_result(bracket, match_id)
+# The winner was right and the score or the attached game was wrong: only this match changes.
+bracket, _ = pb.edit_result(bracket, match_id, winner_id,
+                            stats={"runs": (9, 2)}, metadata={"game_id": 88})
+
+# The wrong winner: later results that depended on it are cleared, and come back as signals.
+bracket, signals = pb.edit_result(bracket, match_id, right_winner_id)
 for signal in signals:
-    # signal.metadata carries whatever you attached (game ids, etc.)
-    scrub_game_record(signal.metadata)
+    # Whatever you attached to the match (game ids, etc.), and any series games logged on it.
+    release_game_records(signal.metadata, [g.metadata for g in signal.games])
 ```
+
+To preview a correction, make the call and look at `signals` without keeping the bracket. For one
+game of a series use `edit_game(bracket, match_id, game_number, winner_id)`, which likewise clears
+later matches only if the series now goes to someone else or isn't over. `unwind_result` takes a
+result out altogether. In a multi-stage event use `edit_phase_result`, which also refuses a
+correction that would change who advanced into a phase already under way.
 
 ### Withdrawal
 
@@ -583,10 +596,16 @@ same per phase bracket, keyed by `(phase id, group)`.
 
 ```python
 ch = pb.bracket_changes(old, new)
-upsert_match_rows(new, ch.matches_added + ch.matches_changed)
+moved = None if ch.rounds_changed else ch.matches_added + ch.matches_changed  # None: every row
+upsert_match_rows(pb.match_rows(new, moved))
 delete_match_rows(ch.matches_removed)
 push_to_spectators(ch.matches_touched)
 ```
+
+`pb.match_rows` gives those rows as flat `MatchRow`s with stable columns: status, both players,
+winner, series score, the modes left to play and where each side goes next. With them in a table,
+"which open matches are these two players in, and in which mode?" is one query, with no bracket
+loaded. It takes a whole tournament too, keyed by phase, group and match id.
 
 **Load an event that was already played in one call.** `pb.report_results(bracket, results)` takes
 a list of `pb.MatchResult(match_id, winner_id, ...)` and gives the same bracket and history as one

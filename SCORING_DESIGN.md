@@ -76,8 +76,11 @@ Series score and decisions:
   above (a draw where draws are enabled, refused otherwise). Stored as `Match.play_all`.
 - **`games`** — what each game is planned to be, as opaque labels (`Match.game_plan[i]` is game
   `i + 1`): the ruleset each game of a three-mode best-of-3 uses, say. At most `best_of` of them.
-  The library carries them and never reads them, like metadata, but sets them by stage with the
-  length, so they live on the match rather than in caller scratch.
+  The library only compares them for equality, and sets them by stage with the length, so they live
+  on the match rather than in caller scratch. They can be played in any order:
+  `report_game(..., mode=)` moves the mode played up to that game's place, so the front of
+  `game_plan` is always what was played and `Match.modes_left` is the rest, in the order planned.
+  Removing a game puts its mode back. A mode with no game left is refused.
 
 Overrides target a round on every side (`round_overrides={n: ...}`) or one side's round
 (`side_overrides={(side, n): ...}`, a negative `n` counting back from that side's last round), so

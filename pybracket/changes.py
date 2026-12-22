@@ -60,7 +60,8 @@ def bracket_changes(before: Bracket, after: Bracket) -> BracketChanges:
 
         new = pb.report_result(old, match_id, winner_id)
         ch = pb.bracket_changes(old, new)
-        upsert_match_rows(new, ch.matches_added + ch.matches_changed)
+        moved = None if ch.rounds_changed else ch.matches_added + ch.matches_changed
+        upsert_match_rows(pb.match_rows(new, moved))
         delete_match_rows(ch.matches_removed)
         insert_event_rows(ch.events)
     """

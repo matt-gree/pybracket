@@ -5,6 +5,8 @@ from __future__ import annotations
 from .advancement import (
     MatchResult,
     UnwindSignal,
+    edit_game,
+    edit_result,
     get_match,
     get_participant,
     get_placements,
@@ -99,6 +101,7 @@ from .operations import (
 )
 from .play import play_out
 from .render import render
+from .rows import MatchRow, match_rows
 from .seeding import (
     ByeCompletion,
     ByeProfile,
@@ -248,6 +251,8 @@ __all__ = [
     "report_choice",
     "unwind_result",
     "unwind_game",
+    "edit_result",
+    "edit_game",
     "UnwindSignal",
     # Playing a whole event
     "play_out",
@@ -307,6 +312,8 @@ __all__ = [
     "BracketChanges",
     "TournamentChanges",
     "bracket_changes",
+    "match_rows",
+    "MatchRow",
     "tournament_changes",
     # Utilities
     "SCHEMA_VERSION",

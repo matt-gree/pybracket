@@ -317,7 +317,7 @@ resolved qualifier set and seeding for each dependent and compare:
 
 **Implemented.** Two guarded operations + a query realize this:
 
-- `edit_phase_result(t, phase_id, match_id, new_winner_id, *, group=0, …)` — unwind + re-report
+- `edit_phase_result(t, phase_id, match_id, new_winner_id, *, group=0, …)` — `edit_result`
   a corrected result. It recomputes each *live* dependent's resolved qualifiers/seeding before
   and after the edit (via `_resolve`); if any changes (a different qualifier, or a qualifier's
   seed shifts) it raises and names the phases to `revert_phase` first. An advancement-neutral

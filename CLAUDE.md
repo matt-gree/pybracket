@@ -35,6 +35,7 @@ Roughly bottom-up:
   its stored `config` key must either match its name or be in `_CONFIG_TO_ARGUMENT`.
 - **Advancement** (`pybracket/advancement/engine.py`) — the result engine: `report_result`,
   `report_results` (a batch), `report_game` (per-game best-of series), `report_draw`,
+  `edit_result`/`edit_game` (a correction that keeps the winner touches one match),
   `unwind_result`/`unwind_game`, bye
   resolution, status recomputation. `open_for_play` is how any bracket goes live. `queries.py`
   answers questions about a board; `placement.py` computes final placements.
@@ -55,6 +56,8 @@ Roughly bottom-up:
 - **invariants.py** — `check_invariants` / `bracket_violations`: the structural checks a caller
   runs before storing a bracket. `tests/test_invariants.py` runs random command sequences on every
   format against them.
+- **rows.py** — `match_rows`, the flat view callers build tables from. Its columns are a contract:
+  add to the end, never rename or remove.
 - **changes.py** — `bracket_changes` / `tournament_changes`: what an operation changed, by
   comparing the two versions (so no op reports its own writes, and none can forget to). The rows a
   database caller upserts, deletes and pushes, plus the new events.
@@ -96,7 +99,7 @@ for logic, do not modify.
   the code will remind you; `tests/test_audit_log.py` will.
 - **`Tournament.events` is a second, separate log** for phase-level acts, at a coarser grain: the
   tournament records the decision (`edit_phase_result`), the phase's bracket records the work
-  (`unwind_result`, `report_result`). "One event per operation call" is *per log*. A phase
+  (`edit_result`). "One event per operation call" is *per log*. A phase
   bracket's origin is always `phase_build`, never a `generate_*` — nobody called
   `generate_double_elim`; the tournament built the phase (`_stamp_origin`).
 - **A public op built out of other public ops must not record theirs** (same log). Call the
@@ -145,6 +148,8 @@ for logic, do not modify.
 - **Enums are accepted as their string values** at every public boundary, through
   `Enum.coerce`, which raises naming the choices. Without it a wrong string is silently treated as
   the default. New public functions taking an enum must call it.
+- **`game_plan` starts with the modes played**, in the order played; `modes_left` is the rest. So
+  remove games only through `drop_games` (engine.py), which puts their modes back in planned order.
 - **Errors carry a `code` and a `kind`** (`not_found`/`conflict`/`invalid`/`internal`). A new
   error class needs both, and a unique code; `tests/test_storage_contract.py` checks. The library
   never names an HTTP status.

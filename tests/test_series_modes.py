@@ -117,6 +117,71 @@ def test_each_game_of_a_series_can_be_declared_in_advance() -> None:
     assert pb.bracket_from_json(pb.bracket_to_json(b)) == b
 
 
+MODES = ("stars_off", "stars_on", "big_balla")
+
+
+def _three_modes(n: int = 4) -> pb.Bracket:
+    return pb.set_best_of(pb.generate_single_elim(make_participants(n)), Series(3, games=MODES))
+
+
+def test_modes_can_be_played_in_any_order() -> None:
+    b = pb.report_game(_three_modes(), 1, 1, mode="stars_on")
+    m = pb.get_match(b, 1)
+    assert m.modes_left == ["stars_off", "big_balla"]
+    b = pb.report_game(b, 1, 4)  # not said, so it is the next one planned
+    b = pb.report_game(b, 1, 1, mode="big_balla")
+    m = pb.get_match(b, 1)
+    assert m.game_plan == ["stars_on", "stars_off", "big_balla"]  # game i+1 is game_plan[i]
+    assert (m.winner_id, m.modes_left) == (1, [])
+    assert pb.bracket_from_json(pb.bracket_to_json(b)) == b
+
+
+def test_a_mode_with_no_game_left_is_refused() -> None:
+    b = pb.report_game(_three_modes(), 1, 1, mode="stars_on")
+    with pytest.raises(pb.InvalidResultError, match="no 'stars_on' game left.*'stars_off', 'big_balla'"):
+        pb.report_game(b, 1, 1, mode="stars_on")
+    with pytest.raises(pb.InvalidResultError, match="no planned modes"):
+        plain = pb.set_best_of(pb.generate_single_elim(make_participants(4)), 3)
+        pb.report_game(plain, 1, 1, mode="stars_on")
+
+
+def test_unwinding_puts_the_modes_back_as_planned() -> None:
+    start = _three_modes()
+    b = pb.report_game(start, 1, 1, mode="big_balla")
+    b = pb.report_game(b, 1, 4, mode="stars_on")
+    b, _ = pb.unwind_game(b, 1)
+    assert pb.get_match(b, 1).game_plan == ["big_balla", "stars_off", "stars_on"]
+    b, _ = pb.unwind_game(b, 1)
+    assert pb.get_match(b, 1) == pb.get_match(start, 1)
+
+    b = pb.report_game(pb.report_game(start, 1, 1, mode="big_balla"), 1, 1, mode="stars_on")
+    b, _ = pb.unwind_result(b, 1)
+    assert pb.get_match(b, 1) == pb.get_match(start, 1)
+
+
+def test_a_repeated_mode_is_marked_off_once() -> None:
+    b = pb.set_best_of(
+        pb.generate_single_elim(make_participants(4)), Series(3, games=("off", "on", "off"))
+    )
+    b = pb.report_game(b, 1, 1, mode="off")
+    assert pb.get_match(b, 1).modes_left == ["on", "off"]
+
+
+def test_fixing_which_mode_a_game_was() -> None:
+    b = pb.report_game(_three_modes(), 1, 1)
+    b, _ = pb.edit_game(b, 1, 1, 1, mode="big_balla")
+    assert pb.get_match(b, 1).modes_left == ["stars_off", "stars_on"]
+
+
+def test_later_rounds_can_change_after_modes_were_played_out_of_order() -> None:
+    b = pb.report_game(_three_modes(), 1, 1, mode="big_balla")
+    b = pb.set_best_of(b, Series(3, games=MODES), side_overrides={("winners", -1): 5})
+    assert pb.get_match(b, 1).modes_left == ["stars_off", "stars_on"]
+    assert pb.get_match(b, 3).best_of == 5
+    with pytest.raises(pb.BracketStateError, match="already begun"):
+        pb.set_best_of(b, 5)
+
+
 def test_a_plan_longer_than_the_series_is_refused() -> None:
     with pytest.raises(pb.ValidationError, match="planned games"):
         pb.set_best_of(pb.generate_single_elim(make_participants(4)), Series(1, games=("a", "b")))

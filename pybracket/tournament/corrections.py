@@ -7,10 +7,12 @@ from typing import Any
 
 from ..advancement.engine import (
     UnwindSignal,
+    edit_game,
+    edit_result,
     guard_stale_swiss,
-    report_result,
     unwind_result,
 )
+from ..advancement.queries import get_match
 from ..errors import BracketStateError, ParticipantNotFoundError, ValidationError
 from ..events import record
 from ..formats.swiss import edit_swiss_result, unwind_swiss_result
@@ -103,8 +105,10 @@ def _apply_edit(
     match_id: int,
     new_winner_id: Any,
     group: int,
-    advancement_type: AdvancementType | str,
+    advancement_type: AdvancementType | str | None,
     metadata: dict[str, Any] | None,
+    stats: dict[str, Any] | None,
+    game: int | None,
     swiss_policy: SwissEditPolicy | str | None = None,
     audit: Audit | None = None,
 ) -> tuple[Tournament, list[UnwindSignal]]:
@@ -113,16 +117,22 @@ def _apply_edit(
     if group >= len(phase.brackets):
         raise ValidationError(f"Phase {phase_id!r} has no group {group}.")
     bracket = phase.brackets[group]
-    if bracket.format == "swiss" and swiss_policy is not None:
-        phase.brackets[group], signals = edit_swiss_result(
-            bracket, match_id, new_winner_id, swiss_policy, advancement_type, metadata, audit=audit
+    if game is not None:
+        phase.brackets[group], signals = edit_game(
+            bracket, match_id, game, new_winner_id, stats=stats, metadata=metadata, audit=audit
         )
-        return new_t, signals
-    guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
-    unwound, signals = unwind_result(bracket, match_id, audit=audit)
-    phase.brackets[group] = report_result(
-        unwound, match_id, new_winner_id, advancement_type, metadata, audit=audit
-    )
+    elif bracket.format == "swiss" and swiss_policy is not None:
+        phase.brackets[group], signals = edit_swiss_result(
+            bracket, match_id, new_winner_id, swiss_policy,
+            advancement_type or AdvancementType.RESULT, metadata, stats, audit=audit,
+        )
+    else:
+        m = get_match(bracket, match_id)
+        if m is not None and m.winner_id != new_winner_id:
+            guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
+        phase.brackets[group], signals = edit_result(
+            bracket, match_id, new_winner_id, advancement_type, metadata, stats, audit=audit
+        )
     return new_t, signals
 
 
@@ -133,8 +143,10 @@ def edit_changes_advancement(
     new_winner_id: Any,
     *,
     group: int = 0,
-    advancement_type: AdvancementType | str = AdvancementType.RESULT,
+    advancement_type: AdvancementType | str | None = None,
     metadata: dict[str, Any] | None = None,
+    stats: dict[str, Any] | None = None,
+    game: int | None = None,
     swiss_policy: SwissEditPolicy | str | None = None,
 ) -> list[str]:
     """Live dependent phases that this edit would invalidate (empty = safe to apply).
@@ -156,7 +168,8 @@ def edit_changes_advancement(
 
     before = {p.id: _resolved_ids(t, p) for p in live_direct}
     new_t, _ = _apply_edit(
-        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, swiss_policy
+        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, stats, game,
+        swiss_policy,
     )
     if not all_brackets_complete(find_phase(new_t, phase_id)):
         return _live_downstream(t, [p.id for p in live_direct])
@@ -174,13 +187,17 @@ def edit_phase_result(
     new_winner_id: Any,
     *,
     group: int = 0,
-    advancement_type: AdvancementType | str = AdvancementType.RESULT,
+    advancement_type: AdvancementType | str | None = None,
     metadata: dict[str, Any] | None = None,
+    stats: dict[str, Any] | None = None,
+    game: int | None = None,
     swiss_policy: SwissEditPolicy | str | None = None,
     audit: Audit | None = None,
 ) -> Tournament:
-    """Correct a reported result in a phase (unwind + re-report), guarded against silently
-    invalidating live downstream play.
+    """Correct a reported result in a phase, guarded against silently invalidating live
+    downstream play. Works like :func:`~pybracket.edit_result`, so a correction that keeps the
+    winner leaves the rest of the phase alone. For one game of a series pass ``game``, its number,
+    with that game's winner.
 
     If the correction changes who advances (or a qualifier's seed) into any live dependent
     phase, this raises and names the phases to ``revert_phase`` first — the TO's explicit
@@ -193,7 +210,7 @@ def edit_phase_result(
     """
     blocked = edit_changes_advancement(
         t, phase_id, match_id, new_winner_id,
-        group=group, advancement_type=advancement_type, metadata=metadata,
+        group=group, advancement_type=advancement_type, metadata=metadata, stats=stats, game=game,
         swiss_policy=swiss_policy,
     )
     if blocked:
@@ -202,11 +219,12 @@ def edit_phase_result(
             f"revert_phase {blocked} first, then retry."
         )
     new_t, _ = _apply_edit(
-        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, swiss_policy,
-        audit,
+        t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, stats, game,
+        swiss_policy, audit,
     )
     record(new_t, "edit_phase_result", target=phase_id,
-           data={"group": group, "match_id": match_id, "new_winner_id": new_winner_id},
+           data={"group": group, "match_id": match_id, "new_winner_id": new_winner_id,
+                 **({"game_number": game} if game is not None else {})},
            audit=audit)
     return new_t
 

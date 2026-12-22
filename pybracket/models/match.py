@@ -37,7 +37,8 @@ class Match:
     # more game wins takes the match (a level series is a draw, where draws are enabled).
     game_plan: list[Any] = field(default_factory=list)
     # What each game is planned to be, as opaque caller labels (a ruleset id, "stars_off"):
-    # game_plan[i] is game i + 1. Set with best_of via a Series; the library never reads it.
+    # game_plan[i] is game i + 1. Set with best_of via a Series. A game reported out of order
+    # moves its mode up to its place, so the modes played are always the front of the list.
     bye_credit: ByeCredit | None = None
     # Set only on *awarded* byes (requested half-point byes, late-entry credit): what this
     # bye scores for its recipient. None = structural bye, scored by the format's default.
@@ -65,6 +66,12 @@ class Match:
         w1 = sum(1 for g in self.games if g.winner_id == p1)
         w2 = sum(1 for g in self.games if g.winner_id == p2)
         return (w1, w2)
+
+    @property
+    def modes_left(self) -> list[Any]:
+        """The planned modes still to play, next first. Empty once the match is settled."""
+        settled = self.status in (MatchStatus.COMPLETED, MatchStatus.BYE, MatchStatus.NOT_NEEDED)
+        return [] if settled else self.game_plan[len(self.games) :]
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Match:
         # See models/_copy.py: copy what this model owns, share only immutable values.

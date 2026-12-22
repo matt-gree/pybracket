@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from .enums import BracketSide
 from .match import Match
 
-__all__ = ["Series", "series_for", "apply_series"]
+__all__ = ["Series", "series_for", "apply_series", "plan_after"]
 
 
 @dataclass(frozen=True)
@@ -19,10 +20,11 @@ class Series:
       between two sides of three, where every game counts. A level series is a draw where draws
       are enabled, and refused where they are not.
     - ``games``: what each game is planned to be, as opaque labels (``"stars_off"``, a ruleset id,
-      anything the caller keys by). ``games[i]`` is game ``i + 1``. At most ``best_of`` of them;
-      a best-of series may end before the later ones are needed. The library carries them and
-      never reads them, like ``Match.metadata``, but they are set by stage with the series
-      length, so "game 2 of every final is Stars On" is one call rather than a loop.
+      anything the caller keys by), in the order planned. At most ``best_of`` of them; a best-of
+      series may end before the later ones are needed. They may be played in another order: say
+      which with ``report_game(..., mode=)``. The library only compares them for equality, and
+      sets them by stage with the series length, so "game 2 of every final is Stars On" is one
+      call rather than a loop.
 
     Passed to :func:`~pybracket.set_best_of` anywhere a plain best-of number is accepted.
     """
@@ -72,10 +74,19 @@ def series_for(config: dict[str, Any], match: Match) -> Series | None:
 
 
 def apply_series(match: Match, series: Series) -> None:
-    """Write a series onto a match, in place."""
+    """Write a series onto a match, in place. Games already played keep the mode they were."""
     match.best_of = series.best_of
     match.play_all = series.play_all
-    match.game_plan = list(series.games)
+    match.game_plan = plan_after(series.games, match.game_plan[: len(match.games)])
+
+
+def plan_after(planned: Iterable[Any], played: Iterable[Any]) -> list[Any]:
+    """The plan with the modes ``played`` first, then what is left in the order it was planned."""
+    played, left = list(played), list(planned)
+    for mode in played:
+        if mode in left:
+            left.remove(mode)
+    return played + left
 
 
 def side_of(value: BracketSide | str) -> BracketSide:

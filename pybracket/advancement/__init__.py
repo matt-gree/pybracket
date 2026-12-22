@@ -3,6 +3,8 @@ from __future__ import annotations
 from .engine import (
     MatchResult,
     UnwindSignal,
+    edit_game,
+    edit_result,
     report_choice,
     report_draw,
     report_game,
@@ -35,5 +37,7 @@ __all__ = [
     "report_results",
     "MatchResult",
     "unwind_game",
+    "edit_result",
+    "edit_game",
     "unwind_result",
 ]
