@@ -197,7 +197,7 @@ class TestPoolsIntoABracket:
     def test_every_rule_fills_the_bracket(self, policy: pb.SettlePolicy) -> None:
         t = _event()
         done = pb.end_phase(t, "pools", settle=policy)
-        cut = pb.advance_phase(done, "cut").phases[1].brackets[0]
+        cut = pb.advance_phase(done, "cut", ties="seed").phases[1].brackets[0]
         assert len(cut.participants) == 4
         if policy is not pb.SettlePolicy.TOTAL:
             assert not {7, 8} & {p.id for p in cut.participants}
@@ -241,10 +241,14 @@ class TestPoolsIntoABracket:
         both = pb.end_phase(done, "pools", group=0, settle="average", no_shows=[1])
         assert pb.get_standings(both.phases[0].brackets[0])[-1].participant_id == 1
         with pytest.raises(pb.BracketStateError, match="revert_phase"):
-            pb.end_phase(pb.advance_phase(done, "cut"), "pools", group=0, settle="average")
+            pb.end_phase(
+                pb.advance_phase(done, "cut"), "pools", group=0, settle="average", no_shows=[1]
+            )
+        same = pb.end_phase(pb.advance_phase(done, "cut"), "pools", group=0, settle="average")
+        assert same.phases[1].brackets  # the same four go through, so nothing is disturbed
 
     def test_the_whole_event(self) -> None:
         done = pb.end_tournament(_event(), settle="drop_no_shows")
         assert {p.participant_id for p in pb.tournament_placements(done)[-2:]} == {7, 8}
-        t = pb.advance_phase(pb.end_phase(_event(), "pools"), "cut")
+        t = pb.advance_phase(pb.end_phase(_event(), "pools"), "cut", ties="seed")
         pb.end_tournament(t, settle="average")  # an elimination is unaffected

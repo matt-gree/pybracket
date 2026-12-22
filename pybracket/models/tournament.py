@@ -12,6 +12,7 @@ __all__ = [
     "ALL_PLACES",
     "EACH_GROUP",
     "SlotRef",
+    "CutoffTie",
     "Qualification",
     "Phase",
     "Tournament",
@@ -33,11 +34,31 @@ class SlotRef:
     0-based group index within the source phase, ``None`` for the phase's overall ranking, or
     :data:`EACH_GROUP` to mean "one ref per group". Resolves to a concrete participant only once
     the source phase is complete; before that it renders as a named placeholder for previews.
+
+    A phase's overall ranking compares its groups place by place: every group winner, then every
+    runner-up, each on their record per match. ``nth`` picks from one place across the groups:
+    ``SlotRef("pools", 3, nth=1)`` is the best third-placed player.
     """
 
     phase: str
     place: int = ALL_PLACES
     group: int | None = None
+    nth: int | None = None
+
+
+@dataclass(frozen=True)
+class CutoffTie:
+    """Finishers nothing could separate, when only some of them go through.
+
+    ``seats`` of the ``participant_ids`` advance. They are level from ``place`` down in ``group``
+    or, where ``group`` is ``None``, level with the others who finished ``place``-th in their own.
+    """
+
+    phase: str
+    group: int | None
+    place: int
+    participant_ids: tuple[Any, ...]
+    seats: int
 
 
 @dataclass

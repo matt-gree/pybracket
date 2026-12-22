@@ -6,22 +6,29 @@ import copy
 from functools import partial
 from typing import Any
 
-from ..advancement.engine import open_for_play
-from ..errors import BracketStateError, ParticipantNotFoundError, ValidationError
+from ..advancement.engine import fill_seats, open_for_play, settle_initial
+from ..errors import (
+    BracketStateError,
+    CutoffTieError,
+    ParticipantNotFoundError,
+    ValidationError,
+)
 from ..events import record
 from ..formats.registry import build, phase_config
 from ..models.audit import Audit
 from ..models.bracket import Bracket
-from ..models.enums import BracketState
+from ..models.enums import BracketState, TiePolicy
 from ..models.participant import Participant
-from ..models.tournament import Phase, PhaseSpec, Tournament
+from ..models.tournament import ALL_PLACES, Phase, PhaseSpec, Tournament
 from ..seeding.pool_seeding import repair_first_round, snake_pool_assignment
 from ..utils.validation import validate_participants
-from .wiring import find_phase, guard_tournament_ended, is_phase_draftable, resolve_entrants
+from .qualifying import Field, awaiting_ids, resolve
+from .wiring import find_phase, guard_tournament_ended, is_phase_draftable
 
 __all__ = [
     "generate_tournament",
     "draft_phase",
+    "fill_phase",
     "preview_phase",
     "publish_phase",
     "revert_phase",
@@ -67,11 +74,10 @@ def _stamp_origin(b: Bracket, phase: Phase, group: int, audit: Audit | None) -> 
 
 def _build_brackets(
     seed_order: list[Participant],
-    ranked_by_source: list[list[Participant]],
     phase: Phase,
     state: BracketState,
     *,
-    repair: bool,
+    avoid_rematches: Field | None = None,
     audit: Audit | None = None,
 ) -> list[Bracket]:
     reseeded = _reseed(seed_order)
@@ -90,8 +96,11 @@ def _build_brackets(
         ]
     else:
         arrange = None
-        if repair and len(ranked_by_source) > 1:
-            arrange = partial(repair_first_round, ranked_by_pool=ranked_by_source)
+        if avoid_rematches is not None:
+            arrange = partial(
+                repair_first_round,
+                pool_of=avoid_rematches.pool_of, rank_of=avoid_rematches.rank_of,
+            )
         brackets = [build(phase.format, reseeded, phase.config, state=state, arrange=arrange)]
     for i, b in enumerate(brackets):
         _stamp_origin(b, phase, i, audit)
@@ -139,15 +148,15 @@ def generate_tournament(
                 raise ValidationError(
                     f"Phase {spec.id!r}: only the first phase may seed from the field."
                 )
-            field = sorted(participants, key=lambda p: p.seed)
             phase = Phase(
                 id=spec.id, format=spec.format, config=config,
                 entrants=None, groups=spec.groups,
                 group_assignment=spec.group_assignment,
                 brackets=[], state=BracketState.PUBLISHED,
             )
+            by_seed = sorted(participants, key=lambda p: p.seed)
             phase.brackets = _build_brackets(
-                field, [field], phase, BracketState.PUBLISHED, repair=False, audit=audit
+                by_seed, phase, BracketState.PUBLISHED, audit=audit
             )
         else:
             for ref in spec.entrants.sources:
@@ -182,46 +191,170 @@ def draft_phase(
     phase_id: str,
     new_seed_order: list[Any] | None = None,
     *,
+    ties: TiePolicy | str = TiePolicy.REFUSE,
+    early: bool = False,
     audit: Audit | None = None,
 ) -> Tournament:
     """Resolve a phase's entrants from finished upstream results and build it in ``DRAFT``.
 
     The bracket(s) are fully built and settled but left ``DRAFT`` so the TO can review (and,
-    via ``new_seed_order`` — a list of participant ids, seed 1 first — change it) before
-    publishing. Requires every source phase to be complete.
+    via ``new_seed_order``, a list of participant ids, seed 1 first, change it) before
+    publishing. Drafting again replaces the draft. A phase already published is never replaced:
+    ``revert_phase`` it first, which discards what was played.
+
+    **Ties.** Players nothing could separate, where only some of them go through, raise a
+    :class:`~pybracket.CutoffTieError` naming them. Settle it with ``break_tie``, a
+    ``play_tiebreak`` or another tiebreaker, or pass ``ties="seed"`` to let the better seeds in.
+
+    **Pool by pool.** Every source phase has to be complete, unless ``early``. The bracket is
+    then laid out with whoever has qualified so far, the rest named by the finish they stand for
+    ("pools G1#2"). A match with both its players can be played once the phase is published.
+    Call :func:`fill_phase` as each pool finishes to seat its players. A tie holds only the seats
+    it affects, so it doesn't raise.
 
     ``new_seed_order`` is the whole entry list. It can leave a qualifier out, or put in anyone in
-    the tournament who didn't qualify. Drafting again replaces the draft.
+    the tournament who didn't qualify.
     """
     guard_tournament_ended(t)
-    phase = find_phase(t, phase_id)
-    if phase.entrants is None:
-        raise ValidationError(f"Phase {phase_id!r} is the field phase; it is not drafted.")
-    if not is_phase_draftable(t, phase_id):
+    policy = TiePolicy.coerce(ties)
+    phase = _undecided_phase(t, phase_id, "drafted")
+    if early and new_seed_order is not None:
+        raise ValidationError(
+            "new_seed_order names every entrant, so it can't be used with early=True."
+        )
+    if not early and not is_phase_draftable(t, phase_id):
         raise BracketStateError(
-            f"Phase {phase_id!r} is not draftable: its source phases are not all complete."
+            f"Phase {phase_id!r} is not draftable: its source phases are not all complete. "
+            "Pass early=True to open it with the qualifiers known so far."
         )
 
-    seed_order, ranked_by_source = resolve_entrants(t, phase.entrants, preview=False)
-    repair = phase.entrants.seeding == "snake"
+    qualified = resolve(t, phase, seed_ties=policy is TiePolicy.SEED)
+    entrants, avoid = qualified.entrants, _rematches(phase, qualified)
     if new_seed_order is not None:
-        seed_order = _named_entrants(t, new_seed_order)
-        ranked_by_source = [seed_order]
-        repair = False
+        entrants, avoid = _named_entrants(t, new_seed_order), None
+    elif early:
+        _require_fillable(phase)
+    elif qualified.ties and policy is TiePolicy.REFUSE:
+        raise CutoffTieError(_tie_message(phase_id, qualified), qualified.ties)
 
-    brackets = _build_brackets(seed_order, ranked_by_source, phase, BracketState.DRAFT,
-                               repair=repair, audit=audit)
+    waiting = set(qualified.waiting) if new_seed_order is None else set()
+    brackets = _build_brackets(
+        entrants, phase, BracketState.DRAFT, avoid_rematches=avoid, audit=audit
+    )
+    for b in brackets:
+        if here := [p.id for p in b.participants if p.id in waiting]:
+            b.config["awaiting"] = here
+            settle_initial(b)
 
     def apply(p: Phase) -> None:
         p.brackets = brackets
         p.state = BracketState.DRAFT
 
     new = _with_phase(t, phase_id, apply)
-    record(new, "draft_phase", target=phase_id,
-           data={"seed_order": [p.id for p in seed_order],
-                 "manual": new_seed_order is not None},
-           audit=audit)
+    data: dict[str, Any] = {
+        "seed_order": [p.id for p in entrants], "manual": new_seed_order is not None,
+    }
+    if waiting:
+        data["awaiting"] = len(waiting)
+    if qualified.ties and new_seed_order is None and policy is TiePolicy.SEED:
+        data["ties_by_seed"] = [list(tie.participant_ids) for tie in qualified.ties]
+    record(new, "draft_phase", target=phase_id, data=data, audit=audit)
     return new
+
+
+def fill_phase(
+    t: Tournament,
+    phase_id: str,
+    *,
+    ties: TiePolicy | str = TiePolicy.REFUSE,
+    audit: Audit | None = None,
+) -> Tournament:
+    """Seat whoever has qualified since a phase was opened with ``draft_phase(..., early=True)``.
+
+    Call it after a pool finishes, or after any result: with nobody new to seat it returns ``t``
+    itself. The layout never moves, and matches already played stay. Players level across the cut
+    keep waiting, and ``cutoff_ties`` lists them, unless ``ties="seed"``. Places compared
+    across pools ("best third") wait for the last pool.
+
+    If a pool ends with fewer finishers than places because players withdrew, one of those players
+    takes the empty seat, so the opponent there gets a forfeit win.
+    """
+    guard_tournament_ended(t)
+    policy = TiePolicy.coerce(ties)
+    phase = find_phase(t, phase_id)
+    waiting = awaiting_ids(phase)
+    if not waiting:
+        return t
+    holding = {p.id for b in phase.brackets for p in b.participants}
+    qualified = resolve(t, phase, seed_ties=policy is TiePolicy.SEED, seated=holding)
+    arrived = {s.uid: p for s, p in qualified.who.items() if s.uid in waiting}
+    if not arrived:
+        return t
+    if repeated := [p.id for p in arrived.values() if p.id in holding]:
+        raise BracketStateError(
+            f"{repeated!r} qualified for phase {phase_id!r} twice: its entrants overlap. "
+            "revert_phase it, then draft it once every pool is done."
+        )
+    new = copy.deepcopy(t)
+    for b in find_phase(new, phase_id).brackets:
+        fill_seats(b, {uid: p for uid, p in arrived.items() if uid in b.config.get("awaiting", ())},
+                   audit=audit)
+    record(new, "fill_phase", target=phase_id,
+           data={"seated": [[uid, p.id] for uid, p in arrived.items()]}, audit=audit)
+    return new
+
+
+def _undecided_phase(t: Tournament, phase_id: str, verb: str) -> Phase:
+    """The named phase, if building it from scratch would lose nothing."""
+    phase = find_phase(t, phase_id)
+    if phase.entrants is None:
+        raise ValidationError(f"Phase {phase_id!r} is the field phase; it is not {verb}.")
+    if phase.brackets and phase.state is not BracketState.DRAFT:
+        raise BracketStateError(
+            f"Phase {phase_id!r} is already published. revert_phase it first, which discards "
+            "its results."
+        )
+    return phase
+
+
+def _rematches(phase: Phase, qualified: Field) -> Field | None:
+    """What first-round rematch avoidance needs, where the phase uses it."""
+    assert phase.entrants is not None
+    pools = {qualified.pool_of[p.id] for p in qualified.entrants}
+    return qualified if phase.entrants.seeding == "snake" and len(pools) > 1 else None
+
+
+def _require_fillable(phase: Phase) -> None:
+    """Refuse to open a phase early when its seats could never be filled one by one."""
+    assert phase.entrants is not None
+    if phase.format == "gauntlet" and phase.config.get("opponent_choice"):
+        raise ValidationError(
+            f"Phase {phase.id!r} lets players choose opponents, so it can't open before "
+            "everyone in it is known."
+        )
+    refs = phase.entrants.sources
+    for name in {r.phase for r in refs}:
+        placed = {r.place for r in refs if r.phase == name and r.group is not None}
+        nth = {r.place for r in refs if r.phase == name and r.nth is not None}
+        overall = any(r.phase == name and r.group is None and r.nth is None for r in refs)
+        if (overall and (placed or nth)) or placed & nth or (nth and ALL_PLACES in placed):
+            raise ValidationError(
+                f"Phase {phase.id!r} can take the same player from {name!r} two ways, so it "
+                "can't open before everyone in it is known."
+            )
+
+
+def _tie_message(phase_id: str, qualified: Field) -> str:
+    said = [
+        f"{list(tie.participant_ids)!r} are level for {tie.seats} "
+        f"{'place' if tie.seats == 1 else 'places'} from {tie.phase!r}"
+        + (f" group {tie.group}" if tie.group is not None else "")
+        for tie in qualified.ties
+    ]
+    return (
+        f"Phase {phase_id!r} can't be drafted yet: {'; '.join(said)}. Settle it with break_tie() "
+        'or play_tiebreak(), or pass ties="seed" to let the better seeds through.'
+    )
 
 
 def _named_entrants(t: Tournament, ids: list[Any]) -> list[Participant]:
@@ -241,14 +374,12 @@ def preview_phase(
     """Build a preliminary ``DRAFT`` for a phase using placeholder qualifiers, before its
     sources have finished. Each bracket is flagged ``config["preview"] = True``."""
     guard_tournament_ended(t)
-    phase = find_phase(t, phase_id)
-    if phase.entrants is None:
-        raise ValidationError(f"Phase {phase_id!r} is the field phase; nothing to preview.")
-
-    seed_order, ranked_by_source = resolve_entrants(t, phase.entrants, preview=True)
-    repair = phase.entrants.seeding == "snake"
-    brackets = _build_brackets(seed_order, ranked_by_source, phase, BracketState.DRAFT,
-                               repair=repair, audit=audit)
+    phase = _undecided_phase(t, phase_id, "previewed")
+    blank = resolve(t, phase, blank=True)
+    brackets = _build_brackets(
+        blank.entrants, phase, BracketState.DRAFT, avoid_rematches=_rematches(phase, blank),
+        audit=audit,
+    )
     for b in brackets:
         b.config["preview"] = True
 
@@ -313,15 +444,18 @@ def advance_phase(
     phase_id: str,
     new_seed_order: list[Any] | None = None,
     *,
+    ties: TiePolicy | str = TiePolicy.REFUSE,
+    early: bool = False,
     audit: Audit | None = None,
 ) -> Tournament:
     """Convenience: draft a phase from upstream results and publish it in one step.
+
+    ``ties`` and ``early`` are as for :func:`draft_phase`.
 
     Records both acts, not one ``advance_phase`` act: this really is a draft and then a publish,
     and both are public operations the caller could have made separately. Collapsing them to one
     event would make two tournaments with identical boards compare unequal purely because of which
     convenience function built them.
     """
-    return publish_phase(
-        draft_phase(t, phase_id, new_seed_order, audit=audit), phase_id, audit=audit
-    )
+    drafted = draft_phase(t, phase_id, new_seed_order, ties=ties, early=early, audit=audit)
+    return publish_phase(drafted, phase_id, audit=audit)

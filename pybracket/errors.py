@@ -5,6 +5,7 @@ from typing import Any, ClassVar
 __all__ = [
     "PybracketError",
     "BracketStateError",
+    "CutoffTieError",
     "MatchNotFoundError",
     "ParticipantNotFoundError",
     "InvalidResultError",
@@ -53,6 +54,18 @@ class BracketStateError(PybracketError):
 
     code = "bracket_state"
     kind = "conflict"
+
+
+class CutoffTieError(BracketStateError):
+    """Finishers are level across a phase's cutoff. ``ties`` lists each one, a ``CutoffTie``."""
+
+    code = "cutoff_tie"
+
+    def __init__(self, message: str = "", ties: Any = ()) -> None:
+        self.ties = list(ties)
+        super().__init__(message, ties=[
+            {**vars(tie), "participant_ids": list(tie.participant_ids)} for tie in self.ties
+        ])
 
 
 class MatchNotFoundError(PybracketError):

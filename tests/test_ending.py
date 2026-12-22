@@ -199,15 +199,15 @@ class TestEndBracket:
         assert pb.get_winner(b) is None
         assert [p.position_label for p in pb.get_placements(b)][:3] == ["Top 2", "Top 2", "3rd"]
 
-    def test_a_deciding_set_voided_by_a_withdrawal_is_not_an_ending(self) -> None:
+    def test_a_deciding_set_somebody_leaves_is_not_an_ending(self) -> None:
         b = pb.generate_double_elim(make_participants(4))
         while len(ready := pb.get_ready_matches(b)) and ready[0].bracket_side.value != "grand_final":
             b = pb.report_result(b, ready[0].id, ready[0].participant1_id)
         final = pb.get_ready_matches(b)[0]
         b = pb.report_result(b, final.id, final.participant2_id)
-        b, _ = pb.withdraw(b, final.participant2_id, "void_remaining")
+        b, _ = pb.withdraw(b, final.participant2_id, "forfeit_remaining")
         winner = pb.get_winner(b)
-        assert winner is not None and winner.id == final.participant2_id
+        assert winner is not None and winner.id == final.participant1_id
         assert [p.position for p in pb.get_placements(b)] == [1, 2, 3, 4]
 
     @pytest.mark.parametrize("make", [
@@ -226,13 +226,10 @@ class TestEndBracket:
             pb.end_bracket(b, 1)
         assert pb.get_winner(pb.end_bracket(make())) is None  # nothing was played
 
-    def test_both_finalists_left(self) -> None:
+    def test_neither_finalist_turned_up(self) -> None:
         b = pb.generate_single_elim(make_participants(4))
         b = pb.report_result(pb.report_result(b, 1, 1), 2, 2)
-        for pid in (1, 2):
-            b = pb.withdraw(b, pid, "void_remaining")[0]
-        b.matches[-1].status = pb.MatchStatus.PENDING  # as a gauntlet's top seat can be left
-        b = pb.end_bracket(b)
+        b = pb.report_double_forfeit(b, 3)
         assert [(p.position, p.position_label) for p in pb.get_placements(b)] == [
             (1, "Top 2"), (2, "Top 2"), (3, "Top 4"), (4, "Top 4"),
         ]
@@ -270,6 +267,10 @@ class TestEndBracket:
             lambda: pb.report_results(elim, [pb.MatchResult(6, 2)]),
             lambda: pb.report_game(elim, 6, 2),
             lambda: pb.report_draw(league, 1),
+            lambda: pb.report_double_forfeit(elim, 6),
+            lambda: pb.report_double_forfeit(league, 1),
+            lambda: pb.edit_result(elim, 1, None, "double_forfeit"),
+            lambda: pb.add_participant(elim, new),
             lambda: pb.report_choice(elim, 6, 2),
             lambda: pb.edit_result(elim, 1, 8),
             lambda: pb.edit_game(swiss, 1, 1, swiss.matches[0].participant2_id),

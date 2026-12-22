@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .advancement.engine import (
+    CONCEDED,
     Edit,
     UnwindSignal,
     compute_occupant_counts,
@@ -29,6 +30,7 @@ from .errors import (
     ValidationError,
 )
 from .events import record
+from .formats.late_entry import move_clashes
 from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.enums import (
@@ -321,6 +323,12 @@ def _apply(
     if policy is WithdrawalPolicy.EXPUNGE:
         _require_expungeable(bracket)
         guard_ended(bracket)
+    if policy is WithdrawalPolicy.VOID_REMAINING and bracket.format not in STANDINGS_FORMATS:
+        raise BracketStateError(
+            f"VOID_REMAINING is not supported for {bracket.format!r}: a voided match sends nobody "
+            f"on, so everyone after it would wait for an opponent who never comes. Use "
+            f"FORFEIT_REMAINING, which puts the opponent through."
+        )
     b = copy.deepcopy(bracket)
 
     if policy is WithdrawalPolicy.EXPUNGE:
@@ -340,6 +348,9 @@ def _apply(
             m.stats = {}
 
     touched = [m.id for m in _unplayed(b, pid)]
+    p = get_participant(b, pid)
+    assert p is not None  # _require_active checked
+    p.withdrawn = True  # first, so an elimination forfeits whatever match they drop into next
 
     if policy is WithdrawalPolicy.FORFEIT_REMAINING:
         edit = Edit(b)
@@ -361,10 +372,6 @@ def _apply(
         for mid in touched:
             edit.match(mid).status = MatchStatus.NOT_NEEDED
         edit.finish()
-
-    p = get_participant(b, pid)
-    assert p is not None  # _require_active checked
-    p.withdrawn = True
     return b, signals, touched, {}
 
 
@@ -381,7 +388,11 @@ def withdraw(
     ``FORFEIT_REMAINING`` and ``VOID_REMAINING`` settle the matches they had left to play, and
     results already played stand. ``EXPUNGE`` strikes them from the competition entirely — they
     and all their matches leave the bracket, so the teams who played them lose those results too.
-    It is league/round-robin only and raises elsewhere. Preview with :func:`withdrawal_impact`.
+    It is league/round-robin only and raises elsewhere. ``VOID_REMAINING`` raises for an
+    elimination, where whoever they were due to meet has to go through. Preview with :func:`withdrawal_impact`.
+
+    In an elimination, a match they reach later (they had already won their way into it, or they
+    drop into the losers bracket) is forfeited as soon as an opponent is known.
 
     A forfeit is a win for the opponent and a loss for the withdrawn side, and nothing else — the
     library names no stat, and it does not know what a forfeit "should" score. If a competition
@@ -667,6 +678,7 @@ def _reinstate_expunged(
 
     b = copy.deepcopy(bracket)
     _restore(b, snapshot, own + held)
+    moved = move_clashes(b, [d["id"] for d in own + held])
     recompute_statuses(b, compute_occupant_counts(b))
     record(
         b,
@@ -677,6 +689,7 @@ def _reinstate_expunged(
             "matches": list(data["matches"]),
             **({"deferred": deferred} if deferred else {}),
             **({"recovered": [d["id"] for d in held]} if held else {}),
+            **({"moved": moved} if moved else {}),
         },
         audit=audit,
     )
@@ -723,6 +736,9 @@ def reinstate(
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Undo a withdrawal, putting back what its policy took.
+
+    If a late entrant has been given one of their slots in the meantime, that match goes to another
+    round, and the event lists it under ``"moved"``.
 
     Only a withdrawal recorded in this bracket's history can be undone, and only while the matches
     it touched are still as it left them — this raises rather than clobbering an organizer's later
@@ -790,6 +806,12 @@ def reinstate(
             guard_stale_swiss(bracket, mid, _REINSTATE_REMEDY)
 
     b = copy.deepcopy(bracket)
+    p = get_participant(b, participant_id)
+    assert p is not None
+    # First, so an elimination stops forfeiting their matches. Before any re-pairing below too:
+    # the pairing filter skips the withdrawn, so a player still flagged here would be left out of
+    # the very rounds the policy is regenerating to include them.
+    p.withdrawn = False
     signals: list[UnwindSignal] = []
     edit = Edit(b)
     for mid in touched:
@@ -797,13 +819,14 @@ def reinstate(
             signals.extend(edit.unwind(mid))
         else:
             edit.match(mid).status = MatchStatus.READY
+    for m in [m for m in b.matches if _in(m, participant_id)]:
+        if m.metadata.get(CONCEDED) and m.winner_id != participant_id:
+            guard_ended(bracket)
+            touched.append(m.id)
+            signals.extend(edit.unwind(m.id))
+    edit.arrive(touched)  # where the opponent has withdrawn too, it now goes to this player
     edit.finish()
-
-    p = get_participant(b, participant_id)
-    assert p is not None
-    # Before any re-pairing below: the pairing filter skips the withdrawn, so a player still
-    # flagged here would be left out of the very rounds the policy is regenerating to include them.
-    p.withdrawn = False
+    moved = move_clashes(b, touched) if b.format in _EXPUNGEABLE_FORMATS else []
 
     if swiss_policy is not None and touched:
         b, extra = _repair_swiss(b, bracket, participant_id, touched, swiss_policy)
@@ -819,6 +842,7 @@ def reinstate(
             # The part a TO would have to explain, so it rides in the log — the same reason
             # edit_swiss_result records its policy rather than leaving a bare re-pairing.
             **({"swiss_policy": swiss_policy.value} if swiss_policy is not None else {}),
+            **({"moved": moved} if moved else {}),
         },
         audit=audit,
     )

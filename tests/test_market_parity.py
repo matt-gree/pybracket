@@ -80,7 +80,7 @@ def test_amateur_bracket_two_phases_off_one_source() -> None:
     )
     t = _play_phase(t, "pools")
     for pid in ("pro", "amateur"):
-        t = pb.advance_phase(t, pid)
+        t = pb.advance_phase(t, pid, ties="seed")  # the top half always wins, so many tie
         t = _play_phase(t, pid)
     pro = {r.participant_id for r in pb.phase_results(t, "pro")}
     amateur = {r.participant_id for r in pb.phase_results(t, "amateur")}
@@ -170,7 +170,7 @@ def test_double_round_robin_pools_via_league_divisions() -> None:
     season = next(p for p in t.phases if p.id == "season")
     assert len(season.brackets[0].matches) == 48
     t = _play_phase(t, "season")
-    t = pb.advance_phase(t, "playoff")
+    t = pb.advance_phase(t, "playoff", ties="seed")
     t = _play_phase(t, "playoff")
     assert pb.phase_results(t, "playoff")[0].rank == 1
 

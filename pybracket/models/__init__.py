@@ -13,6 +13,7 @@ from .enums import (
     PairingMethod,
     SettlePolicy,
     SwissEditPolicy,
+    TiePolicy,
     WithdrawalPolicy,
 )
 from .game import Game
@@ -26,6 +27,7 @@ from .standing import Standing
 from .tournament import (
     ALL_PLACES,
     EACH_GROUP,
+    CutoffTie,
     Phase,
     PhaseSpec,
     Qualification,
@@ -51,6 +53,7 @@ __all__ = [
     "SwissEditPolicy",
     "WithdrawalPolicy",
     "SettlePolicy",
+    "TiePolicy",
     "Participant",
     "players",
     "Placement",
@@ -66,5 +69,6 @@ __all__ = [
     "Qualification",
     "Ranked",
     "SlotRef",
+    "CutoffTie",
     "Tournament",
 ]

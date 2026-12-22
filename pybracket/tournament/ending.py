@@ -13,7 +13,8 @@ from ..events import record
 from ..models.audit import Audit
 from ..models.enums import STANDINGS_FORMATS, BracketState, SettlePolicy
 from ..models.tournament import Phase, Tournament
-from .corrections import dependent_phases
+from .corrections import disturbed_phases
+from .qualifying import awaiting_ids
 from .wiring import find_phase, guard_tournament_ended
 
 __all__ = ["end_phase", "end_tournament", "resume_phase", "resume_tournament"]
@@ -39,6 +40,9 @@ def end_phase(
     A finished pool is left alone unless you name it with ``group``: somebody who withdrew can
     leave a finished table uneven too.
 
+    With a later phase already open for the pools that finished (``draft_phase(..., early=True)``),
+    call ``fill_phase`` on it afterwards to seat the rest.
+
     :func:`resume_phase` undoes it, until a later phase has been drafted from the result.
     """
     guard_tournament_ended(t)
@@ -53,7 +57,11 @@ def end_phase(
         groups = [i for i in groups if not is_complete(phase.brackets[i])]
     if not groups:
         raise BracketStateError(f"Phase {phase_id!r} is already complete.")
-    _require_not_built_on(t, phase_id)
+    if awaiting_ids(phase):
+        raise BracketStateError(
+            f"Phase {phase_id!r} is still waiting for players. End the groups they come from "
+            "and fill_phase it first."
+        )
     ids = [{p.id for p in b.participants} for b in phase.brackets]
     if absent is not None and (unknown := absent.difference(*(ids[i] for i in groups))):
         raise ParticipantNotFoundError(
@@ -69,6 +77,7 @@ def end_phase(
             brackets[i], winner_id, settle=policy,
             no_shows=None if absent is None else absent & ids[i], audit=audit,
         )
+    _require_not_disturbing(t, new, phase_id)
     record(new, "end_phase", target=phase_id,
            data={"groups": groups, "winner_id": winner_id, "settle": policy.value}, audit=audit)
     return new
@@ -79,18 +88,18 @@ def resume_phase(
 ) -> Tournament:
     """Undo :func:`end_phase`, for every group that was ended early or just ``group``.
 
-    Refused while a later phase drawn from this one is built: ``revert_phase`` that first.
+    Refused while a later phase holds anyone from those groups: ``revert_phase`` that first.
     """
     guard_tournament_ended(t)
     phase = find_phase(t, phase_id)
     groups = [i for i in _groups(phase, group) if "ended" in phase.brackets[i].config]
     if not groups:
         raise BracketStateError(f"Phase {phase_id!r} was not ended early, so it can't be resumed.")
-    _require_not_built_on(t, phase_id)
     new = copy.deepcopy(t)
     brackets = find_phase(new, phase_id).brackets
     for i in groups:
         brackets[i] = resume_bracket(brackets[i], audit=audit)
+    _require_not_disturbing(t, new, phase_id)
     record(new, "resume_phase", target=phase_id, data={"groups": groups}, audit=audit)
     return new
 
@@ -123,6 +132,12 @@ def end_tournament(
     skipped = [phase.id for phase in t.phases if not _under_way(phase)]
     if not open_ and not skipped:
         raise BracketStateError("Every phase is already complete.")
+    for phase_id, i in open_:
+        if "ended" in find_phase(t, phase_id).brackets[i].config:
+            raise BracketStateError(
+                f"Phase {phase_id!r} group {i} has tiebreak matches still to play. Finish them, or "
+                "cancel_tiebreak() first."
+            )
     new = copy.deepcopy(t)
     for phase_id, i in open_:
         brackets = find_phase(new, phase_id).brackets
@@ -147,9 +162,8 @@ def resume_tournament(t: Tournament, *, audit: Audit | None = None) -> Tournamen
     return new
 
 
-def _require_not_built_on(t: Tournament, phase_id: str) -> None:
-    if dependent_phases(t, phase_id, live_only=True):
-        blocked = dependent_phases(t, phase_id, transitive=True, live_only=True)
+def _require_not_disturbing(before: Tournament, after: Tournament, phase_id: str) -> None:
+    if blocked := disturbed_phases(before, after, phase_id):
         raise BracketStateError(
             f"Phase(s) {blocked} were built from phase {phase_id!r}; revert_phase them first."
         )

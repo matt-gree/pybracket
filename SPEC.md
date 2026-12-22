@@ -149,6 +149,7 @@ class AdvancementType(Enum):
     BYE       = 'bye'       # Planned bye (no opponent)
     FORFEIT   = 'forfeit'   # Opponent no-showed or withdrew mid-match
     WALKOVER  = 'walkover'  # Opponent disqualified
+    DOUBLE_FORFEIT = 'double_forfeit'  # Neither side turned up: no winner, both lose
 
 class BracketState(Enum):
     DRAFT      = 'draft'      # TO still editing seeds/config, not started
@@ -316,15 +317,31 @@ def generate_tournament(
 ) -> Tournament
 
 # Boundary lifecycle (generalizes the old pools-to-bracket flow):
-def draft_phase(t: Tournament, phase_id: str, new_seed_order: list[Any] | None = None) -> Tournament
+def draft_phase(t: Tournament, phase_id: str, new_seed_order: list[Any] | None = None,
+                *, ties="refuse", early=False) -> Tournament
 def preview_phase(t: Tournament, phase_id: str) -> Tournament   # placeholder qualifiers
 def publish_phase(t: Tournament, phase_id: str) -> Tournament
-def advance_phase(t: Tournament, phase_id: str, new_seed_order=None) -> Tournament  # draft+publish
+def advance_phase(t: Tournament, phase_id: str, new_seed_order=None,
+                  *, ties="refuse", early=False) -> Tournament       # draft+publish
+def fill_phase(t: Tournament, phase_id: str, *, ties="refuse") -> Tournament
+                                         # seat new qualifiers in a phase opened with early=True
+def enter_participant(t, phase_id, participant, *, group=None, bye_credit=None,
+                      against=None) -> Tournament
+
+# Players level across a cut (draft_phase raises CutoffTieError unless ties="seed"):
+def cutoff_ties(t: Tournament, phase_id: str) -> list[CutoffTie]
+def break_tie(t: Tournament, phase_id: str, order: list[Any]) -> Tournament
+def set_phase_tiebreakers(t: Tournament, phase_id: str, tiebreakers) -> Tournament
+def play_tiebreak(bracket: Bracket, participant_ids, *, best_of=1) -> Bracket
+def cancel_tiebreak(bracket: Bracket) -> Bracket
+def set_tiebreakers(bracket: Bracket, tiebreakers) -> Bracket
+
 def revert_phase(t: Tournament, phase_id: str) -> Tournament    # tear a dependent back to DRAFT
 def phase_results(t: Tournament, phase_id: str, group: int | None = None) -> list[Ranked]
 
 # SlotRef constructors for a Qualification's sources (spec = "phase" or "phase#group"):
 all_of(spec) / top(spec, n) / top_of_each_group(phase, n) / places(spec, lo, hi) / place(spec, p)
+best_of_place(phase, p, n)               # the best n of those who finished p-th in their group
 ```
 
 ### Result Reporting
@@ -337,6 +354,8 @@ def report_result(
     advancement_type: AdvancementType = AdvancementType.RESULT,
     metadata: dict | None = None,        # Caller attaches game ID, score, etc.
 ) -> Bracket                             # New bracket with updated state
+
+def report_double_forfeit(bracket: Bracket, match_id: int, *, metadata=None) -> Bracket
 
 def report_choice(
     bracket: Bracket,
@@ -571,7 +590,10 @@ elimination phase whose `Qualification` pulls `top_of_each_group("pools", k)`.
 - **Advancement**: who advances is the *downstream* phase's `Qualification` (the consumer
   decides `k`), not a property of the pool phase. Until `draft_phase`, the bracket is empty;
   `draft_phase` builds it DRAFT, `publish_phase` locks it in.
-- **Pool tiebreakers**: pools use the same tiebreaker system as round robin.
+- **Pool tiebreakers**: pools use the same tiebreaker system as round robin. Players it leaves
+  level across the cut are never separated silently: `draft_phase` raises `CutoffTieError`.
+- **Pool by pool**: `early=True` lays the bracket out before every pool is done, and `fill_phase`
+  seats qualifiers as they are known. The result is the bracket waiting would have built.
 
 ### Gauntlet
 
@@ -652,6 +674,7 @@ These are tracked separately via `AdvancementType` on each `Match`:
 | `BYE` | No opponent existed at generation time | Swiss: yes (full-point bye, no opponent recorded). Other formats: no (structural). |
 | `FORFEIT` | Opponent no-showed or withdrew mid-match | Yes (win by forfeit) |
 | `WALKOVER` | Opponent disqualified | Yes (win by walkover) |
+| `DOUBLE_FORFEIT` | Neither side turned up | No: a loss for both. In an elimination both are out and the next opponent has a bye. |
 
 `Standing.advancement_type_counts` tracks how many of each type a participant has received.
 Callers decide how to display or weight these — the library never hides them.

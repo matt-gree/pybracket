@@ -126,6 +126,8 @@ def with_fixtures(
     if from_matchweek < 1:
         raise ValidationError("Matchweeks are 1-indexed; from_matchweek must be >= 1.")
 
+    if any(m.tiebreak_set for m in league.matches):
+        raise BracketStateError("This league has tiebreak matches. cancel_tiebreak() first.")
     last_week = max((_matchweek_of(m) for m in league.matches), default=0)
     if from_matchweek > last_week + 1:
         raise ValidationError(

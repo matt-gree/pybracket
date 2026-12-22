@@ -14,6 +14,7 @@ __all__ = [
     "SwissEditPolicy",
     "WithdrawalPolicy",
     "SettlePolicy",
+    "TiePolicy",
     "BracketFormat",
     "OPEN_STATUSES",
     "STANDINGS_FORMATS",
@@ -69,6 +70,7 @@ class AdvancementType(_Enum):
     FORFEIT = "forfeit"  # Opponent no-showed or withdrew mid-match
     WALKOVER = "walkover"  # Opponent disqualified
     DRAW = "draw"  # No winner (standings formats only, where draws are enabled)
+    DOUBLE_FORFEIT = "double_forfeit"  # Neither side turned up: a loss for both, no winner
 
 
 class BracketState(_Enum):
@@ -152,6 +154,13 @@ class SettlePolicy(_Enum):
     FORFEIT_NO_SHOWS = "forfeit_no_shows"  # A no-show loses each match they left unplayed.
 
 
+class TiePolicy(_Enum):
+    """What to do when finishers are level and only some of them can go through to a phase."""
+
+    REFUSE = "refuse"  # Name them, so the organizer can separate them first.
+    SEED = "seed"  # The better seeds go through.
+
+
 class BracketFormat(_Enum):
     SINGLE_ELIM = "single_elim"
     DOUBLE_ELIM = "double_elim"
@@ -169,11 +178,11 @@ STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
 # A match with these is still to be played.
 OPEN_STATUSES = frozenset({MatchStatus.PENDING, MatchStatus.READY, MatchStatus.PENDING_CHOICE})
 
-# Results that count as a win and a loss.
+# Results that count as a win for one side and a loss for the other.
 REAL_RESULTS = frozenset(
     {AdvancementType.RESULT, AdvancementType.FORFEIT, AdvancementType.WALKOVER}
 )
 
-# A reported result of any kind, draws included: a game somebody actually played. The test for
+# A reported result of any kind, with or without a winner: a match somebody actually played. The test for
 # "has this started?", as distinct from REAL_RESULTS, which is "does this count as a win/loss?".
-PLAYED_RESULTS = REAL_RESULTS | {AdvancementType.DRAW}
+PLAYED_RESULTS = REAL_RESULTS | {AdvancementType.DRAW, AdvancementType.DOUBLE_FORFEIT}

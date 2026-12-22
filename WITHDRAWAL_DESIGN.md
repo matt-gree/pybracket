@@ -180,7 +180,13 @@ most callers want.
 `is_complete()` works: verified at `engine.py:827`, which blocks only on `READY`/`PENDING`/
 `PENDING_CHOICE`, so `NOT_NEEDED` already means "existed in the structure, never needed to be
 played". The table now has uneven games-played, which is the caller's to render — and is precisely
-why they'd choose this policy.
+why they'd choose this policy. An elimination raises: a voided match sends nobody on, so everyone
+after it would wait for an opponent who never comes.
+
+**A withdrawn player's later matches.** In an elimination they may already have won their way into a
+match whose other side isn't known, or be due to drop into the losers bracket. Such a match is
+forfeited when the opponent arrives, and marked `metadata["conceded"]` so that `reinstate` can find
+it. This happens on arrival only: an organizer can still correct an earlier result of theirs.
 
 **EXPUNGE** — erases results *already played*, which retroactively changes **other** participants'
 records. A team that beat the withdrawn side loses that win.
@@ -365,9 +371,13 @@ re-read from `bracket.participants` every time a round is paired. The rounds the
 score zero — the FIDE default for late entries — which needs no engine change at all: a
 smaller record is simply a smaller record, and the entrant lands in the bottom score group.
 
-Swiss-only, by the same reasoning as the rest of this document run backward: every other
-format's schedule is fully generated up front, so there is no future round for a newcomer
-to join — those fields are reshaped with `with_participants` while nothing has been played
+Every other format's schedule is generated up front, so there the newcomer has to be fitted in.
+A round robin or league gives them fixtures (`formats/late_entry.py`). If they are given a slot that
+belonged to somebody who withdrew, and that player is reinstated, the restored match moves to another
+round. An elimination gives them the empty side of a first-round bye that nobody has played on from.
+A double elimination leaves its byes out of the board, so `unfold_byes` (`formats/double_elim.py`)
+puts them back first and `fold_byes` removes the ones still unused. A gauntlet has no room, and its
+field is reshaped with `with_participants` while nothing has been played
 (also the right tool for a Swiss round 1 with no results yet, since it re-pairs round 1
 rather than benching the newcomer). Refused once the final round is paired: there is
 nothing left to enter. One event (`add_participant`, target = the id,

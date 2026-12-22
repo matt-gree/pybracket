@@ -392,11 +392,12 @@ def _loaded_seq(data: dict[str, Any], history: list[Event]) -> int:
 
 
 def _slotref_to_dict(s: SlotRef) -> dict[str, Any]:
-    return {"phase": s.phase, "place": s.place, "group": s.group}
+    out = {"phase": s.phase, "place": s.place, "group": s.group}
+    return out if s.nth is None else {**out, "nth": s.nth}
 
 
 def _slotref_from_dict(d: dict[str, Any]) -> SlotRef:
-    return SlotRef(phase=d["phase"], place=d["place"], group=d.get("group"))
+    return SlotRef(phase=d["phase"], place=d["place"], group=d.get("group"), nth=d.get("nth"))
 
 
 def _qualification_to_dict(q: Qualification) -> dict[str, Any]:

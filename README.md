@@ -76,13 +76,14 @@ Every function takes a bracket and returns a new one. The old one is never chang
 |---|---|
 | Start an event | `generate_single_elim`, `generate_double_elim`, `generate_round_robin`, `generate_swiss`, `generate_gauntlet`, `generate_league`, or `generate("swiss", players, rounds=5)` when the format is data |
 | See it | `print(bracket)`, `render`, `get_ready_matches`, `get_standings`, `get_placements`, `get_winner`, `is_complete` |
-| Play it | `report_result`, `report_results` (a batch), `report_game` (one game of a series), `report_draw`, `report_choice` (gauntlet), `advance_swiss_round`, `play_out` |
+| Play it | `report_result`, `report_results` (a batch), `report_game` (one game of a series), `report_draw`, `report_double_forfeit`, `report_choice` (gauntlet), `advance_swiss_round`, `play_out` |
 | Fix it | `edit_result`, `edit_game` (one game of a series), `unwind_result`, `unwind_game`, `edit_swiss_result` |
 | End it early | `end_series`, `end_bracket`, `end_phase`, `end_tournament`, and `resume_*` to undo |
 | Change the field before play | `with_participants`, `reseed`, `publish_bracket` |
-| Change the field during play | `add_participant`, `withdraw`, `reinstate`, `substitute`, `rename_participant` |
+| Settle a tie | `cutoff_ties`, `play_tiebreak`, `break_tie`, `set_phase_tiebreakers` |
+| Change the field during play | `add_participant`, `enter_participant`, `withdraw`, `reinstate`, `substitute`, `rename_participant` |
 | Set the rules | `set_best_of`, `PointsSystem`, the `...Tiebreaker` classes, the league `with_*` functions |
-| Chain formats | `generate_tournament`, `PhaseSpec`, `Qualification`, `advance_phase`, `tournament_placements` |
+| Chain formats | `generate_tournament`, `PhaseSpec`, `Qualification`, `advance_phase`, `fill_phase` (pool by pool), `tournament_placements` |
 | Store it | `bracket_to_json`, `bracket_from_json`, `check_invariants`, `bracket_changes`, `match_rows` |
 
 Anywhere an option is an enum, its string value works too: `pairing_method="monrad"`,
@@ -227,7 +228,7 @@ night = pb.generate_league(players,
     cross_division=pb.CrossDivision(pairing="round_robin"))
 ```
 
-A late entrant joins a started league or round robin with `add_participant`: they get a
+A late entrant (see [Latecomers](#latecomers)) joins a started league or round robin with `add_participant`: they get a
 fixture against everyone they would have met, slotted into rounds nobody has played yet where
 both are free, then into rounds added at the end. Nothing already scheduled moves.
 
@@ -312,6 +313,49 @@ so write `pb.PhaseSpec("season", "league", groups=2)`, not `config={"divisions":
 Once every phase is done, `pb.tournament_placements(t)` gives one final standing for the whole
 event: playoff finishers first in their bracket's order, then everyone who went out in pools,
 tiered by their place in their pool ("Top 12" for the four third-placed players).
+
+A published phase is never rebuilt in place: `revert_phase` it first, which discards its results.
+
+`top_of_each_group("pools", 2)` takes each pool's top two and `top("pools", 4)` the best four
+overall. For "every pool's top two and the two best thirds", add
+`pb.best_of_place("pools", 3, 2)`. Players from different pools are compared on their place, then
+their record per match (pools can differ in size), then their seed.
+
+#### Starting the bracket pool by pool
+
+Pools rarely finish together. With `early=True` the bracket is laid out from the places it will be
+made of, so anyone whose pool is done sees their match and can play it once their opponent is in:
+
+```python
+t = pb.advance_phase(t, "cut", early=True)   # open seats read "pools G1#2": pool 1, 2nd place
+...                                          # a pool finishes
+t = pb.fill_phase(t, "cut")                  # seat whoever has qualified since
+```
+
+Call `fill_phase` after any pool result: with nobody new it returns `t` itself. It never moves a
+seat or touches a played match, and the bracket ends up as it would have if you had waited. Places
+compared across pools, like a best third, wait for the last pool. Once a pool's players are seated,
+a correction there that would change them is refused, while the other pools carry on as normal.
+
+#### Ties at the cut
+
+When players nothing can separate are level and only some of them go through, `draft_phase` raises
+`CutoffTieError` rather than quietly picking the better seed. (`fill_phase` leaves those seats open.)
+`pb.cutoff_ties(t, "cut")` lists the ties, and you choose how to settle them:
+
+```python
+pool = t.phases[0].brackets[0]
+t.phases[0].brackets[0] = pb.play_tiebreak(pool, [4, 5, 8])     # play it off, best_of=3 if you like
+t = pb.break_tie(t, "pools", [5, 4, 8])                         # or enter a ruling, best first
+t = pb.set_phase_tiebreakers(t, "pools", [                      # or rank on run difference
+    pb.WinCountTiebreaker(), pb.HeadToHeadTiebreaker(), pb.AccumulatedTiebreaker("runs")])
+t = pb.advance_phase(t, "cut", ties="seed")                     # or let the better seed through
+```
+
+Tiebreak matches are reported like any other but only order the players in them: records, points and
+run totals stay as they were.
+
+#### More chains
 
 This generalizes to any chain — Swiss → top-cut, pools → pools → bracket, or the high/low
 merge where one pool seeds everyone and another cuts to its top-N (`pb.all_of("pools#0") +
@@ -480,6 +524,21 @@ A no-show can still reach the bracket if it takes everyone. To keep them out, wi
 `withdraw_participant`. To put in someone who didn't qualify, list the whole field:
 `advance_phase(t, "cut", [*ids, late_id])`. Best of all is to choose the rule before play starts.
 
+### Latecomers
+
+`add_participant(bracket, player)` puts somebody into an event that has started. In a round robin or
+league they get a game against everyone they would have met, and in Swiss they join the next round.
+In an elimination they take the empty side of a first-round bye, the lowest seed's unless you pass
+`against`, for as long as nobody has played on from it. A gauntlet has no room.
+
+In a tournament use `enter_participant(t, "pools", player)`, which puts them in the smallest pool and
+lets them qualify from it. It also adds somebody directly to a later phase.
+
+### Nobody turned up
+
+`report_double_forfeit(bracket, match_id)` is for a match with neither player there. In a table it is
+a loss for both. In an elimination both are out, and whoever they would have met next has a bye.
+
 ### Withdrawal
 
 A competitor who stops competing part-way through — a team folding mid-season, a player dropping
@@ -501,6 +560,10 @@ bracket, signals = pb.withdraw(
 them never-needed and credits nobody, leaving a table with uneven games played (which is why
 you'd choose it — `Standing.withdrawn` is there so you can render it). Either way the season can
 finish, and results they already played always stand.
+
+In an elimination somebody has to go through, so only `FORFEIT_REMAINING` is allowed. It also covers
+matches they reach later: one waiting in the final, or due to drop into the losers bracket, forfeits
+as soon as an opponent is known.
 
 `EXPUNGE` is the third answer, and the one that reaches backwards: the entrant is struck from the
 competition as if they had never entered, so they and **all** their matches leave the bracket —

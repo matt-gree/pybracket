@@ -5,8 +5,11 @@ is seeded from the participant field; every later one draws its entrants from ea
 a :class:`~pybracket.Qualification` of :class:`~pybracket.SlotRef` references. See
 MULTISTAGE_DESIGN.md.
 
-- ``wiring``: who qualifies from where.
+- ``wiring``: naming finishing places.
+- ``qualifying``: who has earned each place so far.
 - ``phases``: building phases, and draft -> publish.
+- ``ties``: settling who goes through when players finish level.
+- ``entries``: late arrivals.
 - ``corrections``: edits and withdrawals once later phases may depend on the result.
 - ``placements``: one final standing for the whole event.
 """
@@ -22,20 +25,24 @@ from .corrections import (
     withdrawal_changes_advancement,
 )
 from .ending import end_phase, end_tournament, resume_phase, resume_tournament
+from .entries import enter_participant
 from .phases import (
     advance_phase,
     draft_phase,
+    fill_phase,
     generate_tournament,
     preview_phase,
     publish_phase,
     revert_phase,
 )
 from .placements import tournament_placements
+from .qualifying import phase_results
+from .ties import break_tie, cutoff_ties, set_phase_tiebreakers
 from .wiring import (
     all_of,
+    best_of_place,
     is_phase_draftable,
     phase_is_complete,
-    phase_results,
     place,
     places,
     top,
@@ -45,6 +52,11 @@ from .wiring import (
 __all__ = [
     "generate_tournament",
     "draft_phase",
+    "fill_phase",
+    "cutoff_ties",
+    "break_tie",
+    "set_phase_tiebreakers",
+    "enter_participant",
     "preview_phase",
     "publish_phase",
     "revert_phase",
@@ -68,4 +80,5 @@ __all__ = [
     "top_of_each_group",
     "places",
     "place",
+    "best_of_place",
 ]

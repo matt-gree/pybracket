@@ -13,7 +13,7 @@ from .advancement.placement import still_in
 from .advancement.queries import get_ready_matches, get_winner, is_complete
 from .formats.league import division_standings, league_divisions
 from .models.bracket import Bracket
-from .models.enums import STANDINGS_FORMATS, BracketSide, MatchStatus
+from .models.enums import STANDINGS_FORMATS, AdvancementType, BracketSide, MatchStatus
 from .models.match import Match
 from .models.standing import Standing
 from .models.tournament import Tournament
@@ -73,7 +73,8 @@ def _versus(m: Match, names: dict[Any, str], awaiting: list[str] | None = None) 
     if m.winner_id is not None:
         result = f" → {names.get(m.winner_id, '?')}"
     elif m.status is MatchStatus.COMPLETED:
-        result = " → draw"
+        both_out = m.advancement_type is AdvancementType.DOUBLE_FORFEIT
+        result = " → both forfeit" if both_out else " → draw"
     elif m.status is MatchStatus.NOT_NEEDED:
         result = " (not needed)"
     return f"#{m.id} {a} {score} {b}{result}"
@@ -87,7 +88,8 @@ def _footer(b: Bracket, names: dict[Any, str]) -> str:
         alive = ", ".join(names[pid] for pid in still_in(b))
         return "No winner." + (f" Still in: {alive}" if alive else "")
     if is_complete(b):
-        return "Complete"
+        nobody = b.format not in STANDINGS_FORMATS and not b.config.get("truncated_to")
+        return "No winner." if nobody else "Complete"
     choices = [m for m in b.matches if m.status is MatchStatus.PENDING_CHOICE]
     if choices:
         m = choices[0]
@@ -189,7 +191,8 @@ class _Tree:
         self.feeders: dict[int, list[Match]] = {m.id: [] for m in matches}
         self.drops: dict[int, list[int]] = {m.id: [] for m in matches}  # losers still to arrive
         for m in b.matches:
-            if m.next_loser_match_id in self.drops and m.loser_id is None:
+            settled = m.status in (MatchStatus.COMPLETED, MatchStatus.BYE)
+            if m.next_loser_match_id in self.drops and not settled:
                 self.drops[m.next_loser_match_id].append(m.id)
             if m.id in self.matches and m.next_winner_match_id in self.feeders:
                 self.feeders[m.next_winner_match_id].append(m)

@@ -9,6 +9,9 @@ from .game import Game
 
 __all__ = ["Match"]
 
+TIEBREAK_SET = "tiebreak_set"
+"""Metadata key marking a match that only separates players who finished level."""
+
 
 @dataclass
 class Match:
@@ -54,6 +57,11 @@ class Match:
         score = " {}-{}".format(*self.series_score) if self.games else ""
         side = self.bracket_side.value.replace("_", " ")
         return f"<Match {self.id}: {side} round {self.round_number}, {who}{score}, {self.status.value}>"
+
+    @property
+    def tiebreak_set(self) -> int | None:
+        """Which set of tiebreak matches this belongs to (see ``play_tiebreak``), or ``None``."""
+        return self.metadata.get(TIEBREAK_SET)
 
     @property
     def is_grand_final_reset(self) -> bool:

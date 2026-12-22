@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .advancement.engine import guard_ended, open_for_play, settle_initial
+from .advancement.engine import Edit, guard_ended, open_for_play, settle_initial
 from .errors import (
     BracketStateError,
     ParticipantNotFoundError,
@@ -14,9 +14,11 @@ from .errors import (
 )
 from .events import carry_history, record
 from .formats.base import make_match
+from .formats.double_elim import fold_byes, unfold_byes
 from .formats.late_entry import schedule_late_entrant
 from .formats.league_transforms import reject_manual
 from .formats.registry import rebuild
+from .invariants import bracket_violations
 from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.enums import (
@@ -25,8 +27,11 @@ from .models.enums import (
     BracketSide,
     BracketState,
     ByeCredit,
+    MatchStatus,
 )
 from .models.participant import Participant
+from .tiebreak import guard_tiebreak
+from .tiebreakers.base import Tiebreaker
 from .utils.validation import validate_participants
 
 __all__ = [
@@ -34,6 +39,7 @@ __all__ = [
     "publish_bracket",
     "rename_participant",
     "reseed",
+    "set_tiebreakers",
     "with_participants",
 ]
 
@@ -145,6 +151,7 @@ def add_participant(
     audit: Audit | None = None,
     *,
     division: int | None = None,
+    against: Any | None = None,
 ) -> Bracket:
     """Enter a participant into an event that has already started.
 
@@ -166,25 +173,29 @@ def add_participant(
     ``division`` picks a league division by index; by default the smallest. Missed games do not
     exist here — every game is still to be played — so ``bye_credit`` is refused.
 
-    Elimination formats cannot absorb a newcomer once play starts: reshape those fields with
-    :func:`with_participants` while nothing has been played. That is also the right tool for any
-    format whose first round has no results yet: it rebuilds the schedule with the newcomer in it
-    rather than bolting their games on.
+    **Single and double elimination**: the entrant takes the empty side of a first-round bye, if
+    one is still open, so its holder has to play after all. A bye is open until the match it led to
+    has been started. ``against`` names whose bye to take; by default the lowest seed's.
+
+    While nothing has been played, :func:`with_participants` is the better tool for any format: it
+    rebuilds the schedule with the newcomer in it rather than bolting their games on.
     """
     if bye_credit is not None:
         bye_credit = ByeCredit.coerce(bye_credit)
     fmt = bracket.format
-    if fmt not in STANDINGS_FORMATS:
+    if fmt == "gauntlet":
         raise BracketStateError(
-            "Late entry needs a Swiss, round robin or league bracket: an elimination "
-            "bracket's slots are fixed once play starts. Reshape the field with "
+            "A gauntlet has no open places once it is built. Reshape the field with "
             "with_participants() before play."
         )
+    if against is not None and fmt in STANDINGS_FORMATS:
+        raise ValidationError("against= picks a bye to take, in an elimination.")
     if bracket.state is BracketState.DRAFT:
         raise BracketStateError(
             "This bracket is still DRAFT; grow the field with with_participants() instead."
         )
     guard_ended(bracket)
+    guard_tiebreak(bracket)
     existing = next((p for p in bracket.participants if p.id == participant.id), None)
     if existing is not None:
         if existing.withdrawn:
@@ -199,6 +210,10 @@ def add_participant(
     merged = [*bracket.participants, participant]
     validate_participants(merged)
 
+    if fmt not in STANDINGS_FORMATS:
+        if bye_credit is not None or division is not None:
+            raise ValidationError("bye_credit and division don't apply to an elimination.")
+        return _take_a_bye(bracket, participant, against, audit)
     if fmt != "swiss":
         if bye_credit is not None:
             raise ValidationError(
@@ -245,6 +260,73 @@ def add_participant(
         data["bye_credit"] = bye_credit.value
         data["credited_rounds"] = credited
     record(b, "add_participant", target=participant.id, data=data, audit=audit)
+    return b
+
+
+def _take_a_bye(
+    bracket: Bracket, newcomer: Participant, against: Any | None, audit: Audit | None
+) -> Bracket:
+    """Seat a newcomer opposite somebody whose first-round bye can still be taken back."""
+    double = bracket.format == "double_elim"
+    board = unfold_byes(copy.deepcopy(bracket)) if double else bracket
+    fed = {
+        target for m in board.matches for target in (m.next_winner_match_id, m.next_loser_match_id)
+    }
+    seed_of = {p.id: p.seed for p in board.participants if not p.withdrawn}
+    byes = [
+        m for m in board.matches
+        if m.status is MatchStatus.BYE and m.id not in fed and m.winner_id in seed_of
+    ]
+    byes.sort(key=lambda m: -seed_of[m.winner_id])
+    for m in byes:
+        if against is not None and m.winner_id != against:
+            continue
+        b = copy.deepcopy(board)
+        b.participants.append(copy.deepcopy(newcomer))
+        edit = Edit(b)
+        if edit.seat(m.id, newcomer.id):
+            continue  # something has been played on the strength of this bye
+        edit.finish()
+        if len(board.matches) > len(bracket.matches):
+            b = fold_byes(b, bracket)
+        if bracket_violations(b):
+            continue  # a substitute has taken over that path since, so it can't be reopened
+        record(b, "add_participant", target=newcomer.id,
+               data={"matches": [m.id], "against": m.winner_id}, audit=audit)
+        return b
+    whose = "There is no open bye" if against is None else f"{against!r} has no open bye"
+    raise BracketStateError(
+        f"{whose} for {newcomer.id!r} to take. Before any results, with_participants() can rebuild "
+        "the bracket around them."
+    )
+
+
+def set_tiebreakers(
+    bracket: Bracket,
+    tiebreakers: list[Tiebreaker] | list[dict[str, Any]] | None,
+    *,
+    audit: Audit | None = None,
+) -> Bracket:
+    """Change how a table separates players who finish level, at any point.
+
+    ``tiebreakers`` is what the ``generate_*`` functions take, or their specs, and ``None`` goes
+    back to the default (wins, then head to head). It re-ranks the table and changes no result, so
+    a tie at a cutoff can be settled on run difference where runs were reported::
+
+        runs = pb.AccumulatedTiebreaker("runs")  # scored minus allowed
+        b = pb.set_tiebreakers(b, [pb.WinCountTiebreaker(), pb.HeadToHeadTiebreaker(), runs])
+
+    Scores like that one are compared before head to head, wherever they are in the list.
+    """
+    if bracket.format not in STANDINGS_FORMATS:
+        raise BracketStateError(f"A {bracket.format} has no table for tiebreakers to rank.")
+    b = copy.deepcopy(bracket)
+    specs = [tb if isinstance(tb, dict) else tb.to_spec() for tb in tiebreakers or ()]
+    if specs:
+        b.config["tiebreakers"] = specs
+    else:
+        b.config.pop("tiebreakers", None)
+    record(b, "set_tiebreakers", data={"tiebreakers": specs or None}, audit=audit)
     return b
 
 

@@ -114,7 +114,7 @@ def find_no_shows(bracket: Bracket) -> list[Any]:
     scheduled = dict(played)
     for m in bracket.matches:
         sides = (m.participant1_id, m.participant2_id)
-        if None in sides:
+        if None in sides or m.tiebreak_set is not None:
             continue
         for pid in sides:
             scheduled[pid] += 1
@@ -189,6 +189,10 @@ def resume_bracket(bracket: Bracket, *, audit: Audit | None = None) -> Bracket:
     ended = bracket.config.get("ended")
     if ended is None:
         raise BracketStateError("This bracket was not ended early, so it can't be resumed.")
+    if ended.get("tiebreaks"):
+        raise BracketStateError(
+            "Tiebreak matches were added after this bracket was ended. cancel_tiebreak() first."
+        )
     b = copy.deepcopy(bracket)
     del b.config["ended"]
     by_id = {m.id: m for m in b.matches}

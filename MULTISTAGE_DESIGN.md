@@ -117,7 +117,12 @@ class SlotRef:
     phase: str                  # source phase id
     place: int                  # 1-based finishing position
     group: int | None = None    # which group/pool within the phase, or None = overall standing
+    nth: int | None = None      # with group None: the nth best of those who came `place`-th
 ```
+
+`best_of_place("pools", 3, 2)` writes the two best thirds as `nth` 1 and 2. Ranking across groups
+goes by place in the group, then average tiebreaker scores per match (groups can differ in size),
+then seed. A divisioned league is one bracket, so its overall ranking is its table.
 
 This is the promotion of pools' `_placeholder` to a first-class, serializable object. When a
 source phase completes, a `SlotRef` resolves to a `Participant`; before that, it renders as a
@@ -214,10 +219,12 @@ function that resolves `SlotRef`s.
 
 Per-phase state reuses `BracketState` (`DRAFT` → `PUBLISHED` → `COMPLETE`).
 
-- A phase is **draftable** iff every phase named by its `entrants` `SlotRef`s is `COMPLETE`.
+- A phase is **draftable** iff every phase named by its `entrants` `SlotRef`s is `COMPLETE`, or
+  with `early=True` at any time (§18).
 - `draft_phase` resolves sources → seed order (per `Qualification.seeding`) → builds the
   phase's bracket(s) in `DRAFT`. `new_seed_order` overrides, flipping `seeding` to `manual`. It is the whole
-  entry list, so it can also name a participant who did not qualify.
+  entry list, so it can also name a participant who did not qualify. A `DRAFT` can be drafted
+  again, but a published phase is refused: only `revert_phase` discards results.
 - `preview_phase` does the same with placeholder qualifiers and never requires sources to be
   played — it can cascade through *all* downstream phases for a full bracket preview.
 - `publish_phase` re-settles and flips `DRAFT` → `PUBLISHED`.
@@ -325,8 +332,8 @@ resolved qualifier set and seeding for each dependent and compare:
   edit (only non-qualifiers reorder, or a no-op) is applied with dependents left intact. The
   corrected result must keep the source complete (else all live dependents are flagged).
 - `unwind_phase_result(t, phase_id, match_id, *, group=0)` — a *pure* unwind (leaves the source
-  incomplete). Refused while any dependent is live, since it always strands what was drafted
-  from the source; revert dependents first, or use `edit_phase_result`.
+  incomplete). Refused while a live dependent holds somebody from that group; revert dependents
+  first, or use `edit_phase_result`. A pool nobody has been seated from yet is free to change.
 - `end_phase` / `end_tournament` (`tournament/ending.py`) end what won't be finished, bracket by
   bracket through `end_bracket`. An ended phase is complete, so its dependents can be drafted.
   `settle` (a `SettlePolicy`) says how to rank pools whose players played different numbers of
@@ -477,3 +484,24 @@ phase is complete:
 
 Each participant is placed by the first (deepest) phase that ranks them. Anyone no phase ranks
 (expunged from a league) is left out.
+
+## 18. Seats: ties at the cut, and opening pool by pool
+
+`tournament/qualifying.py` resolves a `Qualification` into **seats**: finishing positions ("2nd in
+pool 1", "best third") in seed order. The seed order depends only on the wiring, never on who fills
+a seat, and rematch repair works on which pool a seat comes from. That is what makes the rest work:
+
+- **`early=True`** builds the bracket from the seats. One nobody has earned yet holds a placeholder
+  with a negative id, listed in `config["awaiting"]`, and a match with one in it stays `PENDING`.
+  `fill_phase` replaces placeholders with players and moves nothing, so the bracket is the one that
+  waiting would have built. `tests/test_event_day_random.py` checks that on random events.
+- **Refused early:** wiring that could take one player two ways (whose seat it is would change as
+  pools finish), a hand-made seed order, and gauntlets where a seed picks its opponent.
+- **A tie at the cut** is a group of level players of whom only some go through. It raises
+  `CutoffTieError` unless `ties="seed"`; opened early, those seats just wait. A ruling from
+  `break_tie` is kept in `Tournament.config["tie_orders"]` and applies only while exactly those
+  players are level, so a corrected result can't leave a stale one behind.
+- **The §11 gate compares seats.** An act on a source phase is refused if it would change somebody
+  already seated. Waiting seats hold nobody, so the pools still playing are free to change.
+- **A seat nobody is left to earn** (a pool of three where two withdrew) goes to one of the players
+  who withdrew, so the opponent gets a forfeit win rather than waiting forever.

@@ -23,6 +23,7 @@ from .stat_tiebreaker import StatTiebreaker
 from .win_count import WinCountTiebreaker
 
 __all__ = [
+    "average_scores",
     "get_standings",
     "default_tiebreakers",
     "serialize_tiebreakers",
@@ -127,18 +128,34 @@ def get_standings(
         raise ParticipantNotFoundError(
             f"participant_ids {missing!r} are not in this bracket.", participant_ids=missing
         )
+    return _table(bracket, pids)
+
+
+def average_scores(bracket: Bracket) -> dict[Any, tuple[float, ...]]:
+    """Each player's tiebreaker scores per match, to compare finishers of different pools."""
+    rows = _table(bracket, [p.id for p in bracket.participants], average=True)
+    return {
+        s.participant_id: tuple(
+            score for name, score in s.tiebreaker_scores.items() if name != "matches_played"
+        )
+        for s in rows
+    }
+
+
+def _table(bracket: Bracket, pids: list[Any], average: bool = False) -> list[Standing]:
     ended = bracket.config.get("ended") or {}
     settle = SettlePolicy(ended.get("settle", SettlePolicy.TOTAL))
     no_shows = set(ended.get("no_shows", ()))
-    average = settle is not SettlePolicy.TOTAL
+    average = average or settle is not SettlePolicy.TOTAL
+    counted = [m for m in bracket.matches if m.tiebreak_set is None]
     if not no_shows:
-        return _rank(bracket, pids, bracket.matches, average)
-    counted = bracket.matches
+        return _rank(bracket, pids, counted, average)
     if settle is SettlePolicy.DROP_NO_SHOWS:
         counted = [m for m in counted if not no_shows & {m.participant1_id, m.participant2_id}]
     table = _rank(bracket, [pid for pid in pids if pid not in no_shows], counted, average)
     # The no-shows keep the record they really had, below everyone else.
-    last = _rank(bracket, [pid for pid in pids if pid in no_shows], bracket.matches, average)
+    everything = [m for m in bracket.matches if m.tiebreak_set is None]
+    last = _rank(bracket, [pid for pid in pids if pid in no_shows], everything, average)
     for s in last:
         s.rank += len(table)
         s.no_show = True
@@ -179,6 +196,10 @@ def _rank(
     groups = _scalar_groups(order, score_key)
     for tb in relationals:
         groups = _refine_cohorts(groups, tb, ctx, seed_of)
+    played_off = [m for m in bracket.matches if m.tiebreak_set is not None]
+    for number in sorted({m.tiebreak_set or 0 for m in played_off}):
+        decider = _TiebreakSet([m for m in played_off if m.tiebreak_set == number])
+        groups = _refine_cohorts(groups, decider, ctx, seed_of)
 
     standings: list[Standing] = []
     rank = 1
@@ -208,6 +229,19 @@ def _rank(
             )
         rank += len(group)
     return standings
+
+
+class _TiebreakSet:
+    """Wins in one set of tiebreak matches, for the players still level when it was played."""
+
+    name = "tiebreak"
+
+    def __init__(self, matches: list[Match]) -> None:
+        self.matches = matches
+
+    def cohort_value(self, participant_id: Any, cohort: set[Any], ctx: StandingsContext) -> float:
+        won = [m for m in self.matches if m.winner_id == participant_id and m.loser_id in cohort]
+        return float(len(won))
 
 
 def _sample(tb: Tiebreaker, pid: Any, ctx: StandingsContext) -> int:
@@ -243,7 +277,7 @@ def _scalar_groups(
 
 def _refine_cohorts(
     groups: list[list[Any]],
-    tb: RelationalTiebreaker,
+    tb: RelationalTiebreaker | _TiebreakSet,
     ctx: StandingsContext,
     seed_of: dict[Any, int],
 ) -> list[list[Any]]:

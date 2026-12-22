@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from typing import Any
 
-from ..advancement.engine import compute_occupant_counts, settle_initial
+from ..advancement.engine import Edit, compute_occupant_counts, settle_initial
 from ..errors import ValidationError
 from ..events import record
 from ..models.audit import Audit
 from ..models.bracket import Bracket
-from ..models.enums import BracketSide, BracketState
+from ..models.enums import AdvancementType, BracketSide, BracketState, MatchStatus
 from ..models.match import Match
 from ..models.participant import Participant
 from ..models.round import Round
@@ -19,6 +20,7 @@ from ..naming.round_names import (
 )
 from ..seeding.algorithms import ORDERINGS
 from ..seeding.byes import complete_bye_rounds, expand_byes_to_slots
+from ..series import carry_series
 from ..utils.math import log2_int
 from ..utils.validation import validate_participants
 from .base import (
@@ -35,6 +37,8 @@ __all__ = [
     "seat_double_elim",
     "build_double_elim",
     "double_elim_survivor_options",
+    "fold_byes",
+    "unfold_byes",
 ]
 
 # Double elimination supports custom byes only up to a double bye: deeper byes produce
@@ -358,7 +362,7 @@ def _collapse_byes(bracket: Bracket) -> Bracket:
     collapse and is returned unchanged. Play is unaffected — a bye only ever passed its lone
     participant straight through.
     """
-    counts = compute_occupant_counts(bracket)
+    counts = compute_occupant_counts(bracket, as_built=True)
     by_id = {m.id: m for m in bracket.matches}
     kept_ids = {m.id for m in bracket.matches if counts[m.id] == 2 or m.is_grand_final_reset}
     if len(kept_ids) == len(bracket.matches):
@@ -413,6 +417,88 @@ def _collapse_byes(bracket: Bracket) -> Bracket:
     )
     settle_initial(new)
     return new
+
+
+def unfold_byes(bracket: Bracket) -> Bracket:
+    """The bracket with its removed byes back in place, and everything played so far kept.
+
+    The inverse of :func:`_collapse_byes`: the same matches under the same ids, plus the ones
+    nobody had to play, so that a latecomer can take the empty side of one. A bracket that has
+    them already (or never had any) is returned as it is.
+    """
+    now = {m.id: m for m in bracket.matches}
+    # The winners side is numbered first, so its final has the highest id of a full one.
+    size = 1 + max(m.id for m in now.values() if m.bracket_side is BracketSide.WINNERS)
+    if bracket.config.get("truncated_to") or size < 4 or set(range(1, size)) <= set(now):
+        return bracket
+    by_id = {p.id: p for p in bracket.participants}
+    slots = [None if pid is None else by_id[pid] for pid in _seats(now, size - 1, size)]
+    full = build_double_elim(
+        slots, bracket.participants, compact=False,
+        grand_final_reset=bool(bracket.config.get("grand_final_reset", True)),
+        state=BracketState.PUBLISHED,
+    )
+    full.config, full.events, full.seq = bracket.config, bracket.events, bracket.seq
+    replay = Edit(full)
+    replay.gone = set()  # what they forfeited is among the results already
+    for m in full.matches:
+        old = now.get(m.id)
+        if old is None or old.status is not MatchStatus.COMPLETED:
+            continue
+        m.participant1_id, m.participant2_id = old.participant1_id, old.participant2_id
+        if old.advancement_type is AdvancementType.DOUBLE_FORFEIT:
+            replay.forfeit_both(m)
+        else:
+            assert old.advancement_type is not None
+            replay.decide(m, old.winner_id, old.loser_id, old.advancement_type)
+    for i, m in enumerate(full.matches):
+        if m.id in now:
+            full.matches[i] = replace(
+                now[m.id], round_number=m.round_number,
+                next_winner_match_id=m.next_winner_match_id,
+                next_loser_match_id=m.next_loser_match_id,
+            )
+    return full
+
+
+def fold_byes(full: Bracket, before: Bracket) -> Bracket:
+    """Remove the byes again, keeping each match's series and settling the ones that are new."""
+    new = _collapse_byes(full)
+    new.events, new.seq = full.events, full.seq
+    series = {m.id: (m.best_of, m.play_all, m.game_plan) for m in before.matches}
+    carry_series(new, before)
+    for m in new.matches:
+        if m.id in series:
+            m.best_of, m.play_all, m.game_plan = series[m.id]
+    return new
+
+
+def _seats(now: dict[int, Match], match_id: int, size: int) -> list[Any]:
+    """Who was seated in each first-round slot under a winners match, ``None`` for a bye."""
+    first_round = size // 2
+    if match_id <= first_round:
+        m = now[match_id]
+        return [m.participant1_id, m.participant2_id]
+    # Rounds are numbered one after the other: size/2 matches, then size/4, and so on.
+    start, count, prev = first_round + 1, first_round // 2, 1
+    while match_id >= start + count:
+        prev, start, count = start, start + count, count // 2
+    feeders = [prev + 2 * (match_id - start), prev + 2 * (match_id - start) + 1]
+    m = now[match_id]
+    # Whoever did not get here by winning one of the matches below had a bye.
+    arrived = {now[f].winner_id for f in feeders if f in now} - {None}
+    seated = iter([
+        pid for pid in (m.participant1_id, m.participant2_id)
+        if pid is not None and pid not in arrived
+    ])
+    out: list[Any] = []
+    for feeder in feeders:
+        if feeder in now:
+            out += _seats(now, feeder, size)
+        else:
+            below = size // (2 * count)  # first-round slots under each feeder
+            out += [next(seated), *[None] * (below - 1)]
+    return out
 
 
 def _rebuild_rounds(matches: list[Match]) -> list[Round]:

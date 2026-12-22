@@ -20,10 +20,12 @@ from ..models.audit import Audit
 from ..models.enums import AdvancementType, SwissEditPolicy, WithdrawalPolicy
 from ..models.tournament import Phase, Tournament
 from ..withdrawal import withdraw
-from .wiring import all_brackets_complete, find_phase, resolve_entrants
+from .qualifying import changed_dependents, referencing_phases
+from .wiring import find_phase
 
 __all__ = [
     "dependent_phases",
+    "disturbed_phases",
     "edit_changes_advancement",
     "edit_phase_result",
     "unwind_phase_result",
@@ -37,15 +39,6 @@ __all__ = [
 # --------------------------------------------------------------------------------------
 
 
-def _referencing_phases(t: Tournament, phase_id: str) -> list[Phase]:
-    """Phases whose entrants directly reference ``phase_id``."""
-    return [
-        p
-        for p in t.phases
-        if p.entrants is not None and any(s.phase == phase_id for s in p.entrants.sources)
-    ]
-
-
 def _is_live(phase: Phase) -> bool:
     """A phase is live once its bracket(s) have been built (drafted/published/complete)."""
     return bool(phase.brackets)
@@ -57,14 +50,14 @@ def dependent_phases(
     """Ids of phases that draw (directly, or transitively) from ``phase_id``."""
     order = {p.id: i for i, p in enumerate(t.phases)}
     collected: set[str] = set()
-    queue = [p.id for p in _referencing_phases(t, phase_id)]
+    queue = [p.id for p in referencing_phases(t, phase_id)]
     while queue:
         cur = queue.pop()
         if cur in collected:
             continue
         collected.add(cur)
         if transitive:
-            queue.extend(p.id for p in _referencing_phases(t, cur))
+            queue.extend(p.id for p in referencing_phases(t, cur))
     if live_only:
         collected = {pid for pid in collected if _is_live(find_phase(t, pid))}
     return sorted(collected, key=lambda pid: order[pid])
@@ -83,14 +76,13 @@ def _live_downstream(t: Tournament, roots: list[str]) -> list[str]:
         seen.add(cur)
         if _is_live(find_phase(t, cur)):
             collected.add(cur)
-        queue.extend(p.id for p in _referencing_phases(t, cur))
+        queue.extend(p.id for p in referencing_phases(t, cur))
     return sorted(collected, key=lambda pid: order[pid])
 
 
-def _resolved_ids(t: Tournament, phase: Phase) -> list[Any]:
-    assert phase.entrants is not None
-    seed_order, _ = resolve_entrants(t, phase.entrants, preview=False)
-    return [p.id for p in seed_order]
+def disturbed_phases(before: Tournament, after: Tournament, phase_id: str) -> list[str]:
+    """Every built phase to revert before a change to ``phase_id`` that seats someone else."""
+    return _live_downstream(before, changed_dependents(before, after, phase_id))
 
 
 _PHASE_SWISS_REMEDY = (
@@ -153,31 +145,20 @@ def edit_changes_advancement(
 
     Recomputes each live dependent's resolved qualifiers/seeding before and after the edit; a
     dependent is invalidated only if a different participant qualifies or a qualifier's seed
-    changes. If the edit leaves the source incomplete, every live dependent is invalidated.
+    changes. If the edit leaves the source incomplete, every live dependent is invalidated,
+    except one opened early whose seats from that group are still waiting.
 
     ``swiss_policy`` must match the one the real edit will use: on a Swiss phase whose later
     rounds are already paired, the policy decides what those rounds become, and therefore who
     ends up qualifying.
     """
-    src = find_phase(t, phase_id)
-    live_direct = [p for p in _referencing_phases(t, phase_id) if _is_live(p)]
-    if not live_direct:
+    if not any(_is_live(p) for p in referencing_phases(t, phase_id)):
         return []
-    if not all_brackets_complete(src):
-        return _live_downstream(t, [p.id for p in live_direct])
-
-    before = {p.id: _resolved_ids(t, p) for p in live_direct}
     new_t, _ = _apply_edit(
         t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, stats, game,
         swiss_policy,
     )
-    if not all_brackets_complete(find_phase(new_t, phase_id)):
-        return _live_downstream(t, [p.id for p in live_direct])
-
-    changed = [
-        pid for pid in before if before[pid] != _resolved_ids(new_t, find_phase(new_t, pid))
-    ]
-    return _live_downstream(t, changed)
+    return disturbed_phases(t, new_t, phase_id)
 
 
 def edit_phase_result(
@@ -240,21 +221,13 @@ def unwind_phase_result(
 ) -> tuple[Tournament, list[UnwindSignal]]:
     """Unwind a reported result in a phase, leaving it incomplete.
 
-    Refused while any dependent phase is live, because an unwind makes the source incomplete and
-    strands anything drafted from it. ``revert_phase`` those dependents first, or use
+    Refused while a dependent phase holds anyone from that group, because an unwind makes the
+    group incomplete and strands them. ``revert_phase`` those dependents first, or use
     :func:`edit_phase_result` when the corrected result does not change who advances.
 
     Unwinding in a Swiss phase whose later rounds are already paired requires ``swiss_policy``:
     those pairings came from the standings this result feeds.
     """
-    live = dependent_phases(t, phase_id, live_only=True)
-    if live:
-        blocked = dependent_phases(t, phase_id, transitive=True, live_only=True)
-        raise BracketStateError(
-            f"Cannot unwind a result in phase {phase_id!r} while dependent phase(s) {blocked} "
-            "are live. revert_phase them first, or use edit_phase_result if the corrected "
-            "result does not change who advances."
-        )
     new_t = copy.deepcopy(t)
     phase = find_phase(new_t, phase_id)
     if group >= len(phase.brackets):
@@ -267,6 +240,12 @@ def unwind_phase_result(
     else:
         guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
         phase.brackets[group], signals = unwind_result(bracket, match_id, audit=audit)
+    if blocked := disturbed_phases(t, new_t, phase_id):
+        raise BracketStateError(
+            f"Cannot unwind a result in phase {phase_id!r} while dependent phase(s) {blocked} "
+            "are live. revert_phase them first, or use edit_phase_result if the corrected "
+            "result does not change who advances."
+        )
     record(new_t, "unwind_phase_result", target=phase_id,
            data={"group": group, "match_id": match_id}, audit=audit)
     return new_t, signals
@@ -316,9 +295,9 @@ def withdrawal_changes_advancement(t: Tournament, participant_id: Any) -> list[s
     Being *in* one is the only way, which is worth arguing rather than asserting, because the
     obvious worry does not survive contact: ``FORFEIT_REMAINING`` hands every remaining opponent a
     free win, so surely it can reorder the table a downstream phase drew from and invalidate a
-    bracket that never held the departing team? It cannot. ``draft_phase`` refuses until every
-    source phase is *complete*, and a complete phase has no unplayed matches — so by the time a
-    dependent is live, a withdrawal has nothing left to forfeit there and can only change who is a
+    bracket that never held the departing team? It cannot. A seat is only filled from a group that
+    is *complete*, and a complete group has no unplayed matches — so by the time a dependent holds
+    anyone from it, a withdrawal has nothing left to forfeit there and can only change who is a
     member. Hence no before/after re-resolve here, unlike :func:`edit_changes_advancement`, where
     an edit really can move a complete source's ranks.
 

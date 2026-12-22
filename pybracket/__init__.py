@@ -15,6 +15,7 @@ from .advancement import (
     get_winner,
     is_complete,
     report_choice,
+    report_double_forfeit,
     report_draw,
     report_game,
     report_result,
@@ -27,6 +28,7 @@ from .changes import BracketChanges, TournamentChanges, bracket_changes, tournam
 from .ending import end_bracket, ending_options, find_no_shows, resume_bracket
 from .errors import (
     BracketStateError,
+    CutoffTieError,
     InvalidResultError,
     InvariantError,
     MatchNotFoundError,
@@ -74,6 +76,7 @@ from .models import (
     BracketState,
     ByeCredit,
     CrossDivision,
+    CutoffTie,
     Event,
     Game,
     Match,
@@ -92,6 +95,7 @@ from .models import (
     SlotRef,
     Standing,
     SwissEditPolicy,
+    TiePolicy,
     Tournament,
     WithdrawalPolicy,
     players,
@@ -101,6 +105,7 @@ from .operations import (
     publish_bracket,
     rename_participant,
     reseed,
+    set_tiebreakers,
     with_participants,
 )
 from .play import play_out
@@ -113,6 +118,7 @@ from .seeding import (
     complete_bye_rounds,
 )
 from .series import set_best_of
+from .tiebreak import cancel_tiebreak, play_tiebreak
 from .tiebreakers import (
     AccumulatedTiebreaker,
     BuchholzTiebreaker,
@@ -129,12 +135,17 @@ from .tiebreakers import (
 from .tournament import (
     advance_phase,
     all_of,
+    best_of_place,
+    break_tie,
+    cutoff_ties,
     dependent_phases,
     draft_phase,
     edit_changes_advancement,
     edit_phase_result,
     end_phase,
     end_tournament,
+    enter_participant,
+    fill_phase,
     generate_tournament,
     is_phase_draftable,
     phase_is_complete,
@@ -146,6 +157,7 @@ from .tournament import (
     resume_phase,
     resume_tournament,
     revert_phase,
+    set_phase_tiebreakers,
     top,
     top_of_each_group,
     tournament_placements,
@@ -197,6 +209,7 @@ __all__ = [
     "SwissEditPolicy",
     "WithdrawalPolicy",
     "SettlePolicy",
+    "TiePolicy",
     "Participant",
     "players",
     "Placement",
@@ -224,11 +237,17 @@ __all__ = [
     "PhaseSpec",
     "Qualification",
     "SlotRef",
+    "CutoffTie",
     "Ranked",
     "ALL_PLACES",
     "EACH_GROUP",
     "generate_tournament",
     "draft_phase",
+    "fill_phase",
+    "cutoff_ties",
+    "break_tie",
+    "set_phase_tiebreakers",
+    "enter_participant",
     "preview_phase",
     "publish_phase",
     "revert_phase",
@@ -246,6 +265,7 @@ __all__ = [
     "top_of_each_group",
     "places",
     "place",
+    "best_of_place",
     # Byes
     "allowable_bye_options",
     "complete_bye_rounds",
@@ -257,6 +277,7 @@ __all__ = [
     "MatchResult",
     "report_game",
     "report_draw",
+    "report_double_forfeit",
     "report_choice",
     "unwind_result",
     "unwind_game",
@@ -304,6 +325,9 @@ __all__ = [
     "add_participant",
     "publish_bracket",
     "rename_participant",
+    "set_tiebreakers",
+    "play_tiebreak",
+    "cancel_tiebreak",
     "reseed",
     "set_best_of",
     # League transforms
@@ -351,6 +375,7 @@ __all__ = [
     # Errors
     "PybracketError",
     "BracketStateError",
+    "CutoffTieError",
     "MatchNotFoundError",
     "ParticipantNotFoundError",
     "InvalidResultError",

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import copy
 from collections import deque
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..errors import (
@@ -25,6 +25,7 @@ from ..models.enums import (
 )
 from ..models.game import Game
 from ..models.match import Match
+from ..models.participant import Participant
 from ..models.points import PointsSystem
 from ..models.series import as_label, plan_after, series_for, series_over
 from .queries import get_match, get_ready_matches, grand_final_matches, is_complete
@@ -36,6 +37,7 @@ __all__ = [
     "report_results",
     "report_game",
     "report_draw",
+    "report_double_forfeit",
     "report_choice",
     "unwind_result",
     "unwind_game",
@@ -47,10 +49,17 @@ __all__ = [
     "compute_occupant_counts",
     "settle_initial",
     "open_for_play",
+    "fill_seats",
+    "CONCEDED",
+    "concede_ready",
     "draws_allowed",
     "REAL_RESULTS",
     "PLAYED_RESULTS",
 ]
+
+CONCEDED = "conceded"
+"""Metadata key on a match forfeited because a withdrawn player reached it, not by a report."""
+
 
 @dataclass
 class UnwindSignal:
@@ -70,14 +79,15 @@ def _index(bracket: Bracket) -> dict[int, Match]:
     return {m.id: m for m in bracket.matches}
 
 
-def compute_occupant_counts(bracket: Bracket) -> dict[int, int]:
+def compute_occupant_counts(bracket: Bracket, *, as_built: bool = False) -> dict[int, int]:
     """How many real participants will ever occupy each match (0, 1, or 2).
 
     A count of 1 means the match is a bye (its lone participant auto-advances); 0 means a
     phantom slot that exists only to keep the bracket a clean power of two.
 
-    Counts follow from the structure and the players seated at generation, so reporting or
-    unwinding results never changes them: an operation computes them once.
+    Counts follow from the structure and the players seated at generation, so an operation
+    computes them once. Only a double forfeit changes them, because nobody comes out of it
+    (``as_built`` leaves that out).
     """
     matches = _index(bracket)
     feeders = dict.fromkeys(matches, 0)
@@ -98,6 +108,8 @@ def compute_occupant_counts(bracket: Bracket) -> dict[int, int]:
         mid = ready.pop()
         m = matches[mid]
         count = counts[mid] = min(2, counts[mid])
+        if m.advancement_type is AdvancementType.DOUBLE_FORFEIT and not as_built:
+            count = 0
         # A winner comes from any occupied match; a loser only from a real, two-player one.
         for target, delivers in ((m.next_winner_match_id, count >= 1),
                                  (m.next_loser_match_id, count >= 2)):
@@ -165,19 +177,28 @@ def _resolve_byes_forward(
     return reached
 
 
-def _refresh_status(m: Match, counts: dict[int, int]) -> None:
+def _awaiting(bracket: Bracket) -> Collection[Any]:
+    """Placeholders for players who haven't qualified yet (see ``draft_phase(early=True)``)."""
+    ids: list[Any] = bracket.config.get("awaiting", [])
+    return ids
+
+
+def _refresh_status(m: Match, counts: dict[int, int], awaiting: Collection[Any]) -> None:
     """Set an open match READY or PENDING from its slots; leave a settled one alone."""
     if m.status is not MatchStatus.PENDING and m.status is not MatchStatus.READY:
         return
     if m.is_grand_final_reset:
         return
     playable = _filled_count(m) == 2 and counts[m.id] >= 2
+    if awaiting and (m.participant1_id in awaiting or m.participant2_id in awaiting):
+        playable = False
     m.status = MatchStatus.READY if playable else MatchStatus.PENDING
 
 
 def recompute_statuses(bracket: Bracket, counts: dict[int, int]) -> None:
+    awaiting = _awaiting(bracket)
     for m in bracket.matches:
-        _refresh_status(m, counts)
+        _refresh_status(m, counts, awaiting)
     _refresh_state(bracket)
 
 
@@ -207,6 +228,48 @@ def open_for_play(bracket: Bracket) -> None:
     bracket.state = BracketState.PUBLISHED
     settle_initial(bracket)
     _apply_format_hooks(bracket)
+    concede_ready(bracket)
+
+
+def concede_ready(bracket: Bracket) -> None:
+    """Forfeit every match that is ready but has a withdrawn player in it (in place)."""
+    if bracket.format in STANDINGS_FORMATS or not any(p.withdrawn for p in bracket.participants):
+        return
+    edit = Edit(bracket)
+    edit.arrive([m.id for m in bracket.matches])
+    edit.finish()
+
+
+def fill_seats(
+    bracket: Bracket, arrived: dict[Any, Participant], *, audit: Audit | None = None
+) -> None:
+    """Swap placeholders for the players who earned their seats (in place)."""
+    if not arrived:
+        return
+    ids = {uid: p.id for uid, p in arrived.items()}
+    for i, p in enumerate(bracket.participants):
+        if p.id in arrived:
+            real = arrived[p.id]
+            bracket.participants[i] = replace(real, seed=p.seed, stats=dict(real.stats))
+    for m in bracket.matches:
+        m.participant1_id = ids.get(m.participant1_id, m.participant1_id)
+        m.participant2_id = ids.get(m.participant2_id, m.participant2_id)
+        m.winner_id = ids.get(m.winner_id, m.winner_id)  # a bye they already had
+        for key in ("home_id", "away_id"):
+            if m.metadata.get(key) in ids:
+                m.metadata[key] = ids[m.metadata[key]]
+    if divisions := bracket.config.get("divisions"):
+        bracket.config["divisions"] = [[ids.get(pid, pid) for pid in d] for d in divisions]
+    left = [uid for uid in bracket.config["awaiting"] if uid not in ids]
+    if left:
+        bracket.config["awaiting"] = left
+    else:
+        del bracket.config["awaiting"]
+    settle_initial(bracket)
+    if bracket.state is not BracketState.DRAFT:
+        concede_ready(bracket)
+    record(bracket, "fill_seats", data={"seated": [[uid, pid] for uid, pid in ids.items()]},
+           audit=audit)
 
 
 def _has_format_hooks(bracket: Bracket) -> bool:
@@ -250,21 +313,25 @@ def _require_not_draft(bracket: Bracket) -> None:
         raise BracketStateError("Start the tournament before reporting results.")
 
 
-def guard_ended(bracket: Bracket) -> None:
+def guard_ended(bracket: Bracket, match_id: int | None = None) -> None:
     """Refuse to play on, or change an outcome, in a bracket that was ended early.
 
-    The matches it left open are closed, so there is nothing for a new outcome to flow into.
+    The matches it left open are closed, so there is nothing for a new outcome to flow into. A
+    tiebreak match feeds nothing, and can be added after the end, so it is let through.
     """
     if "ended" in bracket.config:
+        m = None if match_id is None else get_match(bracket, match_id)
+        if m is not None and m.tiebreak_set is not None:
+            return
         raise BracketStateError(
             "This bracket was ended early. Call resume_bracket() first (resume_phase() for a "
             "tournament's bracket), then end it again."
         )
 
 
-def _require_live(bracket: Bracket) -> None:
+def _require_live(bracket: Bracket, match_id: int | None = None) -> None:
     _require_not_draft(bracket)
-    guard_ended(bracket)
+    guard_ended(bracket, match_id)
 
 
 def _loser_bracket_final(matches: dict[int, Match]) -> Match | None:
@@ -290,6 +357,10 @@ class Edit:
         self.matches = _index(b)
         self.counts = compute_occupant_counts(b)
         self.draws = draws_allowed(b)
+        self.awaiting = _awaiting(b)
+        # In an elimination, whoever has withdrawn forfeits each match they turn up in.
+        table = b.format in STANDINGS_FORMATS
+        self.gone = set() if table else {p.id for p in b.participants if p.withdrawn}
 
     def match(self, match_id: int) -> Match:
         m = self.matches.get(match_id)
@@ -297,13 +368,33 @@ class Edit:
             raise _no_match(self.b, match_id)
         return m
 
-    def _settle(self, reached: list[int]) -> None:
-        for mid in _resolve_byes_forward(self.b, self.counts, self.matches, reached):
-            _refresh_status(self.matches[mid], self.counts)
+    def arrive(self, match_ids: Iterable[int]) -> None:
+        """Forfeit any of these matches that a withdrawn player has reached."""
+        for mid in match_ids if self.gone else ():
+            m = self.matches[mid]
+            here = [p for p in (m.participant1_id, m.participant2_id) if p not in self.gone]
+            if m.status is not MatchStatus.READY or len(here) == 2:
+                continue
+            m.metadata = {**m.metadata, CONCEDED: True}
+            if here:
+                self.decide(m, here[0], _loser_to(m, here[0]), AdvancementType.FORFEIT)
+            else:
+                self.forfeit_both(m)
+
+    def _settle(self, start: list[int]) -> list[int]:
+        """Pass byes on from these matches and refresh every one reached, which are returned."""
+        reached = _resolve_byes_forward(self.b, self.counts, self.matches, start)
+        for mid in reached:
+            m = self.matches[mid]
+            _refresh_status(m, self.counts, self.awaiting)
+            if m.status is MatchStatus.BYE and m.bracket_side is BracketSide.GRAND_FINAL:
+                self._settle_reset(m)  # nobody came through the other side to play
         if _has_format_hooks(self.b):
             # An opponent choice opens or closes with each result, and seats players itself.
             self.finish()
             self.counts = compute_occupant_counts(self.b)
+            reached = [m.id for m in self.b.matches]
+        return reached
 
     def finish(self) -> Bracket:
         recompute_statuses(self.b, self.counts)
@@ -352,7 +443,35 @@ class Edit:
                 reached.append(target_id)
         if m.bracket_side is BracketSide.GRAND_FINAL and m.round_number == 1:
             self._settle_reset(m)
-        self._settle(reached)
+            _, reset = grand_final_matches(self.b)
+            if reset is not None:
+                reached.append(reset.id)
+        self.arrive(self._settle(reached))
+
+    def seat(self, match_id: int, participant_id: Any) -> list[UnwindSignal]:
+        """Put a newcomer in a bye's empty slot. The signals name play that would be lost by it."""
+        _place(self.matches[match_id], participant_id)
+        return self.reopen(match_id, seated=True)
+
+    def forfeit_both(self, m: Match) -> None:
+        """Mark an already-validated match lost by both sides. Nobody comes out of it, so in an
+        elimination whoever they would have met has a bye."""
+        m.winner_id = None
+        m.loser_id = None
+        m.advancement_type = AdvancementType.DOUBLE_FORFEIT
+        m.status = MatchStatus.COMPLETED
+        if m.bracket_side is BracketSide.GRAND_FINAL and m.round_number == 1:
+            self._settle_reset(m)
+        self.counts = compute_occupant_counts(self.b)
+        self.arrive(self._settle([] if self.b.format in STANDINGS_FORMATS else list(self.matches)))
+
+    def report_double_forfeit(self, match_id: int, metadata: dict[str, Any] | None = None) -> Match:
+        """Validate and record a match neither side turned up for. Games already logged stay."""
+        m = self.match(match_id)
+        _require_playable(m, self.matches)
+        _attach(m, metadata, None)
+        self.forfeit_both(m)
+        return m
 
     def _settle_reset(self, first_set: Match) -> None:
         """The first grand-final set is decided: open the reset match, or close it."""
@@ -362,7 +481,8 @@ class Edit:
         lb_final = _loser_bracket_final(self.matches)
         lb_winner = lb_final.winner_id if lb_final is not None else None
         reset_enabled = bool(self.b.config.get("grand_final_reset", True))
-        if reset_enabled and lb_winner is not None and first_set.winner_id == lb_winner:
+        played = first_set.loser_id is not None  # not a bye: there was somebody to beat
+        if reset_enabled and played and lb_winner is not None and first_set.winner_id == lb_winner:
             # The loser-bracket finalist took the first set: play the reset.
             reset.participant1_id = first_set.participant1_id
             reset.participant2_id = first_set.participant2_id
@@ -460,6 +580,8 @@ class Edit:
                 "config['draws_allowed']=True on a standings-format bracket."
             )
         m = self.match(match_id)
+        if m.tiebreak_set is not None:
+            raise InvalidResultError(f"Match {match_id} is a tiebreak, so somebody has to win it.")
         _require_playable(m, self.matches)
         _require_no_game_log(m)
         if m.participant1_id is None or m.participant2_id is None:
@@ -476,9 +598,26 @@ class Edit:
         m.status = MatchStatus.COMPLETED
         self._settle([])
 
-    def reopen(self, match_id: int) -> list[UnwindSignal]:
-        """Reverse a decided match and everything resolved from it, leaving its own game log."""
+    def reopen(self, match_id: int, *, seated: bool = False) -> list[UnwindSignal]:
+        """Reverse a decided match and everything resolved from it, leaving its own game log.
+
+        ``seated`` says somebody was just put in it, so it now sends on more players than before.
+        """
+        double = AdvancementType.DOUBLE_FORFEIT
+        recount = seated or any(m.advancement_type is double for m in self.b.matches)
         signals, visited = _unwind_match_cascade(self.b, match_id, self.matches)
+        while recount:
+            # A match that had been a bye for want of an opponent will get one after all.
+            before, self.counts = self.counts, compute_occupant_counts(self.b)
+            fuller = [
+                m.id for m in self.b.matches
+                if m.status is MatchStatus.BYE and self.counts[m.id] > before[m.id]
+            ]
+            recount = bool(fuller)
+            for mid in fuller:
+                more, also = _unwind_match_cascade(self.b, mid, self.matches)
+                signals += more
+                visited |= also
         touched = set(visited)
         for mid in visited:
             m = self.matches[mid]
@@ -487,7 +626,7 @@ class Edit:
             )
         # Re-resolve byes that may have been cleared, then the statuses that depended on them.
         for mid in touched:
-            _refresh_status(self.matches[mid], self.counts)
+            _refresh_status(self.matches[mid], self.counts, self.awaiting)
         self._settle(list(visited))
         return signals
 
@@ -516,13 +655,19 @@ class Edit:
             raise BracketStateError(f"Match {match_id} has no reported result to edit.")
         if winner_id is not None:
             _loser_to(m, winner_id)
-        changed = winner_id != m.winner_id
+        both_out = advancement_type is not None and (
+            AdvancementType.coerce(advancement_type) is AdvancementType.DOUBLE_FORFEIT
+        )
+        if both_out and winner_id is not None:
+            raise InvalidResultError("A double forfeit has no winner, so pass winner_id=None.")
+        was_both_out = m.advancement_type is AdvancementType.DOUBLE_FORFEIT
+        changed = winner_id != m.winner_id or both_out != was_both_out
         if m.games and (changed or stats is not None or advancement_type is not None):
             raise InvalidResultError(
                 f"Match {match_id} was reported game by game; correct the game with edit_game()."
             )
         if not changed:
-            if advancement_type is not None:
+            if advancement_type is not None and not both_out:
                 kind = AdvancementType.coerce(advancement_type)
                 if winner_id is None or kind not in REAL_RESULTS:
                     raise InvalidResultError(
@@ -531,10 +676,12 @@ class Edit:
                 m.advancement_type = kind
             _attach(m, metadata, stats)
             return []
-        guard_ended(self.b)
+        guard_ended(self.b, match_id)
         guard_stale_swiss(self.b, match_id)
         signals = self.unwind(match_id)
-        if winner_id is None:
+        if both_out:
+            self.report_double_forfeit(match_id, metadata)
+        elif winner_id is None:
             self.report_draw(match_id, metadata, stats)
         else:
             self.report(
@@ -581,18 +728,18 @@ class Edit:
             drop_games(self.b, m, keep)
 
         if m.status is not MatchStatus.COMPLETED:
-            guard_ended(self.b)
+            guard_ended(self.b, match_id)
             self._settle_series(m)
             return signals
         ahead, over = _leader(m), series_over(m, self.draws)
         if ended_early and not over:
             # It still stops where it stopped. It follows the score, unless it was given to
             # someone other than the leader: a ruling the score doesn't undo.
-            if ahead == led or m.winner_id != led:
+            if ahead == led or m.winner_id != led or m.advancement_type is AdvancementType.DOUBLE_FORFEIT:
                 return signals
         elif over and ahead == m.winner_id:
             return signals
-        guard_ended(self.b)
+        guard_ended(self.b, match_id)
         guard_stale_swiss(self.b, match_id, _SWISS_GAME_REMEDY)
         kind = m.advancement_type
         signals += [s for s in self.reopen(match_id) if s.match_id != match_id]
@@ -744,7 +891,7 @@ def report_result_unrecorded(
     there would claim an act nobody performed and bury the policy that did the interesting damage.
     Same split as ``unwind_result_unguarded``, for the same reason.
     """
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     edit = Edit(copy.deepcopy(bracket))
     edit.report(match_id, winner_id, advancement_type, metadata, stats)
     return edit.finish()
@@ -795,9 +942,10 @@ def report_results(bracket: Bracket, results: Iterable[MatchResult]) -> Bracket:
     played, or simulating one. A later result may be for a match an earlier one made ready. If any
     result is refused the call raises, and none of them are applied.
     """
-    _require_live(bracket)
+    _require_not_draft(bracket)
     edit = Edit(copy.deepcopy(bracket))
     for r in results:
+        guard_ended(edit.b, r.match_id)
         m = edit.report(r.match_id, r.winner_id, r.advancement_type, r.metadata, r.stats)
         record_result(edit.b, m, r.audit)
     return edit.finish()
@@ -843,7 +991,7 @@ def report_game(
     it is marked off, the rest keep their order, and a mode with no game left raises. The deciding
     game of a level ``play_all`` series has no planned mode, so any is accepted.
     """
-    _require_live(bracket)
+    _require_live(bracket, match_id)
 
     edit = Edit(copy.deepcopy(bracket))
     m = edit.match(match_id)
@@ -959,7 +1107,7 @@ def end_series(
     :func:`resume_series` undoes it. A series with no games yet has nothing to settle it on: use
     ``report_result``.
     """
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     edit = Edit(copy.deepcopy(bracket))
     m = edit.end_series(match_id, winner_id, advancement_type, metadata)
     b = edit.finish()
@@ -986,7 +1134,7 @@ def resume_series(
 
     Later matches played on the strength of it are cleared, each with a signal.
     """
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     edit = Edit(copy.deepcopy(bracket))
     if not _ended_early(edit.match(match_id), edit.draws):
         raise BracketStateError(f"Match {match_id} was not ended early, so it can't be resumed.")
@@ -1039,11 +1187,32 @@ def report_draw(
     or ``config["draws_allowed"]``). Nobody advances on a draw, so the match simply completes;
     both participants gain a draw in the standings.
     """
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     edit = Edit(copy.deepcopy(bracket))
     edit.report_draw(match_id, metadata, stats)
     b = edit.finish()
     record(b, "report_draw", target=match_id, audit=audit)
+    return b
+
+
+def report_double_forfeit(
+    bracket: Bracket,
+    match_id: int,
+    *,
+    metadata: dict[str, Any] | None = None,
+    audit: Audit | None = None,
+) -> Bracket:
+    """Report that neither side turned up, returning a new bracket.
+
+    In a table it is a loss for both. In an elimination both are out, even from the winners side
+    of a double elimination, and whoever they would have met next has a bye. ``unwind_result`` and
+    ``edit_result`` correct it like any other result.
+    """
+    _require_live(bracket, match_id)
+    edit = Edit(copy.deepcopy(bracket))
+    edit.report_double_forfeit(match_id, metadata)
+    b = edit.finish()
+    record(b, "report_double_forfeit", target=match_id, audit=audit)
     return b
 
 
@@ -1072,6 +1241,7 @@ def report_choice(
         )
 
     resolve_choice(b, m, chosen_opponent_id)
+    concede_ready(b)
     record_choice(b, m, chosen_opponent_id, audit)
     return b
 
@@ -1206,7 +1376,7 @@ def _unwind_match_cascade(
         ):
             reset.status = MatchStatus.PENDING
 
-        if cur.advancement_type in REAL_RESULTS or cur.advancement_type is AdvancementType.DRAW:
+        if cur.advancement_type in PLAYED_RESULTS:
             # The entry match's games are the caller's to keep or drop, so to report as well.
             lost = tuple(cur.games) if cur.id != entry_id else ()
             signals.append(UnwindSignal(cur.id, dict(cur.metadata), lost))
@@ -1215,6 +1385,8 @@ def _unwind_match_cascade(
         cur.winner_id = None
         cur.loser_id = None
         cur.advancement_type = None
+        if CONCEDED in cur.metadata:
+            cur.metadata = {k: v for k, v in cur.metadata.items() if k != CONCEDED}
         if cur.status in (MatchStatus.COMPLETED, MatchStatus.BYE):
             # Only a match that still holds both players is ready. This matters for the reset,
             # which recompute_statuses deliberately skips: a reset emptied by this cascade must
@@ -1272,7 +1444,7 @@ def unwind_result(
     Raises for a Swiss match with later rounds already paired: that correction needs a
     :class:`~pybracket.SwissEditPolicy`, so use ``unwind_swiss_result``/``edit_swiss_result``.
     """
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     guard_stale_swiss(bracket, match_id)
     b, signals = unwind_result_unguarded(bracket, match_id)
     # One event, not one per cleared match: the cascade is a consequence of a single decision by
@@ -1293,7 +1465,7 @@ def unwind_result_unguarded(
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """``unwind_result`` without the Swiss staleness guard (the Swiss edit path applies its own
     policy to the later rounds afterwards)."""
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     edit = Edit(copy.deepcopy(bracket))
     signals = edit.unwind(match_id)
     return edit.finish(), signals
@@ -1315,7 +1487,7 @@ def unwind_game(
     reason ``unwind_result`` does when later rounds are already paired; use
     ``unwind_swiss_game``. A mid-series pop decides nothing and is always allowed.
     """
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     b, signals = unwind_game_unguarded(bracket, match_id, guard_swiss=True)
     record(
         b,
@@ -1332,7 +1504,7 @@ def unwind_game_unguarded(
     match_id: int,
     guard_swiss: bool = False,
 ) -> tuple[Bracket, list[UnwindSignal]]:
-    _require_live(bracket)
+    _require_live(bracket, match_id)
     b = copy.deepcopy(bracket)
     m = _require_match(b, match_id)
     if not m.games:

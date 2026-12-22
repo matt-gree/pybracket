@@ -13,6 +13,7 @@ from collections.abc import Callable
 from difflib import get_close_matches
 from typing import Any
 
+from ..advancement.engine import settle_initial
 from ..errors import ReseedError, ValidationError
 from ..models.audit import Audit
 from ..models.bracket import Bracket
@@ -194,6 +195,10 @@ def rebuild(bracket: Bracket, participants: list[Participant], **overrides: Any)
     arguments.update(overrides)
     new = _call(bracket.format, participants, state=bracket.state, **arguments)
 
+    ids = {p.id for p in participants}
+    if awaiting := [uid for uid in bracket.config.get("awaiting", ()) if uid in ids]:
+        new.config["awaiting"] = awaiting
+        settle_initial(new)
     if "best_of" not in overrides:
         carry_series(new, bracket)
     return new

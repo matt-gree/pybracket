@@ -13,6 +13,14 @@ from pybracket.seeding.pool_seeding import (
 from tests.helpers import make_participants
 
 
+def _repair(slots: list, ranked_by_pool: list) -> None:
+    repair_first_round(
+        slots,
+        {p.id: i for i, pool in enumerate(ranked_by_pool) for p in pool},
+        {p.id: rank for pool in ranked_by_pool for rank, p in enumerate(pool)},
+    )
+
+
 @pytest.mark.parametrize(
     "n,pools,expected",
     [
@@ -62,7 +70,7 @@ def test_repair_first_round_breaks_up_same_pool_collision() -> None:
     ranked_by_pool = [[p[0], p[1]], [p[2], p[3]], [p[4], p[5]]]
     pool_of = {part.id: i for i, pool in enumerate(ranked_by_pool) for part in pool}
     slots = [p[0], p[1], p[2], p[4], p[3], p[5]]  # match (p0, p1) is a pool-0 collision
-    repair_first_round(slots, ranked_by_pool)
+    _repair(slots, ranked_by_pool)
     for i in range(0, len(slots), 2):
         a, b = slots[i], slots[i + 1]
         if a is not None and b is not None:
@@ -98,7 +106,7 @@ def test_repair_first_round_fixes_a_two_pool_field() -> None:
     p = make_participants(4)
     ranked_by_pool = [[p[0], p[1]], [p[2], p[3]]]
     slots = [p[0], p[1], p[2], p[3]]  # (A1,A2) and (B1,B2) — both collisions
-    repair_first_round(slots, ranked_by_pool)
+    _repair(slots, ranked_by_pool)
     _assert_no_same_pool(slots, ranked_by_pool)
     assert {s.id for s in slots if s is not None} == {part.id for part in p}
 
@@ -107,7 +115,7 @@ def test_repair_first_round_fixes_a_larger_two_pool_field() -> None:
     p = make_participants(8)
     ranked_by_pool = [p[:4], p[4:]]
     slots = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]  # all four matches same-pool
-    repair_first_round(slots, ranked_by_pool)
+    _repair(slots, ranked_by_pool)
     _assert_no_same_pool(slots, ranked_by_pool)
     assert {s.id for s in slots if s is not None} == {part.id for part in p}
 
@@ -126,7 +134,7 @@ def test_repair_first_round_handles_ragged_pools() -> None:
     p = make_participants(6)
     ranked_by_pool = [[p[0], p[1], p[2]], [p[3], p[4], p[5]]]
     slots = [p[0], p[1], p[2], None, p[3], p[4], p[5], None]
-    repair_first_round(slots, ranked_by_pool)
+    _repair(slots, ranked_by_pool)
     _assert_no_same_pool(slots, ranked_by_pool)
     assert {s.id for s in slots if s is not None} == {part.id for part in p}
 
@@ -135,7 +143,7 @@ def test_repair_first_round_leaves_a_clean_draw_alone() -> None:
     p = make_participants(4)
     ranked_by_pool = [[p[0], p[1]], [p[2], p[3]]]
     slots = [p[0], p[2], p[1], p[3]]  # already fully cross-pool
-    repair_first_round(slots, ranked_by_pool)
+    _repair(slots, ranked_by_pool)
     assert slots == [p[0], p[2], p[1], p[3]]
 
 

@@ -201,6 +201,18 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
     if roll < 0.08 and (logged := [m for m in played if m.games]):
         return pb.resume_series(b, rng.choice(logged).id)[0]
     roll = rng.random()
+    if roll < 0.06 and ready:
+        return pb.report_double_forfeit(b, rng.choice(ready).id)
+    if roll < 0.12 and b.format in _TABLES and pb.is_complete(b):
+        level: dict[int, list[int]] = {}
+        for s in pb.get_standings(b):
+            level.setdefault(s.rank, []).append(s.participant_id)
+        return pb.play_tiebreak(b, rng.choice(list(level.values())), best_of=rng.choice([1, 3]))
+    if roll < 0.13 and b.format in _TABLES:
+        return pb.cancel_tiebreak(b)
+    if roll < 0.16 and (gone := [p.id for p in b.participants if p.withdrawn]):
+        return pb.reinstate(b, rng.choice(gone))[0]
+    roll = rng.random()
     if b.format == "swiss" and not ready and not pb.is_complete(b):
         return pb.advance_swiss_round(b)
     if ready and roll < 0.45:
@@ -223,7 +235,8 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
     if played and roll < 0.80:
         m = rng.choice(played)
         winner = rng.choice([m.participant1_id, m.participant2_id, None])
-        return pb.edit_result(b, m.id, winner, metadata={"fixed": True})[0]
+        kind = None if winner else rng.choice([None, "double_forfeit"])
+        return pb.edit_result(b, m.id, winner, kind, metadata={"fixed": True})[0]
     if played and roll < 0.87:
         return pb.unwind_result(b, rng.choice(played).id)[0]
     if roll < 0.92:
@@ -234,7 +247,7 @@ def _step(b: Bracket, rng: random.Random) -> Bracket:
     if roll < 0.96 and len(active) > 3:
         policy = rng.choice(list(pb.WithdrawalPolicy))
         return pb.withdraw(b, rng.choice(active), policy)[0]
-    if b.format in ("round_robin", "league", "swiss") and len(b.participants) < 12:
+    if b.format != "gauntlet" and len(b.participants) < 12:
         fresh = max(p.id for p in b.participants) + 1
         return pb.add_participant(b, pb.Participant(fresh, fresh, f"Late {fresh}"))
     return b
@@ -284,7 +297,8 @@ def test_random_commands_keep_every_invariant(
         assert table == {row.match_id: row for row in pb.match_rows(new)}
         # However the modes were played, dropped and swapped, a match keeps the set it was given.
         for m in new.matches:
-            assert sorted(m.game_plan) == sorted(series.games if series else ())
+            planned = series.games if series and m.tiebreak_set is None else ()
+            assert sorted(m.game_plan) == sorted(planned)
         b = new
 
 

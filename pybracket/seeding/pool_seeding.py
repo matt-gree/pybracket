@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from ..models.participant import Participant
 from ..utils.math import next_power_of_2
@@ -47,17 +47,17 @@ def snake_pool_assignment(
 
 
 def qualifier_seed_order(
-    ranked_by_pool: list[list[Participant]],
+    ranked_by_pool: list[list[T]],
     advancement_count: int,
     snake_shuffle: bool,
-) -> list[Participant]:
+) -> list[T]:
     """Global elimination seed order for pool qualifiers (rank-major, pool winners first).
 
     Without the shuffle this is rank-major in pool order. With the shuffle, deeper rank
     bands rotate their pool order so that same-pool qualifiers tend toward opposite sides.
     """
     num_pools = len(ranked_by_pool)
-    order: list[Participant] = []
+    order: list[T] = []
     for rank in range(advancement_count):
         pool_indices = list(range(num_pools))
         if snake_shuffle and rank % 2 == 1:
@@ -86,22 +86,24 @@ def qualifier_slot_order(
     size = next_power_of_2(len(seed_order))
     slots: list[Participant | None] = seed_slots(seed_order, size)
     if snake_shuffle:
-        repair_first_round(slots, ranked_by_pool)
+        pool_of = {p.id: i for i, pool in enumerate(ranked_by_pool) for p in pool}
+        rank_of = {p.id: rank for pool in ranked_by_pool for rank, p in enumerate(pool)}
+        repair_first_round(slots, pool_of, rank_of)
     return slots
 
 
 def repair_first_round(
     slots: list[Participant | None],
-    ranked_by_pool: list[list[Participant]],
+    pool_of: dict[Any, Any],
+    rank_of: dict[Any, int],
 ) -> None:
     """Swap entrants (in place) so nobody opens against someone from their own pool.
 
     The weaker of the pair trades places with whoever finished nearest to them in another pool, so
     A1 v A2 and B1 v B2 become A1 v B2 and B1 v A2. A bye only changes hands between entrants who
-    finished in the same place. Where no such swap exists, the rematch stands.
+    finished in the same place. Where no such swap exists, the rematch stands. ``pool_of`` and
+    ``rank_of`` give each entrant's pool, and their place in it from 0, by id.
     """
-    pool_of = {p.id: i for i, pool in enumerate(ranked_by_pool) for p in pool}
-    rank_of = {p.id: rank for pool in ranked_by_pool for rank, p in enumerate(pool)}
 
     def same_pool(a: Participant | None, b: Participant | None) -> bool:
         return a is not None and b is not None and pool_of.get(a.id) == pool_of.get(b.id)

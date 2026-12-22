@@ -4,11 +4,11 @@ from itertools import groupby
 from typing import Any
 
 from ..models.bracket import Bracket
-from ..models.enums import STANDINGS_FORMATS, BracketSide, MatchStatus
+from ..models.enums import STANDINGS_FORMATS, AdvancementType, BracketSide, MatchStatus
 from ..models.match import Match
 from ..models.placement import Placement
 from ..naming.round_names import ordinal
-from .queries import get_winner
+from .queries import get_winner, is_complete
 
 __all__ = ["get_placements", "unsettled_matches", "still_in"]
 
@@ -21,6 +21,20 @@ _STAGE_OFFSET = {
 
 def _stage_value(m: Match) -> int:
     return _STAGE_OFFSET[m.bracket_side] + m.round_number
+
+
+def _both_out(bracket: Bracket) -> list[tuple[int, Any, int]]:
+    """Everyone who went out in a double forfeit, as ``(stage, participant id, match id)``.
+
+    From the winners side of a double elimination, both place where its loser would have landed.
+    """
+    by_id = {m.id: m for m in bracket.matches}
+    return [
+        (_stage_value(by_id.get(m.next_loser_match_id or 0, m)), pid, m.id)
+        for m in bracket.matches
+        if m.advancement_type is AdvancementType.DOUBLE_FORFEIT and not m.metadata.get("consolation")
+        for pid in _players(m)
+    ]
 
 
 def _add_eliminated(
@@ -87,6 +101,8 @@ def still_in(bracket: Bracket) -> list[Any]:
             reached[m.winner_id] = max(stage, reached.get(m.winner_id, 0))
         if m.loser_id is not None and m.next_loser_match_id in (None, *third_place):
             out.add(m.loser_id)
+        if m.advancement_type is AdvancementType.DOUBLE_FORFEIT:
+            out.update(_players(m))
     for m in unsettled_matches(bracket):
         for pid in _players(m):
             out.discard(pid)  # beaten in the first grand final, and waiting to play the second
@@ -148,14 +164,15 @@ def _truncated_de_placements(bracket: Bracket) -> list[Placement]:
     # Every non-survivor was eliminated by losing a losers-bracket match.
     survivor_set = set(survivors)
     losers = [
-        (m.round_number, m.loser_id, m.id)
+        (_stage_value(m), m.loser_id, m.id)
         for m in bracket.matches
         if m.bracket_side is BracketSide.LOSERS
         and m.status is MatchStatus.COMPLETED
         and m.loser_id is not None
         and m.loser_id not in survivor_set
     ]
-    _add_eliminated(placements, losers, survivors_n + 1, seed_of, bracket)
+    losers += _both_out(bracket)
+    _add_eliminated(placements, losers, len(survivors) + 1, seed_of, bracket)
     return placements
 
 
@@ -189,8 +206,9 @@ def _truncated_placements(bracket: Bracket) -> list[Placement]:
     ]
 
     # Losers ranked by the round they exited in (later round = better placement).
-    losers = [(m.round_number, m.loser_id, m.id) for m in played if m.loser_id is not None]
-    _add_eliminated(placements, losers, survivors_n + 1, seed_of, bracket)
+    losers = [(_stage_value(m), m.loser_id, m.id) for m in played if m.loser_id is not None]
+    losers += _both_out(bracket)
+    _add_eliminated(placements, losers, len(survivors) + 1, seed_of, bracket)
     return placements
 
 
@@ -247,7 +265,8 @@ def _elimination_placements(bracket: Bracket) -> list[Placement]:
     seed_of = {p.id: p.seed for p in bracket.participants}
     withdrawn = {p.id for p in bracket.participants if p.withdrawn}
     alive: list[Any] = []
-    below = 2  # the champion is first, decided yet or not
+    # The champion is first, decided yet or not. A final nobody turned up for leaves none.
+    below = 1 if champion_id is None and is_complete(bracket) else 2
     if "ended" in bracket.config:
         # A withdrawn player left waiting in a match went out there.
         for m in unsettled_matches(bracket):
@@ -257,8 +276,9 @@ def _elimination_placements(bracket: Bracket) -> list[Placement]:
         label = ordinal(first) if len(alive) == 1 else f"Top {first + len(alive) - 1}"
         placements += [Placement(pid, i, label, "") for i, pid in enumerate(alive, start=first)]
         below = len(placements) + 1
+    together = {pid: stage for stage, pid, _ in _both_out(bracket)}
     eliminated = [
-        (_stage_value(m), pid, m.id)
+        (together.get(pid, _stage_value(m)), pid, m.id)
         for pid, m in last_match.items()
         if pid != champion_id and pid not in alive
     ]

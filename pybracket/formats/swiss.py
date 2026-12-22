@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..advancement.engine import (
-    REAL_RESULTS,
+    PLAYED_RESULTS,
     UnwindSignal,
     drop_games,
     guard_ended,
@@ -489,7 +489,7 @@ def _max_round(bracket: Bracket) -> int:
 
 def _has_result(m: Match) -> bool:
     """A real, played outcome. A bye is structural — regenerating a round reassigns it."""
-    return m.advancement_type in REAL_RESULTS or m.advancement_type is AdvancementType.DRAW
+    return m.advancement_type in PLAYED_RESULTS
 
 
 def _require_swiss_match(bracket: Bracket, match_id: int) -> Match:

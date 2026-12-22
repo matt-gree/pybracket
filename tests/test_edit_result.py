@@ -237,7 +237,7 @@ class TestInATournament:
                                     tiebreakers=[pb.AccumulatedTiebreaker("runs", "diff")]),
             lambda a, b: a if ids[0] == a.id or (a.id, b.id) in beats else b,
         )
-        t = pb.advance_phase(pb.revert_phase(t, "cut"), "cut")
+        t = pb.advance_phase(pb.revert_phase(t, "cut"), "cut", ties="seed")
         m = next(m for m in t.phases[0].brackets[0].matches
                  if (m.winner_id, m.loser_id) == (ids[3], ids[1]))
         blowout = {"runs": {ids[3]: 50, ids[1]: 0}}

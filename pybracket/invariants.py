@@ -21,7 +21,6 @@ from .errors import InvariantError
 from .models.bracket import Bracket
 from .models.enums import (
     PLAYED_RESULTS,
-    REAL_RESULTS,
     STANDINGS_FORMATS,
     AdvancementType,
     BracketSide,
@@ -51,6 +50,13 @@ def bracket_violations(bracket: Bracket) -> list[str]:
         return out  # the rest index by id; duplicate ids would only produce noise
     by_id = {m.id: m for m in bracket.matches}
     known = {p.id for p in bracket.participants}
+    waiting = set(bracket.config.get("awaiting", ()))
+    if waiting - known:
+        out.append(f"{sorted(waiting - known)} are awaited but not in the bracket.")
+    for m in bracket.matches:
+        both = {m.participant1_id, m.participant2_id}
+        if waiting & both and m.status in (MatchStatus.READY, MatchStatus.COMPLETED):
+            out.append(f"Match {m.id}: {m.status.value} with a player who hasn't qualified yet.")
     withdrawn = {p.id for p in bracket.participants if p.withdrawn}
     _check_rounds(bracket, by_id, out)
     for m in bracket.matches:
@@ -108,9 +114,9 @@ def _check_match(
     if status is MatchStatus.COMPLETED:
         if adv not in PLAYED_RESULTS:
             out.append(f"Match {m.id}: COMPLETED but advancement_type is {adv}.")
-        elif adv is AdvancementType.DRAW:
+        elif adv in (AdvancementType.DRAW, AdvancementType.DOUBLE_FORFEIT):
             if m.winner_id is not None or m.loser_id is not None:
-                out.append(f"Match {m.id}: a draw has a winner or loser.")
+                out.append(f"Match {m.id}: a {adv.value} has a winner or loser.")
         else:
             if m.winner_id is None or m.winner_id not in slots:
                 out.append(f"Match {m.id}: winner {m.winner_id!r} is not in the match.")
@@ -257,8 +263,7 @@ def _check_one_match_per_round(bracket: Bracket, out: list[str]) -> None:
 
 def _check_state(bracket: Bracket, out: list[str]) -> None:
     if bracket.state is BracketState.DRAFT:
-        played = [m.id for m in bracket.matches if m.advancement_type in REAL_RESULTS]
-        played += [m.id for m in bracket.matches if m.advancement_type is AdvancementType.DRAW]
+        played = [m.id for m in bracket.matches if m.advancement_type in PLAYED_RESULTS]
         if played:
             out.append(f"A DRAFT bracket has results on matches {sorted(played)}.")
         return

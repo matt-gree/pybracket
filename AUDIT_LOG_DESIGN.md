@@ -158,7 +158,8 @@ would otherwise need arguing:
   "who created this bracket, when" is exactly the kind of question a log exists to answer.
 
 The operations: every `generate_*`, `report_result`, `report_game`, `report_draw`,
-`report_choice`,
+`report_choice`, `report_double_forfeit`, `play_tiebreak` / `cancel_tiebreak`, `set_tiebreakers`,
+`add_participant`, `fill_seats` (a phase's bracket, when `fill_phase` seats somebody),
 `edit_result`, `edit_game`, `end_series` / `resume_series`, `end_bracket` / `resume_bracket`,
 `unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
 `reseed`, `publish_bracket`, `set_best_of`, and the league transforms (`with_home_away`,
@@ -197,7 +198,8 @@ code will remind anyone.
 ## Multi-stage
 
 `Tournament` has its own `events` for phase-level operations (`draft_phase`, `publish_phase`,
-`revert_phase`, `preview_phase`, `edit_phase_result`, `unwind_phase_result`), since those are not
+`revert_phase`, `preview_phase`, `fill_phase`, `enter_participant`, `break_tie`,
+`set_phase_tiebreakers`, `edit_phase_result`, `unwind_phase_result`), since those are not
 any single bracket's doing. Per-bracket events stay on the phase's bracket.
 
 **Two logs, two granularities, and that is the point.** `edit_phase_result` records one

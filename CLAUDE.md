@@ -44,13 +44,16 @@ Roughly bottom-up:
   diff/count/avg over wins/games/draws/points/caller stats) then relational `HeadToHead`/
   `MiniLeague` as terminal cohort reorders.
 - **Multi-stage** (`pybracket/tournament/`) — chains phases of heterogeneous formats with
-  `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …). `wiring.py`: who
-  qualifies from where. `phases.py`: building, draft → publish. `corrections.py`: edits and
+  `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …). `wiring.py`: the
+  constructors. `qualifying.py`: which seat each finisher takes, ties at the cut. `phases.py`:
+  building, draft → publish, `fill_phase`. `ties.py`: settling ties. `entries.py`: late entry to a
+  phase. `corrections.py`: edits and
   withdrawals once a later phase may depend on them. `ending.py`: phases and events that stop
   early. `placements.py`: one ranking for the event.
 - **operations.py** — who is in a bracket: `reseed`, `with_participants` (reshape the field
-  pre-play, any format), `add_participant` (late entry: Swiss, round robin, league; the scheduling
-  is `formats/late_entry.py`), `rename_participant`, `publish_bracket`.
+  pre-play, any format), `add_participant` (late entry; a table's scheduling is
+  `formats/late_entry.py`, an elimination's takes an open bye), `set_tiebreakers`, `rename_participant`, `publish_bracket`.
+- **tiebreak.py** — `play_tiebreak` / `cancel_tiebreak`: extra matches that only order a tie.
 - **series.py** — `set_best_of`, and `carry_series`, which keeps it when a bracket is rebuilt.
 - **ending.py** — `end_bracket` / `resume_bracket`, for a bracket that won't be finished,
   and `SettlePolicy` for ranking an uneven table. `tiebreakers/standings.py` applies the policy.
@@ -157,6 +160,15 @@ for logic, do not modify.
   board back exactly, which only works if nothing moved in between. So every operation that plays on
   or changes an outcome calls `guard_ended` (engine.py), and a new one must too.
   `tests/test_ending.py` lists them.
+- **Seats never move.** A phase opened with `early=True` holds placeholders (negative ids, listed in
+  `config["awaiting"]`) that `fill_phase` swaps for players. Layout and seeding may depend on which
+  *place* a seat stands for, never on who holds it, or early and late builds would differ. A match
+  with a placeholder in it is never `READY`. See MULTISTAGE_DESIGN.md §18.
+- **`winner_id is None` on a completed match is a draw or a double forfeit.** Check
+  `advancement_type`. A double forfeit sends nobody on, so it changes the occupant counts that
+  decide byes: `Edit` recomputes them in `forfeit_both` and `reopen`, and so must anything new.
+- **Tiebreak matches (`Match.tiebreak_set`) count towards no total.** Code that adds up a table's
+  matches has to skip them.
 - **Errors carry a `code` and a `kind`** (`not_found`/`conflict`/`invalid`/`internal`). A new
   error class needs both, and a unique code; `tests/test_storage_contract.py` checks. The library
   never names an HTTP status.

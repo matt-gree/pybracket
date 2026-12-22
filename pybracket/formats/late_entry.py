@@ -29,7 +29,7 @@ from ..models.series import apply_series, series_for
 from ..naming.round_names import round_robin_round_name
 from .base import make_match
 
-__all__ = ["schedule_late_entrant"]
+__all__ = ["move_clashes", "schedule_late_entrant"]
 
 
 def schedule_late_entrant(
@@ -102,6 +102,44 @@ def schedule_late_entrant(
 
     _rebuild_rounds(b)
     return new_ids, joined
+
+
+def move_clashes(b: Bracket, restored: list[int]) -> list[int]:
+    """Give a restored match another round where one of its players has since been booked.
+
+    While somebody is away, a late entrant can be given their slot. If they come back, their match
+    goes to the first round nobody has played in where both players are free, or to a new one.
+    Returns the matches moved.
+    """
+    week_of = _round_key(b)
+    moved: list[int] = []
+    for m in [m for m in b.matches if m.id in set(restored)]:
+        pair = {m.participant1_id, m.participant2_id}
+        busy: dict[int, set[Any]] = {}
+        started: set[int] = set()
+        for other in b.matches:
+            if other is m or other.status is MatchStatus.NOT_NEEDED:
+                continue
+            r = week_of(other)
+            busy.setdefault(r, set()).update((other.participant1_id, other.participant2_id))
+            if other.advancement_type in (AdvancementType.RESULT, AdvancementType.DRAW) or (
+                other.games
+            ):
+                started.add(r)
+        if not pair & busy.get(week_of(m), set()):
+            continue
+        last = max(busy)
+        to = next(
+            (r for r in range(1, last + 1) if r not in started and not pair & busy.get(r, set())),
+            last + 1,
+        )
+        m.round_number = to
+        if "matchweek" in m.metadata:
+            m.metadata["matchweek"] = to
+        moved.append(m.id)
+    if moved:
+        _rebuild_rounds(b)
+    return moved
 
 
 def _is_rest(b: Bracket, m: Match) -> bool:

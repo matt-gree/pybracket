@@ -18,6 +18,7 @@ from ..models.placement import Placement
 from ..models.tournament import Phase, Tournament
 from ..naming.round_names import ordinal
 from ..tiebreakers.standings import get_standings
+from .qualifying import awaiting_ids
 from .wiring import all_brackets_complete, divisioned_league
 
 __all__ = ["tournament_placements"]
@@ -53,12 +54,13 @@ def tournament_placements(
         )
     seed_of = {p.id: p.seed for p in t.participants}
     placed: set[Any] = set()
+    nobody = {uid for phase in phases for uid in awaiting_ids(phase)}  # seats never filled
     out: list[Placement] = []
     final_phase = True
     for phase in phases:
         for tier in _tiers(phase):
             fresh = sorted(
-                (entry for entry in tier if entry[0] not in placed),
+                (entry for entry in tier if entry[0] not in placed and entry[0] not in nobody),
                 key=lambda entry: seed_of.get(entry[0], 0),
             )
             if not fresh:

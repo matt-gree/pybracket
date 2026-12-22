@@ -182,6 +182,13 @@ tiebreakers = [
 - **App-wide default:** `generate_tournament(..., tiebreakers=[...])` sets a default chain every
   phase inherits unless its `PhaseSpec` overrides it; a single bracket sets it in config as now.
 
+- **Changing it later:** `set_tiebreakers` (one bracket) and `set_phase_tiebreakers` (every group of
+  a phase) replace the chain at any point. They re-rank and change no result.
+- **Playing it off:** `play_tiebreak` adds matches between players the chain leaves level, marked
+  `metadata["tiebreak_set"]`. They are left out of every total and are applied last, set by set, each
+  separating only players still level after the one before. So nobody outside the tie moves, and a
+  later set can't lift its winner past somebody already ahead of them.
+
 ## 7. Re-derivation / correctness
 
 Because totals are accumulated from the games/matches (not stored on `Participant.stats`), every

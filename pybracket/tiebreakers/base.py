@@ -86,6 +86,12 @@ class StandingsContext:
             if adv is AdvancementType.DRAW:
                 self._ingest_draw(m, known)
                 continue
+            if adv is AdvancementType.DOUBLE_FORFEIT:
+                for pid in {m.participant1_id, m.participant2_id} & known:
+                    self.losses[pid] += 1
+                    self._bump_adv(pid, adv)
+                self._accumulate(m, known)
+                continue
             if adv not in REAL_RESULTS or adv is None:
                 continue
             winner, loser = m.winner_id, m.loser_id
