@@ -18,10 +18,10 @@ from ..naming.round_names import (
     losers_round_name,
     winners_round_name,
 )
-from ..seeding.algorithms import ORDERINGS
+from ..seeding.algorithms import CHALLONGE_DROPS, ORDERINGS, seed_slots
 from ..seeding.byes import complete_bye_rounds, expand_byes_to_slots
 from ..series import carry_series
-from ..utils.math import log2_int
+from ..utils.math import log2_int, next_power_of_2
 from ..utils.validation import validate_participants
 from .base import (
     Arrange,
@@ -45,34 +45,45 @@ __all__ = [
 # winners-bracket shapes whose losers-bracket drop pattern we don't model with confidence.
 MAX_DOUBLE_ELIM_BYE_LEVEL = 2
 
-# Ported from brackets-manager.js src/ordering.ts `defaultMinorOrdering` (MIT).
-# Index 0 is the major (first LB round) ordering; the rest are the minor-round orderings.
-DEFAULT_MINOR_ORDERING: dict[int, list[str]] = {
-    4: ["natural", "reverse"],
-    8: ["natural", "reverse", "natural"],
-    16: ["natural", "reverse_half_shift", "reverse", "natural"],
-    32: ["natural", "reverse", "half_shift", "natural", "natural"],
-    64: ["natural", "reverse", "half_shift", "reverse", "natural", "natural"],
-    128: ["natural", "reverse", "half_shift", "pair_flip", "pair_flip", "pair_flip", "natural"],
-}
-
 # A source describes where a losers-bracket slot's participant comes from.
 Source = tuple[str, int]  # ('winner' | 'loser', match_id)
 
+# Where winners bracket losers drop: "challonge", or one ordering per drop round, each a name from
+# ``ORDERINGS`` or the winners matches by number in the order their losers are wanted.
+Drops = str | list[str | list[int]]
 
-def _major_ordering(size: int) -> str:
-    table = DEFAULT_MINOR_ORDERING.get(size)
-    return table[0] if table else "natural"
+
+def _drop_orderings(drops: Drops | None, round_pair_count: int) -> list[str | list[int]]:
+    """How each drop round is ordered: the caller's choice, or Challonge's."""
+    if drops is None:
+        drops = "challonge"
+    if isinstance(drops, str):
+        if drops != "challonge":
+            raise ValidationError(
+                f"drops must be 'challonge' or a list with one ordering per round, got {drops!r}."
+            )
+        return [CHALLONGE_DROPS[i % len(CHALLONGE_DROPS)] for i in range(round_pair_count)]
+    counts = [2 ** (round_pair_count - 1 - i) for i in range(round_pair_count)]
+    if len(drops) not in (round_pair_count, round_pair_count - 1):
+        raise ValidationError(
+            f"drops needs {round_pair_count} orderings for this field, for rounds of {counts} "
+            f"matches (the last may be left out), got {len(drops)}."
+        )
+    for order, count in zip(drops, counts, strict=False):
+        if isinstance(order, str):
+            if order not in ORDERINGS:
+                raise ValidationError(f"{order!r} is not an ordering: use {', '.join(ORDERINGS)}.")
+        elif sorted(order) != list(range(1, count + 1)):
+            raise ValidationError(
+                f"drops: a round of {count} needs the numbers 1 to {count} once each, got {order!r}."
+            )
+    return [*drops, "natural"][:round_pair_count]
 
 
-def _minor_ordering(size: int, index: int, round_pair_count: int) -> str | None:
-    # The last minor round orders a single participant, so no ordering is needed.
-    if index == round_pair_count - 1:
-        return None
-    table = DEFAULT_MINOR_ORDERING.get(size)
-    if table and 1 + index < len(table):
-        return table[1 + index]
-    return "natural"
+def _in_order(items: list[Source], order: str | list[int]) -> list[Source]:
+    if isinstance(order, str):
+        return ORDERINGS[order](items) if len(items) > 1 else items
+    return [items[n - 1] for n in order]
 
 
 def build_double_elim(
@@ -83,6 +94,8 @@ def build_double_elim(
     config: dict[str, Any] | None = None,
     compact: bool = True,
     survivors: int | None = None,
+    drops: Drops | None = None,
+    losers_slots: list[Participant | None] | None = None,
 ) -> Bracket:
     """Build a double-elimination bracket from a pre-ordered slot list (length = power of 2).
 
@@ -96,6 +109,11 @@ def build_double_elim(
     leave exactly that many un-eliminated co-survivors, then stop with no champion crowned (no
     grand final). The valid cutoffs are the losers-bracket round boundaries — see
     :func:`double_elim_survivor_options`. Requires a full power-of-two field (no byes).
+
+    ``losers_slots`` seats players straight into the losers bracket, with ``None`` for an empty
+    slot. They play each other until half as many are left as started in winners, then meet the
+    first round's losers. With one slot per winners slot, that is the board a field of twice the
+    size would have after its first round. With more, they open with extra rounds.
     """
     size = len(ordered_slots)
     if survivors is not None:
@@ -129,13 +147,11 @@ def build_double_elim(
     ]
 
     # Fewer than three participants: no losers bracket / grand final is necessary.
-    if size <= 2:
+    if size <= 2 and losers_slots is None:
         bracket = _finalize(participants, matches, rounds, grand_final_reset, state, config)
         return _collapse_byes(bracket) if compact else bracket
 
-    def create_lb_round(
-        round_number: int, duels: list[tuple[Source, Source]]
-    ) -> list[int]:
+    def create_lb_round(round_number: int, duels: list[tuple[Source, Source]]) -> list[int]:
         ids: list[int] = []
         for src_a, src_b in duels:
             m = make_match(id_gen(), round_number, BracketSide.LOSERS)
@@ -150,45 +166,56 @@ def build_double_elim(
                     by_id[src_id].next_winner_match_id = m.id
         return ids
 
-    round_pair_count = num_wb_rounds - 1
-
-    # Initial LB duels: WB round-1 losers, ordered by the major method, paired up.
-    major_method = _major_ordering(size)
-    wb_r1_losers: list[Source] = [("loser", mid) for mid in wb_round_ids[0]]
-    ordered_losers = ORDERINGS[major_method](wb_r1_losers)
-    duels: list[tuple[Source, Source]] = [
-        (ordered_losers[i], ordered_losers[i + 1])
-        for i in range(0, len(ordered_losers), 2)
-    ]
-
     lb_round_ids: list[list[int]] = []
     lb_round_number = 1
     prev_ids: list[int] = []
-    losers_index = 1  # next WB round whose losers drop in
+    duels: list[tuple[Source, Source]] = []
+    if losers_slots is None:
+        # Initial LB duels: WB round-1 losers, neighbours paired up.
+        round_pair_count = num_wb_rounds - 1
+        losers_index = 1  # next WB round whose losers drop in
+        wb_r1_losers: list[Source] = [("loser", mid) for mid in wb_round_ids[0]]
+        duels = [(wb_r1_losers[i], wb_r1_losers[i + 1]) for i in range(0, len(wb_r1_losers), 2)]
+    else:
+        round_pair_count = num_wb_rounds
+        losers_index = 0
+        # Seat them, and play down to the size of the first round that losers drop into.
+        for j in range(0, len(losers_slots), 2):
+            pair = [p.id if p else None for p in losers_slots[j : j + 2]]
+            m = make_match(id_gen(), lb_round_number, BracketSide.LOSERS, *pair)
+            matches.append(m)
+            by_id[m.id] = m
+            prev_ids.append(m.id)
+        lb_round_ids.append(prev_ids)
+        lb_round_number += 1
+        while len(prev_ids) > size // 2:
+            duels = [
+                (("winner", prev_ids[j]), ("winner", prev_ids[j + 1]))
+                for j in range(0, len(prev_ids), 2)
+            ]
+            prev_ids = create_lb_round(lb_round_number, duels)
+            lb_round_ids.append(prev_ids)
+            lb_round_number += 1
+    minor_methods = _drop_orderings(drops, round_pair_count)
 
     for i in range(round_pair_count):
         match_count = 2 ** (round_pair_count - i - 1)
 
-        # --- Major round ---
-        if i == 0 and len(duels) == match_count:
-            major_duels = duels
-        else:
-            major_duels = [
-                (("winner", prev_ids[2 * j]), ("winner", prev_ids[2 * j + 1]))
-                for j in range(match_count)
-            ]
-        major_ids = create_lb_round(lb_round_number, major_duels)
-        lb_round_ids.append(major_ids)
-        lb_round_number += 1
-        prev_ids = major_ids
+        # --- Major round (already seated, for the first of a losers start) ---
+        if i or losers_slots is None:
+            if i:
+                duels = [
+                    (("winner", prev_ids[2 * j]), ("winner", prev_ids[2 * j + 1]))
+                    for j in range(match_count)
+                ]
+            prev_ids = create_lb_round(lb_round_number, duels)
+            lb_round_ids.append(prev_ids)
+            lb_round_number += 1
 
         # --- Minor round: WB losers of the next round drop in against major winners ---
-        minor_method = _minor_ordering(size, i, round_pair_count)
         wb_losers: list[Source] = [("loser", mid) for mid in wb_round_ids[losers_index]]
-        ordered_minor = ORDERINGS[minor_method](wb_losers) if minor_method else wb_losers
-        minor_duels = [
-            (ordered_minor[d], ("winner", prev_ids[d])) for d in range(match_count)
-        ]
+        ordered_minor = _in_order(wb_losers, minor_methods[i])
+        minor_duels = [(ordered_minor[d], ("winner", prev_ids[d])) for d in range(match_count)]
         minor_ids = create_lb_round(lb_round_number, minor_duels)
         lb_round_ids.append(minor_ids)
         lb_round_number += 1
@@ -427,6 +454,8 @@ def unfold_byes(bracket: Bracket) -> Bracket:
     them already (or never had any) is returned as it is.
     """
     now = {m.id: m for m in bracket.matches}
+    if bracket.config.get("losers_start"):
+        return bracket  # its first losers round was seated, so it can't be told from the results
     # The winners side is numbered first, so its final has the highest id of a full one.
     size = 1 + max(m.id for m in now.values() if m.bracket_side is BracketSide.WINNERS)
     if bracket.config.get("truncated_to") or size < 4 or set(range(1, size)) <= set(now):
@@ -434,9 +463,12 @@ def unfold_byes(bracket: Bracket) -> Bracket:
     by_id = {p.id: p for p in bracket.participants}
     slots = [None if pid is None else by_id[pid] for pid in _seats(now, size - 1, size)]
     full = build_double_elim(
-        slots, bracket.participants, compact=False,
+        slots,
+        bracket.participants,
+        compact=False,
         grand_final_reset=bool(bracket.config.get("grand_final_reset", True)),
         state=BracketState.PUBLISHED,
+        drops=bracket.config.get("drops"),
     )
     full.config, full.events, full.seq = bracket.config, bracket.events, bracket.seq
     replay = Edit(full)
@@ -454,7 +486,8 @@ def unfold_byes(bracket: Bracket) -> Bracket:
     for i, m in enumerate(full.matches):
         if m.id in now:
             full.matches[i] = replace(
-                now[m.id], round_number=m.round_number,
+                now[m.id],
+                round_number=m.round_number,
                 next_winner_match_id=m.next_winner_match_id,
                 next_loser_match_id=m.next_loser_match_id,
             )
@@ -487,10 +520,13 @@ def _seats(now: dict[int, Match], match_id: int, size: int) -> list[Any]:
     m = now[match_id]
     # Whoever did not get here by winning one of the matches below had a bye.
     arrived = {now[f].winner_id for f in feeders if f in now} - {None}
-    seated = iter([
-        pid for pid in (m.participant1_id, m.participant2_id)
-        if pid is not None and pid not in arrived
-    ])
+    seated = iter(
+        [
+            pid
+            for pid in (m.participant1_id, m.participant2_id)
+            if pid is not None and pid not in arrived
+        ]
+    )
     out: list[Any] = []
     for feeder in feeders:
         if feeder in now:
@@ -531,9 +567,22 @@ def generate_double_elim(
     compact: bool = True,
     audit: Audit | None = None,
     *,
+    losers_start: int = 0,
+    drops: Drops | None = None,
     state: BracketState | str = BracketState.PUBLISHED,
 ) -> Bracket:
     """Generate a double-elimination bracket with losers bracket and grand final.
+
+    ``losers_start`` puts that many of the lowest seeds in the losers bracket from the start, one
+    loss from going out: ``losers_start=8`` for sixteen qualifiers, the pools' top finishers in
+    winners and the rest in losers. Where they outnumber the places in the winners bracket, they
+    play extra rounds before anyone drops down to them.
+
+    ``drops`` chooses which losers bracket match each winners bracket loser drops into. The
+    default, ``"challonge"``, is Challonge's layout, which keeps rematches late. A list says it
+    round by round, starting with the first round whose losers meet players already in the
+    losers bracket: each entry is an ordering's name (``"reverse"``) or the winners matches
+    numbered from the top (``[2, 1, 4, 3]``), byes included.
 
     ``bye_rounds`` maps a seed number to the number of rounds that seed skips before its first
     winners-bracket match, exactly as in :func:`pybracket.generate_single_elim`. ``None`` keeps
@@ -557,6 +606,8 @@ def generate_double_elim(
         bye_rounds=bye_rounds,
         survivors=survivors,
         compact=compact,
+        losers_start=losers_start,
+        drops=drops,
         state=BracketState.coerce(state),
     )
     record(bracket, "generate_double_elim", audit=audit)
@@ -571,6 +622,8 @@ def seat_double_elim(
     bye_rounds: dict[int, int] | None = None,
     survivors: int | None = None,
     compact: bool = True,
+    losers_start: int = 0,
+    drops: Drops | None = None,
     state: BracketState = BracketState.PUBLISHED,
     arrange: Arrange | None = None,
 ) -> Bracket:
@@ -581,6 +634,14 @@ def seat_double_elim(
     validate_participants(participants)
     check_elim_options(protected_seeds, bye_rounds, survivors)
     ordered = sorted(participants, key=lambda p: p.seed)
+    losers_slots = None
+    if losers_start:
+        if bye_rounds is not None or survivors is not None:
+            raise ValidationError("losers_start cannot be combined with bye_rounds or survivors.")
+        ordered, starters = _split_field(ordered, losers_start)
+        losers_slots = _losers_slots(starters, next_power_of_2(len(ordered)))
+        if arrange is not None:
+            arrange(losers_slots)
     if bye_rounds is not None:
         slots, config = _slots_for_byes(ordered, bye_rounds)
     else:
@@ -588,6 +649,10 @@ def seat_double_elim(
         config = {"protected_seeds": protected_seeds}
     if not compact:
         config["compact"] = False  # so a rebuild (reseed, with_participants) keeps the layout
+    if losers_start:
+        config["losers_start"] = losers_start
+    if drops is not None:
+        config["drops"] = copy.deepcopy(drops)
     return build_double_elim(
         slots,
         participants,
@@ -596,7 +661,32 @@ def seat_double_elim(
         config=config,
         compact=compact,
         survivors=survivors,
+        drops=drops,
+        losers_slots=losers_slots,
     )
+
+
+def _split_field(
+    ordered: list[Participant], losers_start: int
+) -> tuple[list[Participant], list[Participant]]:
+    """Who starts in the winners bracket, and who in the losers bracket, by seed."""
+    winners = len(ordered) - losers_start
+    if losers_start < 0 or winners < 2:
+        raise ValidationError(
+            f"losers_start={losers_start} doesn't fit a field of {len(ordered)}: at least 2 have "
+            "to start in the winners bracket."
+        )
+    return ordered[:winners], ordered[winners:]
+
+
+def _losers_slots(starters: list[Participant], winners_size: int) -> list[Participant | None]:
+    """First-round losers bracket slots, best against worst like any other bracket.
+
+    The better seed of each pair goes second, where a round of losers from a field of twice the
+    size would have put them.
+    """
+    slots = seed_slots(starters, max(winners_size, next_power_of_2(len(starters))))
+    return ORDERINGS["pair_flip"](slots)
 
 
 def _slots_for_byes(

@@ -124,7 +124,7 @@ class PhaseSpec:
     - swiss: ``rounds``, ``pairing_method``, ``allow_bye``, ``accelerated_rounds``
     - round_robin: ``times`` (2 = every pair meets twice, Challonge's "Round Robin 2x")
     - single_elim: ``third_place_match``, ``survivors``
-    - double_elim: ``grand_final_reset``, ``survivors``
+    - double_elim: ``grand_final_reset``, ``survivors``, ``losers_start``, ``drops``
     - gauntlet: ``style``, ``opponent_choice``, ``choice_scope``
     - league: ``double``, ``best_of``, ``cross_division`` — but a league's divisions are
       ``groups=N`` (they label one shared bracket, not N sub-brackets)

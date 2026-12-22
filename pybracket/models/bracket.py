@@ -24,7 +24,7 @@ class Bracket:
     config: dict[str, Any] = field(default_factory=dict)
     # config keys by format:
     #   single_elim:  third_place_match (bool)
-    #   double_elim:  grand_final_reset (bool)
+    #   double_elim:  grand_final_reset (bool), losers_start (int), drops (str or list)
     #   swiss:        rounds (int), pairing_method (PairingMethod),
     #                 tiebreakers (list[str]), allow_bye (bool)
     #   gauntlet:     style ('single' | 'dual'), opponent_choice (bool),

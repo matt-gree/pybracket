@@ -173,7 +173,7 @@ rr = pb.generate_round_robin(players,
     times=2,                                     # every pair meets twice ("Round Robin 2x")
     tiebreakers=[
         pb.AccumulatedTiebreaker("runs", "diff"),   # run differential, then ...
-        pb.HeadToHeadTiebreaker(),                   # relational: breaks remaining ties
+        pb.HeadToHeadTiebreaker(),                   # ... results among whoever is still level
     ])
 rr = pb.report_draw(rr, match_id)                # a no-winner result (standings only)
 
@@ -181,6 +181,10 @@ rr = pb.report_draw(rr, match_id)                # a no-winner result (standings
 standings = pb.get_standings(rr)
 standings[0].stat_totals["runs"]   # -> {"for": 45.0, "against": 30.0} — table columns, no chain change
 ```
+
+The chain runs in the order you list it, each tiebreaker separating only players the ones before
+left level. Listing head to head before run difference, the other way round from above, is a
+different rule.
 
 See [SCORING_DESIGN.md](SCORING_DESIGN.md).
 
@@ -409,6 +413,23 @@ bracket.config["bye_rounds_added"]  # -> {5: 1, 6: 1, 7: 1, 8: 1}
 for option in pb.allowable_bye_options(14):
     print(option.rounds, option.label())  # e.g. "4×double, 6×single, 4 play in"
 ```
+
+### Starting in the losers bracket, and other double elimination layouts
+
+```python
+# Sixteen qualifiers: seeds 1-8 start in winners, 9-16 in losers, one loss from going out.
+bracket = pb.generate_double_elim(players, losers_start=8)
+
+# Winners bracket losers drop where Challonge sends them, which keeps rematches late.
+# To choose yourself, give one entry per round that drops into players already in losers: an
+# ordering's name, or the winners matches numbered from the top.
+bracket = pb.generate_double_elim(players_16, drops=[[4, 3, 2, 1], "natural"])
+```
+
+All of these work as a phase's `config` too, so pools can send their top two to the winners bracket
+and the next two to losers: `top_of_each_group("pools", 4)` with `config={"losers_start": 8}`.
+Any starting seating is a seed order, so `reseed` or `new_seed_order` covers a bracket somebody
+arranged by hand. A bracket with a losers start can't take a latecomer once it is under way.
 
 ### The signup window
 

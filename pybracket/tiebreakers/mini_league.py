@@ -10,7 +10,7 @@ __all__ = ["MiniLeagueTiebreaker"]
 class MiniLeagueTiebreaker:
     """Relational tiebreaker: rank a tied cohort by a sub-table of only their mutual results.
 
-    Run as a terminal cohort reorder (never a scalar sort-key term). A tied group is
+    Run on whoever is level when its turn in the chain comes, never as a score. A tied group is
     ranked by match wins in just the matches played between its members — the standard "results among the tied teams" tiebreaker.
     """
 

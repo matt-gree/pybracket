@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from ..errors import ParticipantNotFoundError
@@ -103,12 +105,13 @@ def _build_chain(bracket: Bracket) -> list[Tiebreaker]:
 def get_standings(
     bracket: Bracket, participant_ids: list[Any] | None = None
 ) -> list[Standing]:
-    """Rank participants by the scalar tiebreaker chain, then relational cohort reorders.
+    """Rank participants by the tiebreaker chain, each one separating only players still level.
 
-    Scalar tiebreakers (win count, accumulated stats, …) build a sort key and rank the whole
-    field. Relational tiebreakers (head-to-head, mini-league) then reorder, in chain order, only
-    the cohorts the scalars left tied — their answer depends on which participants are tied, so
-    they cannot be a global score. A cohort no tiebreaker can separate shares a rank.
+    The chain is applied in order. A scalar tiebreaker (win count, accumulated stats, …) compares
+    a score each player has on their own. A relational one (head-to-head, mini-league) compares
+    results among the players level when its turn comes, so ``[HeadToHeadTiebreaker(), runs]`` and
+    ``[runs, HeadToHeadTiebreaker()]`` are different rules. A cohort no tiebreaker can separate
+    shares a rank.
 
     ``participant_ids`` restricts ranking to a subset (e.g. one league division's teams), ranked
     by their full record against everyone they played; the rest of the field is ignored.
@@ -174,32 +177,33 @@ def _rank(
     )
     chain = _build_chain(bracket)
     scalars = [tb for tb in chain if not isinstance(tb, RelationalTiebreaker)]
-    relationals = [tb for tb in chain if isinstance(tb, RelationalTiebreaker)]
 
     score_map: dict[Any, dict[str, float]] = {
         pid: {tb.name: tb.score(pid, ctx) for tb in scalars} for pid in pids
     }
-    keys = [tb.name for tb in scalars]
     if average:
         for pid in pids:
             for tb in scalars:
                 score_map[pid][tb.name] /= _sample(tb, pid, ctx)
             score_map[pid]["matches_played"] = float(ctx.matches_played(pid))
-        keys.insert(1, "matches_played")
-    score_key: dict[Any, tuple[float, ...]] = {
-        pid: tuple(score_map[pid][key] for key in keys) for pid in pids
-    }
     seed_of = {p.id: p.seed for p in bracket.participants}
     withdrawn_ids = {p.id for p in bracket.participants if p.withdrawn}
 
-    order = sorted(pids, key=lambda pid: (tuple(-s for s in score_key[pid]), seed_of[pid]))
-    groups = _scalar_groups(order, score_key)
-    for tb in relationals:
-        groups = _refine_cohorts(groups, tb, ctx, seed_of)
+    def split_by_score(groups: list[list[Any]], name: str) -> list[list[Any]]:
+        return _split(groups, lambda pid, _: score_map[pid][name])
+
+    groups = [sorted(pids, key=lambda pid: seed_of[pid])]
+    for place, tb in enumerate(chain):
+        if isinstance(tb, RelationalTiebreaker):
+            groups = _split(groups, partial(tb.cohort_value, ctx=ctx))
+        else:
+            groups = split_by_score(groups, tb.name)
+        if average and place == 0:
+            groups = split_by_score(groups, "matches_played")
     played_off = [m for m in bracket.matches if m.tiebreak_set is not None]
     for number in sorted({m.tiebreak_set or 0 for m in played_off}):
         decider = _TiebreakSet([m for m in played_off if m.tiebreak_set == number])
-        groups = _refine_cohorts(groups, decider, ctx, seed_of)
+        groups = _split(groups, partial(decider.cohort_value, ctx=ctx))
 
     standings: list[Standing] = []
     rank = 1
@@ -260,41 +264,22 @@ def _sample(tb: Tiebreaker, pid: Any, ctx: StandingsContext) -> int:
     return max(n, 1)
 
 
-def _scalar_groups(
-    order: list[Any], score_key: dict[Any, tuple[float, ...]]
+def _split(
+    groups: list[list[Any]], value_of: Callable[[Any, set[Any]], float]
 ) -> list[list[Any]]:
-    """Partition the scalar-sorted order into cohorts sharing an identical score key."""
-    groups: list[list[Any]] = []
-    i, n = 0, len(order)
-    while i < n:
-        j = i + 1
-        while j < n and score_key[order[j]] == score_key[order[i]]:
-            j += 1
-        groups.append(order[i:j])
-        i = j
-    return groups
+    """Put each cohort in order of a value, highest first, splitting it where the value separates.
 
-
-def _refine_cohorts(
-    groups: list[list[Any]],
-    tb: RelationalTiebreaker | _TiebreakSet,
-    ctx: StandingsContext,
-    seed_of: dict[Any, int],
-) -> list[list[Any]]:
-    """Reorder each still-tied cohort by a relational tiebreaker, splitting where it separates."""
-    refined: list[list[Any]] = []
+    ``value_of(player, cohort)`` sees who is level. Players it leaves level stay in seed order,
+    which is how the cohorts come in.
+    """
+    out: list[list[Any]] = []
     for group in groups:
         if len(group) == 1:
-            refined.append(group)
+            out.append(group)
             continue
         cohort = set(group)
-        value = {pid: tb.cohort_value(pid, cohort, ctx) for pid in group}
-        ordered = sorted(group, key=lambda pid: (-value[pid], seed_of[pid]))
-        i, n = 0, len(ordered)
-        while i < n:
-            j = i + 1
-            while j < n and value[ordered[j]] == value[ordered[i]]:
-                j += 1
-            refined.append(ordered[i:j])
-            i = j
-    return refined
+        level: dict[float, list[Any]] = {}
+        for pid in group:
+            level.setdefault(value_of(pid, cohort), []).append(pid)
+        out += [level[value] for value in sorted(level, reverse=True)]
+    return out

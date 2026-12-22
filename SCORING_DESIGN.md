@@ -177,8 +177,8 @@ tiebreakers = [
   `Accumulated("wins","for")`; `StatTiebreaker` still reads `Participant.stats` for
   *non-match-derived* values like a seeding rating).
 - **Relational tiebreakers** — head-to-head and **mini-league** (rank a tied cohort by a
-  sub-table of only their mutual results) need the tied group, so they run as cohort-aware
-  reorder passes after scalar ranking (extending today's `_reorder_head_to_head`).
+  sub-table of only their mutual results) compare the players still level when their turn in the
+  chain comes, so head to head then run difference is a different rule from the reverse.
 - **App-wide default:** `generate_tournament(..., tiebreakers=[...])` sets a default chain every
   phase inherits unless its `PhaseSpec` overrides it; a single bracket sets it in config as now.
 
@@ -219,9 +219,8 @@ engine rather than caller-maintained aggregates.
   mirroring how Swiss pairing scores the field.
 - **`Standing.stat_totals`** — accumulated `{stat: {"for", "against"}}` totals for display
   (a table's RF/RA columns), populated from the same `StandingsContext` accumulation. Display
-  only: the chain ranks, this renders. The alternative — a display-only accumulator appended to
-  the chain — silently joins the scalar sort key *ahead* of any relational tiebreaker, which is
-  exactly the trap this field exists to close.
+  only: the chain ranks, this renders. A display-only accumulator appended to the chain would
+  break ties the caller meant to leave level.
 
 ## 10. Open questions
 
@@ -250,8 +249,7 @@ Implemented 2026-06-19 in four slices (each a commit): §1 per-game series
 (`Game`/`Match.games`/`report_game`/`unwind_game`/`series_score`); §2–4 accumulation on
 `StandingsContext` (`games_won/lost`, `stat_for/against`, `count`); §6 tiebreaker chain
 (`AccumulatedTiebreaker` with for/against/diff/count/avg over `wins`/`games`/`draws`/`points`/
-caller stats, relational `MiniLeagueTiebreaker`, head-to-head purified to a terminal cohort
-reorder); §5 draws + `PointsSystem` (`report_draw`, even-best-of level draws, points-primary
+caller stats, relational `MiniLeagueTiebreaker`, head-to-head as a cohort reorder); §5 draws + `PointsSystem` (`report_draw`, even-best-of level draws, points-primary
 ranking, Swiss pairs by points). Full suite green, mypy strict + ruff clean.
 
 Resolved open questions (§10): even-BO level series settles as a **match draw by games won**

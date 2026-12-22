@@ -174,9 +174,8 @@ class Tiebreaker(Protocol):
 class RelationalTiebreaker(Tiebreaker, Protocol):
     """A tiebreaker that ranks a *tied cohort* by their mutual results (head-to-head, mini-league).
 
-    Relational tiebreakers contribute no scalar sort-key term — their answer depends on which
-    participants are tied. They run as terminal cohort reorders: ``cohort_value`` ranks each
-    member within the given tied ``cohort``, higher is better.
+    Its answer depends on which participants are tied, so ``cohort_value`` is asked for each
+    member of the ``cohort`` still level when its turn in the chain comes. Higher is better.
     """
 
     def cohort_value(

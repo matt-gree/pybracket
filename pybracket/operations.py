@@ -316,7 +316,7 @@ def set_tiebreakers(
         runs = pb.AccumulatedTiebreaker("runs")  # scored minus allowed
         b = pb.set_tiebreakers(b, [pb.WinCountTiebreaker(), pb.HeadToHeadTiebreaker(), runs])
 
-    Scores like that one are compared before head to head, wherever they are in the list.
+    They apply in the order listed: here run difference only decides what head to head can't.
     """
     if bracket.format not in STANDINGS_FORMATS:
         raise BracketStateError(f"A {bracket.format} has no table for tiebreakers to rank.")

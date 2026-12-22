@@ -279,6 +279,9 @@ def generate_double_elim(
     participants: list[Participant],
     grand_final_reset: bool = True,
     protected_seeds: int = 0,
+    *,
+    losers_start: int = 0,               # This many of the lowest seeds start in losers
+    drops: str | list | None = None,     # Where WB losers drop: "challonge", or round by round
 ) -> Bracket
 
 def generate_round_robin(
@@ -508,10 +511,11 @@ def bracket_from_json(json_str: str) -> Bracket
 
 - **Structure**: alternating rounds of incoming (WB losers merge with LB survivors) and
   survivors-only rounds.
-- **Loser drop positions**: when a player loses in winners bracket round R, their slot in
-  the losers bracket is calculated using the bracket-optimized placement algorithm to minimize
-  the chance of an early rematch. Read `src/helpers.ts` from brackets-manager.js for the
-  reference implementation of this placement logic before implementing.
+- **Loser drop positions**: each round of winners bracket losers drops in a different order
+  (reversed, then each half reversed, then halves swapped, then as is), so players who have met
+  are far apart and rematches come late. This is Challonge's layout; `drops` sets any other.
+- **Losers start**: `losers_start=N` seats the N lowest seeds in the first losers round. With as
+  many as the winners bracket has places, that is a double-size bracket after its first round.
 - **Grand final reset**: always generate the reset match slot. If `grand_final_reset=True`,
   the reset match starts as `PENDING` and is activated (set to `READY`) if the losers bracket
   finalist wins the first grand final match. If `grand_final_reset=False`, the slot is

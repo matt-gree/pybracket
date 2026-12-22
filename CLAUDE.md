@@ -41,8 +41,8 @@ Roughly bottom-up:
   answers questions about a board; `placement.py` computes final placements.
 - **Tiebreakers** (`pybracket/tiebreakers/`) — `StandingsContext` accumulates records/stats;
   `get_standings` ranks by a caller-owned chain: `AccumulatedTiebreaker` scalars (for/against/
-  diff/count/avg over wins/games/draws/points/caller stats) then relational `HeadToHead`/
-  `MiniLeague` as terminal cohort reorders.
+  diff/count/avg over wins/games/draws/points/caller stats) and relational `HeadToHead`/
+  `MiniLeague`, applied strictly in the caller's order, each to the players still level.
 - **Multi-stage** (`pybracket/tournament/`) — chains phases of heterogeneous formats with
   `SlotRef`/`Qualification` wiring (season → playoffs, pools → bracket, …). `wiring.py`: the
   constructors. `qualifying.py`: which seat each finisher takes, ties at the cut. `phases.py`:
