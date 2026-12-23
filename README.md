@@ -438,8 +438,8 @@ for option in pb.allowable_bye_options(14):
 bracket = pb.generate_double_elim(players, losers_start=8)
 
 # Winners bracket losers drop in late-rematch order: no order puts the first possible rematch off
-# for longer. Up to 128 players that is Challonge's order, except around double byes, where the
-# first drop is evened out. drops="challonge" always copies Challonge.
+# for longer. drops="challonge" copies Challonge, which is as late up to 128 players but a little
+# less fair, mostly when there are byes.
 # To choose yourself, give one entry per round that drops into players already in losers: an
 # ordering's name, or the winners matches numbered from the top.
 bracket = pb.generate_double_elim(players_16, drops=[[4, 3, 2, 1], "natural"])

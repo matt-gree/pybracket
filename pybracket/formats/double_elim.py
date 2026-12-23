@@ -607,7 +607,7 @@ def generate_double_elim(
     ``drops`` chooses which losers bracket match each winners bracket loser drops into. The
     default, ``"late_rematch_order"``, puts the first possible rematch off for as long as any
     order can, and evens out the losers bracket around double byes. ``"challonge"`` is Challonge's
-    layout, which is the same for most fields up to 128 players. A list says it round by round,
+    layout, whose places follow skill a little less closely. A list says it round by round,
     starting with the first round whose losers meet players already in the losers bracket: each
     entry is an ordering's name (``"reverse"``) or the winners matches numbered from the top
     (``[2, 1, 4, 3]``), byes included.

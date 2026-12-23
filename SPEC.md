@@ -514,10 +514,12 @@ def bracket_from_json(json_str: str) -> Bracket
 - **Loser drop positions**: late-rematch order (`formats/drop_order.py`). Two players who met in
   winners can meet again once both have dropped into the same section of the losers bracket. By
   losers round `R` of a full bracket, `R // 2 + 1` of the matches on one player's path have
-  dropped, so a rematch is possible once that is more than the matches in the round. No order
-  does better, with or without byes, and this one reaches it. Up to 128 players it is Challonge's
-  order; bigger fields shuffle each round by its number in binary, read backwards. With double
-  byes the first drop is picked to even out the wins needed. `drops` sets any other order.
+  dropped, so a rematch is possible once that is more than the matches in the round. No order does
+  better, with or without byes, and this one reaches it. It moves match `m` of each drop round to
+  place `m ^ s`, where `s` is the round's number in binary, read backwards: 4, 1, 1, 0 for 32
+  players. Challonge's order (7, 1, 1, 0) is as late up to 128 players, but reversing the first of
+  those rounds instead of swapping its halves is less fair, mostly when there are byes. With
+  double byes the first drop is picked to even out the wins needed. `drops` sets any other order.
 - **Losers start**: `losers_start=N` seats the N lowest seeds in the first losers round. The best
   of them meet the weakest losers expected from the first winners round, and the other way round.
   With so few that nobody plays that early, or so many that they need extra rounds first, they are

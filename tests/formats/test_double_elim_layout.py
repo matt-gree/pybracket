@@ -243,9 +243,19 @@ def test_drops_that_do_not_fit(drops: Any, message: str) -> None:
         pb.generate_double_elim(make_participants(16), drops=drops)
 
 
-@pytest.mark.parametrize("size", [16, 32, 64])
-def test_the_default_layout_is_challonges(size: int) -> None:
-    assert _drops(pb.generate_double_elim(make_participants(size)), 1) == CHALLONGE[size]
+@pytest.mark.parametrize(
+    "size,shuffles",
+    [
+        (8, [1, 0]),
+        (16, [2, 0, 0]),
+        (32, [4, 1, 1, 0]),
+        (64, [8, 2, 3, 0, 0]),
+        (128, [16, 4, 6, 0, 1, 0]),
+    ],
+)
+def test_the_default_layout(size: int, shuffles: list[int]) -> None:
+    orders = [[(m ^ s) + 1 for m in range(size // 4 >> i)] for i, s in enumerate(shuffles)]
+    assert _drops(pb.generate_double_elim(make_participants(size)), 1) == orders
 
 
 # --- Late-rematch order -------------------------------------------------------------------

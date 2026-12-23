@@ -2,11 +2,15 @@
 
 Two players who met in winners can meet again once both have dropped into the same section of the
 losers bracket. This order puts the first chance of that off for as long as any order can, byes or
-no byes. Up to 128 players it is the order Challonge uses. Repeating that pattern falls short in
-bigger fields, so those shuffle each round by its number in binary, read backwards.
+no byes. Up to 128 players, with skill on a bell curve, it is also close to the fairest of the
+shuffles that do so without expecting more rematches than Challonge's order. Places follow skill
+more closely than with Challonge's, most of all when there are byes.
 
 Every shuffle here is one number per drop round, moving match ``m`` to place ``m ^ shuffle``.
-Reversing a round, swapping its halves and reversing each half are all of that kind.
+Reversing a round, swapping its halves and reversing each half are all of that kind. Late-rematch
+order shuffles each round by its number in binary, read backwards. So the first round to drop into
+players already in losers swaps its halves, the second swaps the halves of each half, the third
+does both, and so on.
 """
 
 from __future__ import annotations
@@ -15,8 +19,6 @@ from collections.abc import Sequence
 
 __all__ = ["challonge_order", "has_double_bye", "late_rematch_order"]
 
-# Up to this many drop rounds (128 players), Challonge's order keeps rematches as late as possible.
-CHALLONGE_HOLDS = 6
 # Double byes are evened out by trying every first shuffle, which only small fields need.
 TUNED_ROUNDS = 6
 
@@ -25,7 +27,8 @@ def challonge_order(rounds: int) -> list[list[int]]:
     """Challonge's order, for a losers bracket that ``rounds`` winners rounds drop into.
 
     Read off 71 real brackets, up to a 64-player field; past that the pattern repeats. Each round
-    lists the winners matches, numbered from the top, in the order their losers are placed.
+    lists the winners matches, numbered from the top, in the order their losers are placed. It keeps
+    rematches just as late up to 128 players, but not in bigger fields.
     """
     return _as_orders(_challonge_shuffles(rounds))
 
@@ -38,7 +41,7 @@ def late_rematch_order(rounds: int, filled: Sequence[bool] | None = None) -> lis
     who lost in the same winners round need as even a number of wins as possible, among the
     shuffles that keep rematches just as late.
     """
-    shuffles = _challonge_shuffles(rounds) if rounds <= CHALLONGE_HOLDS else _bit_reversed(rounds)
+    shuffles = _bit_reversed(rounds)
     if filled is not None and rounds <= TUNED_ROUNDS and has_double_bye(filled):
         usual = shuffles[0]
         latest = _first_rematch(shuffles)
