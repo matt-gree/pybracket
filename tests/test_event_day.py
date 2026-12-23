@@ -86,7 +86,8 @@ class TestRedrafting:
 class TestAcrossPools:
     def test_best_overall_compares_the_pools(self) -> None:
         t = _play(_event(take=pb.top("pools", 4)))
-        assert _seeds(_cut(pb.advance_phase(t, "cut"))) == [1, 2, 3, 4]
+        # 1 and 4 shared a pool, so the two runners-up trade places.
+        assert _seeds(_cut(pb.advance_phase(t, "cut"))) == [1, 2, 4, 3]
         assert [r.participant_id for r in pb.phase_results(t, "pools")][:4] == [1, 2, 3, 4]
 
     def test_best_thirds(self) -> None:
@@ -327,18 +328,18 @@ class TestPoolByPool:
             b.matches, b.participants, b.rounds, b.config)
 
     def test_two_pools_done_start_playing(self) -> None:
-        t = _play(_event(16, 4), 0, 1)
+        t = _play(_event(16, 4), 0, 2)
         with pytest.raises(pb.BracketStateError, match="early=True"):
             pb.advance_phase(t, "cut")
         t = pb.advance_phase(t, "cut", early=True)
         cut = _cut(t)
         ready = pb.get_ready_matches(cut)
         assert ready and all(m.participant1_id > 0 and m.participant2_id > 0 for m in ready)
-        assert any("pools G2#1" in p.name for p in cut.participants)
+        assert any("pools G1#1" in p.name for p in cut.participants)
         m = ready[0]
         t.phases[1].brackets[0] = pb.report_result(cut, m.id, m.participant1_id)
         assert pb.fill_phase(t, "cut") is t
-        t = pb.fill_phase(_play(t, 2, 3), "cut")
+        t = pb.fill_phase(_play(t, 1, 3), "cut")
         kept = pb.get_match(_cut(t), m.id)
         assert kept.winner_id == m.participant1_id
         pb.play_out(_cut(t))

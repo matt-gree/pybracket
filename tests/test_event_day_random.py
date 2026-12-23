@@ -80,7 +80,11 @@ def test_opening_early_ends_up_the_same(seed: int) -> None:
     t = pb.fill_phase(t, "cut", ties="seed")
     assert "awaiting" not in t.phases[1].brackets[0].config
     whole = pb.advance_phase(pb.revert_phase(t, "cut"), "cut", ties="seed")
-    assert _seated(t) == _seated(whole)
+    if any(ref.nth for ref in t.phases[1].entrants.sources):
+        # Which pool a best third comes from is only known at the end, so waiting can seat them better.
+        assert set(_seated(t).values()) == set(_seated(whole).values())
+    else:
+        assert _seated(t) == _seated(whole)
 
 
 @settings(max_examples=60, deadline=None)

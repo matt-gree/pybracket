@@ -281,7 +281,7 @@ def generate_double_elim(
     protected_seeds: int = 0,
     *,
     losers_start: int = 0,               # This many of the lowest seeds start in losers
-    drops: str | list | None = None,     # Where WB losers drop: "challonge", or round by round
+    drops: str | list | None = None,     # Where WB losers drop: "late_rematch_order" (default), "challonge", or a list
 ) -> Bracket
 
 def generate_round_robin(
@@ -511,11 +511,18 @@ def bracket_from_json(json_str: str) -> Bracket
 
 - **Structure**: alternating rounds of incoming (WB losers merge with LB survivors) and
   survivors-only rounds.
-- **Loser drop positions**: each round of winners bracket losers drops in a different order
-  (reversed, then each half reversed, then halves swapped, then as is), so players who have met
-  are far apart and rematches come late. This is Challonge's layout; `drops` sets any other.
-- **Losers start**: `losers_start=N` seats the N lowest seeds in the first losers round. With as
-  many as the winners bracket has places, that is a double-size bracket after its first round.
+- **Loser drop positions**: late-rematch order (`formats/drop_order.py`). Two players who met in
+  winners can meet again once both have dropped into the same section of the losers bracket. By
+  losers round `R` of a full bracket, `R // 2 + 1` of the matches on one player's path have
+  dropped, so a rematch is possible once that is more than the matches in the round. No order
+  does better, with or without byes, and this one reaches it. Up to 128 players it is Challonge's
+  order; bigger fields shuffle each round by its number in binary, read backwards. With double
+  byes the first drop is picked to even out the wins needed. `drops` sets any other order.
+- **Losers start**: `losers_start=N` seats the N lowest seeds in the first losers round. The best
+  of them meet the weakest losers expected from the first winners round, and the other way round.
+  With so few that nobody plays that early, or so many that they need extra rounds first, they are
+  seeded among themselves. With `drops` set by hand they start where a double-size bracket would
+  have them after its first round.
 - **Grand final reset**: always generate the reset match slot. If `grand_final_reset=True`,
   the reset match starts as `PENDING` and is activated (set to `READY`) if the losers bracket
   finalist wins the first grand final match. If `grand_final_reset=False`, the slot is
@@ -586,9 +593,16 @@ elimination phase whose `Qualification` pulls `top_of_each_group("pools", k)`.
 
 - **Pool assignment**: snake seeding. With 4 pools: seed 1→A, 2→B, 3→C, 4→D, 5→D, 6→C,
   7→B, 8→A, etc.
-- **Rematch-avoidance shuffle**: at a real merge (>1 source), after snake seeding apply a
-  shuffle within seed bands so same-pool players land on opposite sides of the bracket
-  wherever possible. TO can choose `seeding="rank"`/`"manual"` or reseed at the transition.
+- **Keeping pool-mates apart** (`seeding/apart.py`): one elimination bracket starts from pure
+  seeding, by finish and then pool. Each finishing place is then seated in turn, best first, to
+  give the fewest pool-mates opening against each other, then the fewest expected meetings between
+  pool-mates before the grand final, every match counted as even, then the least movement from
+  pure seeding. Places are then seated again around each other, and pools trade seats, until
+  nothing improves. Players trade seeds only with others who finished in the same place, on the
+  same side of the bracket and with as many rounds to go. Byes are traded only if pool-mates would
+  otherwise open against each other. Other formats, and phases with several brackets, rotate every
+  second place by half the pools instead. TO can choose `seeding="rank"`/`"manual"` or reseed at
+  the transition.
 - **Pool size**: if participants don't divide evenly, extras go to the earliest pools (pool A
   before pool B).
 - **Advancement**: who advances is the *downstream* phase's `Qualification` (the consumer
@@ -597,7 +611,9 @@ elimination phase whose `Qualification` pulls `top_of_each_group("pools", k)`.
 - **Pool tiebreakers**: pools use the same tiebreaker system as round robin. Players it leaves
   level across the cut are never separated silently: `draft_phase` raises `CutoffTieError`.
 - **Pool by pool**: `early=True` lays the bracket out before every pool is done, and `fill_phase`
-  seats qualifiers as they are known. The result is the bracket waiting would have built.
+  seats qualifiers as they are known. The result is the bracket waiting would have built, except
+  with places compared across pools: those are laid out without knowing which pool they come from,
+  and shared out among their own seats, in the same way, once they are known.
 
 ### Gauntlet
 

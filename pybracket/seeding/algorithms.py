@@ -18,7 +18,6 @@ __all__ = [
     "reverse_half_shift",
     "pair_flip",
     "inner_outer",
-    "CHALLONGE_DROPS",
     "ORDERINGS",
     "standard_bracket_positions",
     "seed_slots",
@@ -81,12 +80,6 @@ def inner_outer(array: list[T]) -> list[T]:
     positions = standard_bracket_positions(len(array))
     return [array[pos - 1] for pos in positions]
 
-
-# Which losers bracket match each winners bracket loser drops into, one ordering per drop round.
-# Read off 71 real Challonge brackets, up to a 64-player field; past that the pattern repeats.
-# For 8 and 16 players no order gives fewer expected rematches before the losers final (all tried,
-# with even odds). For 32 and 64 the best found is within about 3% of this.
-CHALLONGE_DROPS = ["reverse", "reverse_half_shift", "half_shift", "natural"]
 
 ORDERINGS = {
     "natural": natural,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
-from typing import Any
+from typing import Any, TypeVar
 
 from ..advancement.engine import Edit, compute_occupant_counts, settle_initial
 from ..errors import ValidationError
@@ -18,7 +18,7 @@ from ..naming.round_names import (
     losers_round_name,
     winners_round_name,
 )
-from ..seeding.algorithms import CHALLONGE_DROPS, ORDERINGS, seed_slots
+from ..seeding.algorithms import ORDERINGS, seed_slots
 from ..seeding.byes import complete_bye_rounds, expand_byes_to_slots
 from ..series import carry_series
 from ..utils.math import log2_int, next_power_of_2
@@ -31,6 +31,7 @@ from .base import (
     make_match,
     seat_by_seed,
 )
+from .drop_order import challonge_order, has_double_bye, late_rematch_order
 
 __all__ = [
     "generate_double_elim",
@@ -45,24 +46,33 @@ __all__ = [
 # winners-bracket shapes whose losers-bracket drop pattern we don't model with confidence.
 MAX_DOUBLE_ELIM_BYE_LEVEL = 2
 
+T = TypeVar("T")
+
 # A source describes where a losers-bracket slot's participant comes from.
 Source = tuple[str, int]  # ('winner' | 'loser', match_id)
 
-# Where winners bracket losers drop: "challonge", or one ordering per drop round, each a name from
-# ``ORDERINGS`` or the winners matches by number in the order their losers are wanted.
+# Where winners bracket losers drop: "late_rematch_order", "challonge", or one ordering per drop
+# round, each a name from ``ORDERINGS`` or the winners matches by number in the order their losers
+# are wanted.
 Drops = str | list[str | list[int]]
 
 
-def _drop_orderings(drops: Drops | None, round_pair_count: int) -> list[str | list[int]]:
-    """How each drop round is ordered: the caller's choice, or Challonge's."""
-    if drops is None:
-        drops = "challonge"
+def _drop_orderings(
+    drops: Drops | None, round_pair_count: int, filled: list[bool] | None
+) -> list[str | list[int]]:
+    """How each drop round is ordered: the caller's choice, or late-rematch order.
+
+    ``filled`` says which starting slots have a player, for a losers bracket that starts empty.
+    """
+    if drops is None or drops == "late_rematch_order":
+        return [*late_rematch_order(round_pair_count, filled)]
+    if drops == "challonge":
+        return [*challonge_order(round_pair_count)]
     if isinstance(drops, str):
-        if drops != "challonge":
-            raise ValidationError(
-                f"drops must be 'challonge' or a list with one ordering per round, got {drops!r}."
-            )
-        return [CHALLONGE_DROPS[i % len(CHALLONGE_DROPS)] for i in range(round_pair_count)]
+        raise ValidationError(
+            "drops must be 'late_rematch_order', 'challonge' or a list with one ordering per "
+            f"round, got {drops!r}."
+        )
     counts = [2 ** (round_pair_count - 1 - i) for i in range(round_pair_count)]
     if len(drops) not in (round_pair_count, round_pair_count - 1):
         raise ValidationError(
@@ -80,7 +90,7 @@ def _drop_orderings(drops: Drops | None, round_pair_count: int) -> list[str | li
     return [*drops, "natural"][:round_pair_count]
 
 
-def _in_order(items: list[Source], order: str | list[int]) -> list[Source]:
+def _in_order(items: list[T], order: str | list[int]) -> list[T]:
     if isinstance(order, str):
         return ORDERINGS[order](items) if len(items) > 1 else items
     return [items[n - 1] for n in order]
@@ -196,7 +206,11 @@ def build_double_elim(
             prev_ids = create_lb_round(lb_round_number, duels)
             lb_round_ids.append(prev_ids)
             lb_round_number += 1
-    minor_methods = _drop_orderings(drops, round_pair_count)
+    filled = [p is not None for p in ordered_slots] if losers_slots is None else None
+    minor_methods = _drop_orderings(drops, round_pair_count, filled)
+    if drops in (None, "late_rematch_order") and filled and has_double_bye(filled):
+        # Chosen for these byes. A latecomer can fill one, and mustn't move where anybody drops.
+        config = {**(config or {}), "drop_order": minor_methods}
 
     for i in range(round_pair_count):
         match_count = 2 ** (round_pair_count - i - 1)
@@ -468,7 +482,7 @@ def unfold_byes(bracket: Bracket) -> Bracket:
         compact=False,
         grand_final_reset=bool(bracket.config.get("grand_final_reset", True)),
         state=BracketState.PUBLISHED,
-        drops=bracket.config.get("drops"),
+        drops=bracket.config.get("drop_order") or bracket.config.get("drops"),
     )
     full.config, full.events, full.seq = bracket.config, bracket.events, bracket.seq
     replay = Edit(full)
@@ -506,34 +520,45 @@ def fold_byes(full: Bracket, before: Bracket) -> Bracket:
     return new
 
 
-def _seats(now: dict[int, Match], match_id: int, size: int) -> list[Any]:
-    """Who was seated in each first-round slot under a winners match, ``None`` for a bye."""
-    first_round = size // 2
-    if match_id <= first_round:
-        m = now[match_id]
-        return [m.participant1_id, m.participant2_id]
+def _feeders(match_id: int, size: int) -> tuple[list[int], int]:
+    """The two matches a winners match draws from, and how many first-round slots each spans."""
     # Rounds are numbered one after the other: size/2 matches, then size/4, and so on.
-    start, count, prev = first_round + 1, first_round // 2, 1
+    start, count, prev = size // 2 + 1, size // 4, 1
     while match_id >= start + count:
         prev, start, count = start, start + count, count // 2
-    feeders = [prev + 2 * (match_id - start), prev + 2 * (match_id - start) + 1]
-    m = now[match_id]
-    # Whoever did not get here by winning one of the matches below had a bye.
-    arrived = {now[f].winner_id for f in feeders if f in now} - {None}
-    seated = iter(
-        [
-            pid
-            for pid in (m.participant1_id, m.participant2_id)
-            if pid is not None and pid not in arrived
-        ]
-    )
+    first = prev + 2 * (match_id - start)
+    return [first, first + 1], size // (2 * count)
+
+
+def _last_played(now: dict[int, Match], match_id: int, size: int) -> int | None:
+    """This match or, if it was a bye that got removed, the one its player came through."""
+    if match_id in now:
+        return match_id
+    if match_id <= size // 2:
+        return None
+    under = (_last_played(now, f, size) for f in _feeders(match_id, size)[0])
+    return next((f for f in under if f is not None), None)
+
+
+def _seats(now: dict[int, Match], match_id: int, size: int) -> list[Any]:
+    """Who was seated in each first-round slot under a winners match, ``None`` for a bye."""
+    m = now.get(match_id)
+    if match_id <= size // 2:
+        return [None, None] if m is None else [m.participant1_id, m.participant2_id]
+    feeders, slots = _feeders(match_id, size)
+    sources = [_last_played(now, f, size) for f in feeders]
+    seated: list[Any] = []
+    if m is not None:
+        # Whoever did not get here by winning one of the matches below had a bye.
+        arrived = {now[f].winner_id for f in sources if f is not None}
+        here = (m.participant1_id, m.participant2_id)
+        seated = [pid for pid in here if pid is not None and pid not in arrived]
     out: list[Any] = []
-    for feeder in feeders:
-        if feeder in now:
+    for feeder, source in zip(feeders, sources, strict=True):
+        if source is not None:
             out += _seats(now, feeder, size)
         else:
-            below = size // (2 * count)  # first-round slots under each feeder
-            out += [next(seated), *[None] * (below - 1)]
+            out += [seated.pop(0) if seated else None, *[None] * (slots - 1)]
     return out
 
 
@@ -575,14 +600,17 @@ def generate_double_elim(
 
     ``losers_start`` puts that many of the lowest seeds in the losers bracket from the start, one
     loss from going out: ``losers_start=8`` for sixteen qualifiers, the pools' top finishers in
-    winners and the rest in losers. Where they outnumber the places in the winners bracket, they
+    winners and the rest in losers. The best of them meet the weakest losers who drop in. Where they
+    outnumber the places in the winners bracket, they
     play extra rounds before anyone drops down to them.
 
     ``drops`` chooses which losers bracket match each winners bracket loser drops into. The
-    default, ``"challonge"``, is Challonge's layout, which keeps rematches late. A list says it
-    round by round, starting with the first round whose losers meet players already in the
-    losers bracket: each entry is an ordering's name (``"reverse"``) or the winners matches
-    numbered from the top (``[2, 1, 4, 3]``), byes included.
+    default, ``"late_rematch_order"``, puts the first possible rematch off for as long as any
+    order can, and evens out the losers bracket around double byes. ``"challonge"`` is Challonge's
+    layout, which is the same for most fields up to 128 players. A list says it round by round,
+    starting with the first round whose losers meet players already in the losers bracket: each
+    entry is an ordering's name (``"reverse"``) or the winners matches numbered from the top
+    (``[2, 1, 4, 3]``), byes included.
 
     ``bye_rounds`` maps a seed number to the number of rounds that seed skips before its first
     winners-bracket match, exactly as in :func:`pybracket.generate_single_elim`. ``None`` keeps
@@ -635,18 +663,20 @@ def seat_double_elim(
     check_elim_options(protected_seeds, bye_rounds, survivors)
     ordered = sorted(participants, key=lambda p: p.seed)
     losers_slots = None
+    starters: list[Participant] = []
     if losers_start:
         if bye_rounds is not None or survivors is not None:
             raise ValidationError("losers_start cannot be combined with bye_rounds or survivors.")
         ordered, starters = _split_field(ordered, losers_start)
-        losers_slots = _losers_slots(starters, next_power_of_2(len(ordered)))
-        if arrange is not None:
-            arrange(losers_slots)
     if bye_rounds is not None:
         slots, config = _slots_for_byes(ordered, bye_rounds)
     else:
         slots = seat_by_seed(ordered, protected_seeds, arrange)
         config = {"protected_seeds": protected_seeds}
+        if losers_start:
+            losers_slots = _losers_slots(starters, slots, drops)
+            if arrange is not None:
+                arrange(losers_slots)
     if not compact:
         config["compact"] = False  # so a rebuild (reseed, with_participants) keeps the layout
     if losers_start:
@@ -679,14 +709,52 @@ def _split_field(
     return ordered[:winners], ordered[winners:]
 
 
-def _losers_slots(starters: list[Participant], winners_size: int) -> list[Participant | None]:
+def _losers_slots(
+    starters: list[Participant], winners: list[Participant | None], drops: Drops | None
+) -> list[Participant | None]:
     """First-round losers bracket slots, best against worst like any other bracket.
 
-    The better seed of each pair goes second, where a round of losers from a field of twice the
-    size would have put them.
+    In the default order, starters are seated by who they can expect to meet: the weakest loser of
+    the first winners round gets the best of them, and the best loser gets the weakest. ``drops``
+    set by hand copies some other layout, so those start where a round of losers from a field of
+    twice the size would have put them, the better seed of each pair second.
     """
-    slots = seed_slots(starters, max(winners_size, next_power_of_2(len(starters))))
-    return ORDERINGS["pair_flip"](slots)
+    lines = len(winners) // 2  # losers matches that a first-round loser drops into
+    size = max(len(winners), next_power_of_2(len(starters)))
+    losing = sum(
+        a is not None and b is not None for a, b in zip(winners[::2], winners[1::2], strict=True)
+    )
+    usual = drops not in (None, "late_rematch_order")
+    # With few starters nobody plays until later, and with many they open with rounds of their own.
+    if usual or not lines < losing + len(starters) or len(starters) > 2 * lines:
+        return ORDERINGS["pair_flip"](seed_slots(starters, size))
+
+    order = _drop_orderings(drops, log2_int(len(winners)), None)[0]
+    expected: list[tuple[int, int]] = []  # (seed of the expected loser, line they drop into)
+    empty: list[int] = []
+    for line, (a, b) in enumerate(
+        _in_order(list(zip(winners[::2], winners[1::2], strict=True)), order)
+    ):
+        if a is None or b is None:
+            empty.append(line)
+        else:
+            expected.append((max(a.seed, b.seed), line))
+
+    # The worst starters pair up first where there are too many for one round. After that it is one
+    # round for everybody: losers, then starters, then those pairs, best against worst.
+    pairs = max(0, losing + len(starters) - 2 * lines)
+    alone = len(starters) - 2 * pairs
+    waiting: list[list[Participant]] = [[p] for p in starters[:alone]]
+    waiting += [[starters[alone + i], starters[-1 - i]] for i in range(pairs)]
+    out: list[list[Participant]] = [[] for _ in range(lines)]
+    passes = 2 * lines - losing - len(waiting)
+    for _, line in sorted(expected)[passes:]:
+        out[line] = waiting.pop()
+    passes = max(0, passes - losing)
+    hosts, guests = waiting[: len(empty)], waiting[len(empty) :]
+    for i, (line, host) in enumerate(zip(empty, hosts, strict=True)):
+        out[line] = host + (guests[len(hosts) - 1 - i] if i >= passes else [])
+    return [p for seats in out for p in [*seats, None, None][:2]]
 
 
 def _slots_for_byes(

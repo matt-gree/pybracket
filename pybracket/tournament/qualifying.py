@@ -259,7 +259,9 @@ def resolve(
         found = _expand(ref, sources[ref.phase], strict=seated is None)
         given += [s for s in found if s not in given]
 
-    out = Field(seats=_seed_order(given, phase.entrants.seeding))
+    # A single bracket starts from pure seeding, and keeps pool-mates apart by its own shape.
+    rotate = phase.entrants.seeding == "snake" and not seats_one_bracket(phase)
+    out = Field(seats=_seed_order(given, phase.entrants.seeding, rotate))
     for phase_id, source in sources.items():
         if not blank:
             mine = [s for s in given if s.phase == phase_id]
@@ -303,7 +305,12 @@ def _expand(ref: SlotRef, source: Source, *, strict: bool) -> list[Seat]:
     return out
 
 
-def _seed_order(given: list[Seat], seeding: str) -> list[Seat]:
+def seats_one_bracket(phase: Phase) -> bool:
+    """Whether a phase is a single elimination bracket of either kind, rather than several."""
+    return phase.groups == 1 and phase.format in ("single_elim", "double_elim")
+
+
+def _seed_order(given: list[Seat], seeding: str, rotate: bool) -> list[Seat]:
     """Place by place across the groups. Places decided across groups come after, best first."""
     if seeding == "manual":
         return given
@@ -313,7 +320,7 @@ def _seed_order(given: list[Seat], seeding: str) -> list[Seat]:
             by_group.setdefault((s.phase, s.group), []).append(s)
     ranked = [sorted(seats, key=lambda s: s.place) for seats in by_group.values()]
     deepest = max((len(seats) for seats in ranked), default=0)
-    order = qualifier_seed_order(ranked, deepest, snake_shuffle=seeding == "snake")
+    order = qualifier_seed_order(ranked, deepest, snake_shuffle=rotate)
     across = [s for s in given if s.group is None]
     return order + sorted(across, key=lambda s: (s.phase_index, s.place, s.nth or 0))
 

@@ -293,7 +293,7 @@ t = pb.generate_tournament(players, phases=[
 for i, bracket in enumerate(t.phases[0].brackets):
     t.phases[0].brackets[i] = play(bracket)
 
-# Snake-seed the survivors into a DRAFT bracket the organizer can review (and reorder),
+# Seed the survivors into a DRAFT bracket the organizer can review (and reorder),
 # then lock it in for play:
 t = pb.draft_phase(t, "cut")
 t = pb.draft_phase(t, "cut", new_seed_order=[...])  # optional manual reseed
@@ -325,6 +325,15 @@ overall. For "every pool's top two and the two best thirds", add
 `pb.best_of_place("pools", 3, 2)`. Players from different pools are compared on their place, then
 their record per match (pools can differ in size), then their seed.
 
+#### Keeping pool-mates apart
+
+An elimination bracket is seeded by finish: every pool's winner, then every second place, and so
+on. Pool-mates are then kept apart for as long as the bracket's shape allows, losers bracket
+included, by trading seeds only between players who finished in the same place. So nobody gets a
+worse draw than their finish earned, and they trade a bye only where pool-mates would otherwise
+open against each other. The `draft_phase` event lists who moved, and from which seed, under
+`kept_apart`. `seeding="rank"` turns this off, and `new_seed_order` sets the order by hand.
+
 #### Starting the bracket pool by pool
 
 Pools rarely finish together. With `early=True` the bracket is laid out from the places it will be
@@ -337,9 +346,16 @@ t = pb.fill_phase(t, "cut")                  # seat whoever has qualified since
 ```
 
 Call `fill_phase` after any pool result: with nobody new it returns `t` itself. It never moves a
-seat or touches a played match, and the bracket ends up as it would have if you had waited. Places
-compared across pools, like a best third, wait for the last pool. Once a pool's players are seated,
-a correction there that would change them is refused, while the other pools carry on as normal.
+seat or touches a played match. With a fixed number through from each pool, the bracket ends up as
+it would have if you had waited.
+
+Places compared across pools, like a best third, wait for the last pool while everyone else plays
+on. They are then shared out among the seats kept for them so that pool-mates stay apart. A place
+with only one such seat has nobody to trade with, so that player can open against a pool-mate; wait
+for the pools to finish if that matters more than starting early.
+
+Once a pool's players are seated, a correction there that would change them is refused, while the
+other pools carry on as normal.
 
 #### Ties at the cut
 
@@ -417,10 +433,13 @@ for option in pb.allowable_bye_options(14):
 ### Starting in the losers bracket, and other double elimination layouts
 
 ```python
-# Sixteen qualifiers: seeds 1-8 start in winners, 9-16 in losers, one loss from going out.
+# Sixteen qualifiers: seeds 1-8 start in winners, 9-16 in losers, one loss from going out. The best
+# of the losers starters meet the weakest players who drop in, and the other way round.
 bracket = pb.generate_double_elim(players, losers_start=8)
 
-# Winners bracket losers drop where Challonge sends them, which keeps rematches late.
+# Winners bracket losers drop in late-rematch order: no order puts the first possible rematch off
+# for longer. Up to 128 players that is Challonge's order, except around double byes, where the
+# first drop is evened out. drops="challonge" always copies Challonge.
 # To choose yourself, give one entry per round that drops into players already in losers: an
 # ordering's name, or the winners matches numbered from the top.
 bracket = pb.generate_double_elim(players_16, drops=[[4, 3, 2, 1], "natural"])

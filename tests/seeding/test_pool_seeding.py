@@ -169,7 +169,7 @@ class TestPoolsIntoABracket:
         assert _first_round(2, 2, 4) == [("A1", "B2"), ("B1", "A2")]
 
     def test_the_byes_go_to_the_pool_winners(self) -> None:
-        assert _first_round(2, 3, 4) == [("A1", None), ("A2", "B3"), ("B1", None), ("B2", "A3")]
+        assert _first_round(2, 3, 4) == [("A1", None), ("B2", "A3"), ("B1", None), ("A2", "B3")]
 
     @pytest.mark.parametrize("groups", [2, 3, 4, 5, 6, 8])
     @pytest.mark.parametrize("advance", [1, 2, 3, 4])

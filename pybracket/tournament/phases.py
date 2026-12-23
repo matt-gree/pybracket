@@ -20,9 +20,10 @@ from ..models.bracket import Bracket
 from ..models.enums import BracketState, TiePolicy
 from ..models.participant import Participant
 from ..models.tournament import ALL_PLACES, Phase, PhaseSpec, Tournament
+from ..seeding.apart import keep_apart, seat_apart
 from ..seeding.pool_seeding import repair_first_round, snake_pool_assignment
 from ..utils.validation import validate_participants
-from .qualifying import Field, awaiting_ids, resolve
+from .qualifying import Field, awaiting_ids, resolve, seats_one_bracket
 from .wiring import find_phase, guard_tournament_ended, is_phase_draftable
 
 __all__ = [
@@ -237,6 +238,8 @@ def draft_phase(
     elif qualified.ties and policy is TiePolicy.REFUSE:
         raise CutoffTieError(_tie_message(phase_id, qualified), qualified.ties)
 
+    pure = [p.id for p in entrants]
+    entrants = _apart(entrants, phase, avoid)
     waiting = set(qualified.waiting) if new_seed_order is None else set()
     brackets = _build_brackets(
         entrants, phase, BracketState.DRAFT, avoid_rematches=avoid, audit=audit
@@ -254,6 +257,8 @@ def draft_phase(
     data: dict[str, Any] = {
         "seed_order": [p.id for p in entrants], "manual": new_seed_order is not None,
     }
+    if moved := [pid for pid, p in zip(pure, entrants, strict=True) if pid != p.id]:
+        data["kept_apart"] = [[pid, pure.index(pid) + 1] for pid in moved]  # and their own seed
     if waiting:
         data["awaiting"] = len(waiting)
     if qualified.ties and new_seed_order is None and policy is TiePolicy.SEED:
@@ -274,7 +279,8 @@ def fill_phase(
     Call it after a pool finishes, or after any result: with nobody new to seat it returns ``t``
     itself. The layout never moves, and matches already played stay. Players level across the cut
     keep waiting, and ``cutoff_ties`` lists them, unless ``ties="seed"``. Places compared
-    across pools ("best third") wait for the last pool.
+    across pools ("best third") wait for the last pool, and are then shared out among the seats
+    kept for them so that pool-mates stay apart.
 
     If a pool ends with fewer finishers than places because players withdrew, one of those players
     takes the empty seat, so the opponent there gets a forfeit win.
@@ -295,6 +301,7 @@ def fill_phase(
             f"{repeated!r} qualified for phase {phase_id!r} twice: its entrants overlap. "
             "revert_phase it, then draft it once every pool is done."
         )
+    arrived = _across_apart(phase, qualified, arrived)
     new = copy.deepcopy(t)
     for b in find_phase(new, phase_id).brackets:
         fill_seats(b, {uid: p for uid, p in arrived.items() if uid in b.config.get("awaiting", ())},
@@ -318,10 +325,45 @@ def _undecided_phase(t: Tournament, phase_id: str, verb: str) -> Phase:
 
 
 def _rematches(phase: Phase, qualified: Field) -> Field | None:
-    """What first-round rematch avoidance needs, where the phase uses it."""
+    """What rematch avoidance needs, where the phase uses it."""
     assert phase.entrants is not None
     pools = {qualified.pool_of[p.id] for p in qualified.entrants}
     return qualified if phase.entrants.seeding == "snake" and len(pools) > 1 else None
+
+
+def _apart(entrants: list[Participant], phase: Phase, avoid: Field | None) -> list[Participant]:
+    """The seed order for an elimination phase, with pool-mates kept as far apart as is fair."""
+    if avoid is None or not seats_one_bracket(phase) or len(entrants) < 2:
+        return entrants
+    by_id = {p.id: p for p in entrants}
+    pure = build(phase.format, _reseed(entrants), phase.config, state=BracketState.DRAFT)
+    return [by_id[pid] for pid in keep_apart(pure, avoid.pool_of, avoid.rank_of)]
+
+
+def _across_apart(
+    phase: Phase, qualified: Field, arrived: dict[int, Participant]
+) -> dict[int, Participant]:
+    """Share out the seats decided across pools, like a best third, now that their pools are known.
+
+    They were laid out blind. They are all still empty, so nobody already seated is moved.
+    """
+    assert phase.entrants is not None
+    across = [
+        s.uid for s in qualified.seats
+        if s.group is None and s.uid in arrived and arrived[s.uid].id in qualified.rank_of
+    ]
+    if phase.entrants.seeding != "snake" or not seats_one_bracket(phase) or len(across) < 2:
+        return arrived
+    by_id = {arrived[uid].id: arrived[uid] for uid in across}
+    waiting = {uid: arrived[uid].id for uid in across}
+    # The last pool's own players take their seats at the same moment.
+    pool_of = qualified.pool_of | {
+        uid: qualified.pool_of[p.id] for uid, p in arrived.items() if p.id in qualified.pool_of
+    }
+    for uid in across:
+        del pool_of[uid]
+    sits = seat_apart(phase.brackets[0], waiting, pool_of, qualified.rank_of)
+    return arrived | {uid: by_id[pid] for uid, pid in sits.items()}
 
 
 def _require_fillable(phase: Phase) -> None:
@@ -376,8 +418,9 @@ def preview_phase(
     guard_tournament_ended(t)
     phase = _undecided_phase(t, phase_id, "previewed")
     blank = resolve(t, phase, blank=True)
+    avoid = _rematches(phase, blank)
     brackets = _build_brackets(
-        blank.entrants, phase, BracketState.DRAFT, avoid_rematches=_rematches(phase, blank),
+        _apart(blank.entrants, phase, avoid), phase, BracketState.DRAFT, avoid_rematches=avoid,
         audit=audit,
     )
     for b in brackets:
