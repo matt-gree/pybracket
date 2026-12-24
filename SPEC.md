@@ -605,6 +605,12 @@ elimination phase whose `Qualification` pulls `top_of_each_group("pools", k)`.
   otherwise open against each other. Other formats, and phases with several brackets, rotate every
   second place by half the pools instead. TO can choose `seeding="rank"`/`"manual"` or reseed at
   the transition.
+- **After a single Swiss** (`seat_by_record`): the players a bracket takes from one Swiss table are
+  kept apart if they met there, a forfeit not counting as a meeting. The aims are the same, in the
+  same order, but trades are between players with the same wins, losses and draws, on the same side
+  of the bracket and with as many rounds to go. Every seating is tried where there are at most
+  1,000, and otherwise two or three seats are traded at a time until nothing improves. A phase
+  drawing on several sources, or with several brackets, does not do this.
 - **Pool size**: if participants don't divide evenly, extras go to the earliest pools (pool A
   before pool B).
 - **Advancement**: who advances is the *downstream* phase's `Qualification` (the consumer

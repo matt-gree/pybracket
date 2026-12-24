@@ -20,7 +20,7 @@ from ..models.bracket import Bracket
 from ..models.enums import BracketState, TiePolicy
 from ..models.participant import Participant
 from ..models.tournament import ALL_PLACES, Phase, PhaseSpec, Tournament
-from ..seeding.apart import keep_apart, seat_apart
+from ..seeding.apart import keep_apart, seat_apart, seat_by_record
 from ..seeding.pool_seeding import repair_first_round, snake_pool_assignment
 from ..utils.validation import validate_participants
 from .qualifying import Field, awaiting_ids, resolve, seats_one_bracket
@@ -240,6 +240,8 @@ def draft_phase(
 
     pure = [p.id for p in entrants]
     entrants = _apart(entrants, phase, avoid)
+    if new_seed_order is None and _parts_swiss(phase, qualified) and not qualified.waiting:
+        entrants = _swiss_apart(entrants, phase, qualified)
     waiting = set(qualified.waiting) if new_seed_order is None else set()
     brackets = _build_brackets(
         entrants, phase, BracketState.DRAFT, avoid_rematches=avoid, audit=audit
@@ -301,7 +303,13 @@ def fill_phase(
             f"{repeated!r} qualified for phase {phase_id!r} twice: its entrants overlap. "
             "revert_phase it, then draft it once every pool is done."
         )
-    arrived = _across_apart(phase, qualified, arrived)
+    if _parts_swiss(phase, qualified):
+        by_id = {p.id: p for p in arrived.values()}
+        here = {s.uid: arrived[s.uid].id for s in qualified.seats if s.uid in arrived}
+        sits = seat_by_record(phase.brackets[0], here, qualified.met, qualified.record_of)
+        arrived = {uid: by_id[pid] for uid, pid in sits.items()}
+    else:
+        arrived = _across_apart(phase, qualified, arrived)
     new = copy.deepcopy(t)
     for b in find_phase(new, phase_id).brackets:
         fill_seats(b, {uid: p for uid, p in arrived.items() if uid in b.config.get("awaiting", ())},
@@ -338,6 +346,24 @@ def _apart(entrants: list[Participant], phase: Phase, avoid: Field | None) -> li
     by_id = {p.id: p for p in entrants}
     pure = build(phase.format, _reseed(entrants), phase.config, state=BracketState.DRAFT)
     return [by_id[pid] for pid in keep_apart(pure, avoid.pool_of, avoid.rank_of)]
+
+
+def _parts_swiss(phase: Phase, qualified: Field) -> bool:
+    """Whether to keep apart players who have met in the Swiss table they all came from."""
+    assert phase.entrants is not None
+    return bool(qualified.met) and phase.entrants.seeding == "snake" and seats_one_bracket(phase)
+
+
+def _swiss_apart(
+    entrants: list[Participant], phase: Phase, qualified: Field
+) -> list[Participant]:
+    """The seed order after a Swiss phase, with rematches put off by trades within a record."""
+    if len(entrants) < 2:
+        return entrants
+    by_id = {p.id: p for p in entrants}
+    pure = build(phase.format, _reseed(entrants), phase.config, state=BracketState.DRAFT)
+    sits = seat_by_record(pure, {pid: pid for pid in by_id}, qualified.met, qualified.record_of)
+    return [by_id[sits[pid]] for pid in by_id]
 
 
 def _across_apart(

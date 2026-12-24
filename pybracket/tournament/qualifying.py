@@ -17,7 +17,7 @@ from ..advancement.queries import is_complete
 from ..errors import BracketStateError, ValidationError
 from ..formats.league import division_standings
 from ..models.bracket import Bracket
-from ..models.enums import STANDINGS_FORMATS
+from ..models.enums import STANDINGS_FORMATS, AdvancementType
 from ..models.participant import Participant
 from ..models.tournament import (
     ALL_PLACES,
@@ -89,6 +89,9 @@ class Field:
     ties: list[CutoffTie] = field(default_factory=list)
     pool_of: dict[Any, Any] = field(default_factory=dict)  # by id, placeholders included
     rank_of: dict[Any, int] = field(default_factory=dict)  # place in that pool, from 0
+    # For the entrants of one Swiss table, who played whom there, and everyone's record.
+    met: set[frozenset[Any]] = field(default_factory=set)
+    record_of: dict[Any, tuple[Any, ...]] = field(default_factory=dict)
 
     @property
     def entrants(self) -> list[Participant]:
@@ -272,7 +275,23 @@ def resolve(
         # Nobody knows which pool a place across pools will come from, so it is its own.
         out.pool_of[s.uid] = s if s.group is None else (s.phase, s.group)
         out.rank_of[s.uid] = 0 if s.group is None and s.nth is None else s.place - 1
+    if len(sources) == 1 and not blank:
+        [source] = sources.values()
+        if source.group_count == 1 and source.phase.format == "swiss" and source.finished():
+            _name_opponents(out, source.phase.brackets[0])
     return out
+
+
+def _name_opponents(out: Field, swiss: Bracket) -> None:
+    """Who has already played whom. A match nobody turned up for doesn't count."""
+    out.met = {
+        frozenset((m.participant1_id, m.participant2_id))
+        for m in swiss.matches
+        if m.advancement_type in (AdvancementType.RESULT, AdvancementType.DRAW)
+    }
+    out.record_of = {
+        s.participant_id: (s.no_show, s.wins, s.losses, s.draws) for s in get_standings(swiss)
+    }
 
 
 def _expand(ref: SlotRef, source: Source, *, strict: bool) -> list[Seat]:

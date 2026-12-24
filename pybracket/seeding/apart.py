@@ -8,18 +8,23 @@ Finishing places are seated in turn, best first. A pool has one player in each, 
 seats for one place is an assignment problem with an exact answer: the fewest rematches to expect
 against pool-mates already seated, then the least movement from pure seeding. Each place is then
 seated again around all the others, and whole pools trade their seats, until nothing improves.
+
+After a Swiss phase, who has met whom follows no pattern like that, so :func:`seat_by_record` trades
+the seats of two or three players with the same record at a time, for as long as that helps. Where
+there are few ways to seat them, as in most top 8s, it tries every one.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from itertools import combinations, groupby
+from itertools import combinations, groupby, permutations, product
+from math import factorial, prod
 from typing import Any
 
 from ..models.bracket import Bracket
 from ..models.enums import BracketSide, MatchStatus
 
-__all__ = ["keep_apart", "meeting_odds", "seat_apart"]
+__all__ = ["keep_apart", "meeting_odds", "seat_apart", "seat_by_record"]
 
 
 def meeting_odds(bracket: Bracket) -> Callable[[Any, Any], float]:
@@ -227,6 +232,115 @@ def seat_apart(
 
     cost, draw = seat_all(keep_byes=True)
     if cost[0] >= certain:  # somebody opens against a pool-mate
+        traded = seat_all(keep_byes=False)
+        if traded[0][0] // certain < cost[0] // certain:
+            draw = traded[1]
+    return {seats[s]: players[i] for i, s in enumerate(draw)}
+
+
+def seat_by_record(
+    bracket: Bracket,
+    waiting: Mapping[Any, Any],
+    met: set[frozenset[Any]],
+    record_of: Mapping[Any, Hashable],
+) -> dict[Any, Any]:
+    """Who takes each open seat, keeping apart the pairs in ``met``.
+
+    As :func:`seat_apart`, but for players who came from one table. They trade seats only with
+    others who have the same record, so the tiebreak between them is all that gives way.
+    """
+    seats, players = list(waiting), list(waiting.values())
+    entries, odds, to_go = _entries(bracket), meeting_odds(bracket), _rounds_to_go(bracket)
+    everyone = range(len(seats))
+    certain = len(entries) ** 2
+
+    def weigh(meeting: float) -> float:
+        """Opening with a rematch is worse than any number of them later on."""
+        return certain if meeting == 1 else meeting
+
+    between = [[weigh(odds(a, b)) if a != b else 0.0 for b in seats] for a in seats]
+    rivals = [[j for j in everyone if frozenset((p, players[j])) in met] for p in players]
+    seated = [pid for pid in entries if pid not in waiting]
+    # What each seat costs a player because of those already in the bracket for good.
+    settled = [
+        [sum(weigh(odds(a, pid)) for pid in seated if frozenset((p, pid)) in met) for a in seats]
+        for p in players
+    ]
+
+    def seat_all(keep_byes: bool) -> tuple[tuple[float, int], list[int]]:
+        """What the best draw costs, and the seat each player gets."""
+        alike: dict[Hashable, list[int]] = {}
+        for i in everyone:
+            entry = entries[seats[i]]
+            in_losers = entry.bracket_side is BracketSide.LOSERS
+            rounds = to_go[entry.id] if keep_byes else 0
+            alike.setdefault((record_of[players[i]], in_losers, rounds), []).append(i)
+
+        def total(draw: Sequence[int]) -> tuple[float, int]:
+            again = sum(
+                settled[i][s] + sum(between[s][draw[j]] for j in rivals[i]) / 2
+                for i, s in enumerate(draw)
+            )
+            return again, sum((i - s) ** 2 for i, s in enumerate(draw))
+
+        def change(draw: Sequence[int], turn: tuple[int, ...]) -> tuple[float, int]:
+            """What it does to the total if each of these players takes the next one's seat."""
+            new = {i: draw[j] for i, j in zip(turn, turn[1:] + turn[:1], strict=True)}
+            again, moves = 0.0, 0
+            for i, s in new.items():
+                old = draw[i]
+                again += settled[i][s] - settled[i][old]
+                for j in rivals[i]:
+                    differs = between[s][new.get(j, draw[j])] - between[old][draw[j]]
+                    again += differs / 2 if j in new else differs
+                moves += (i - s) ** 2 - (i - old) ** 2
+            return again, moves
+
+        pairs = [turn for group in alike.values() for turn in combinations(group, 2)]
+        threes = [
+            (a, *rest)
+            for group in alike.values()
+            for a, b, c in combinations(group, 3)
+            for rest in permutations((b, c))
+        ]
+
+        def improve(draw: list[int]) -> tuple[tuple[float, int], list[int]]:
+            """Trade two seats at a time, or three where no two help, until nothing does."""
+            while True:
+                for turns in (pairs, threes):
+                    best = min(((change(draw, t), t) for t in turns), default=((0.0, 0), ()))
+                    if best[0] < (0.0, 0):
+                        break
+                else:
+                    return total(draw), draw
+                turn: tuple[int, ...] = best[1]
+                taken = [draw[i] for i in turn[1:] + turn[:1]]
+                for i, s in zip(turn, taken, strict=True):
+                    draw[i] = s
+
+        groups = list(alike.values())
+        if prod(factorial(len(group)) for group in groups) <= 1000:  # few enough to try them all
+            every = []
+            for ways in product(*(permutations(group) for group in groups)):
+                sits = {
+                    i: s
+                    for group, way in zip(groups, ways, strict=True)
+                    for i, s in zip(group, way, strict=True)
+                }
+                every.append([sits[i] for i in everyone])
+            return min((total(draw), draw) for draw in every)
+        starts = []
+        # From pure seeding, and from each record's players turned round by one, two or three.
+        for by in range(4):
+            draw = list(everyone)
+            for group in groups:
+                for n, i in enumerate(group):
+                    draw[i] = group[(n + by) % len(group)]
+            starts.append(improve(draw))
+        return min(starts)
+
+    cost, draw = seat_all(keep_byes=True)
+    if cost[0] >= certain:  # somebody opens with a rematch
         traded = seat_all(keep_byes=False)
         if traded[0][0] // certain < cost[0] // certain:
             draw = traded[1]
