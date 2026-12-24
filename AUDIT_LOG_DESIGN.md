@@ -114,8 +114,8 @@ The obvious framing — "the log is an undo stack" — is wrong here, and the di
 design.
 
 An undo stack is **LIFO**: undoing event 3 while 4 and 5 built on top of it is incoherent. But
-reinstating is not LIFO. The real sequence is: withdraw a team in matchweek 12, play three more
-matchweeks, then reinstate them on appeal. Nothing about that is "undo the last thing".
+reinstating is not LIFO. The real sequence is: withdraw a team in round 12, play three more
+rounds, then reinstate them on appeal. Nothing about that is "undo the last thing".
 
 So the log is a **history whose entries carry enough to reverse themselves individually**, plus a
 precondition check. `reinstate` finds the `withdraw` event for that participant, and:
@@ -249,7 +249,7 @@ additive and an old payload loads as an empty history, which is exactly right.
 
 A database caller keeps each event as its own row, so the board it rewrites on every result
 should not carry the whole history too: in a 20-team home-and-away season the history is 28% of
-the payload by the last matchweek, and every save rewrites all of it.
+the payload by the last round, and every save rewrites all of it.
 `bracket_to_dict(b, include_events=False)` leaves it out.
 
 That needs one thing the log alone could not give: **`Bracket.seq`**, the latest entry's number,
@@ -288,7 +288,7 @@ partial, it says to load those entries, rather than claiming there is no withdra
   cascade in `data`; `generate_*` records the origin at `seq=1`.
 
 - **`reinstate` appends; it does not close the withdrawal event.** The log is append-only, and
-  "withdrawn in matchweek 12, reinstated on appeal in matchweek 15" is the true history — a closed
+  "withdrawn in round 12, reinstated on appeal in round 15" is the true history — a closed
   flag would erase the fact that it ever happened. Consequence to build against: `withdraw` events
   need an already-reversed check that reads *forward* for a matching `reinstate`, rather than
   reading a flag on the event itself.

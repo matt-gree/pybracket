@@ -165,10 +165,10 @@ def test_even_best_of_level_series_settles_as_draw() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def test_with_fixtures_appends_after_final_matchweek() -> None:
+def test_with_fixtures_appends_after_final_round() -> None:
     lg = pb.generate_league(make_participants(4))
     last = len(pb.league_schedule(lg))
-    lg2 = pb.with_fixtures(lg, [[(1, 2), (3, 4)]], from_matchweek=last + 1)
+    lg2 = pb.with_fixtures(lg, [[(1, 2), (3, 4)]], from_round=last + 1)
     assert len(pb.league_schedule(lg2)) == last + 1
 
 

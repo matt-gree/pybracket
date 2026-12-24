@@ -68,7 +68,7 @@ def play_tiebreak(
                 continue
             metadata: dict[str, Any] = {TIEBREAK_SET: number}
             if b.format == "league":
-                metadata |= {"matchweek": last + i, "home_id": one, "away_id": other}
+                metadata |= {"home_id": one, "away_id": other}
             m = make_match(next_id, last + i, BracketSide.WINNERS, one, other, metadata)
             m.best_of = best_of
             b.matches.append(m)

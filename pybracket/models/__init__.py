@@ -22,6 +22,7 @@ from .participant import Participant, players
 from .placement import Placement
 from .points import PointsSystem
 from .round import Round
+from .season import Calendar, Matchups, Pick
 from .series import Series
 from .standing import Standing
 from .tournament import (
@@ -44,7 +45,10 @@ __all__ = [
     "BracketFormat",
     "BracketSide",
     "BracketState",
+    "Calendar",
     "CrossDivision",
+    "Matchups",
+    "Pick",
     "Game",
     "Match",
     "MatchStatus",

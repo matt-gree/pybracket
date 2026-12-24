@@ -29,7 +29,8 @@ Roughly bottom-up:
   games). Enums in `models/enums.py`. Each model has its own `__deepcopy__` (`models/_copy.py`).
 - **Formats** (`pybracket/formats/`) — `generate_*` builders producing a fully-scheduled
   `Bracket`: single/double elim, round-robin, Swiss, gauntlet, and **league**
-  (`league_transforms.py` has its `with_*` options). `registry.py` is **the one table of formats**:
+  (`league_transforms.py` has its `with_*` options, `league_changes.py` its mid-season changes, and
+  `scheduling/` works out who plays whom, when and where). `registry.py` is **the one table of formats**:
   `generate` by name, a phase's `config`, and the rebuilds behind `reseed` all build through it.
   Options come from the generators' signatures, so a new parameter needs no second listing, but
   its stored `config` key must either match its name or be in `_CONFIG_TO_ARGUMENT`.
@@ -84,7 +85,7 @@ for logic, do not modify.
   the code will remind you; `tests/test_copy.py` walks both object graphs and will. `Event`s are
   shared between versions on purpose: frozen, and never mutated once appended.
 - **The ranking engine never reads `Match`/`Game` metadata.** Metadata is caller scratch
-  (including the league schedule: `matchweek`/`home_id`/`away_id`/`division`). The blessed
+  (including the league schedule: `home_id`/`away_id`/`division`). The blessed
   channels the engine *does* read are `Match.stats` / `Game.stats` and `AdvancementType` — a
   draw is a real result (`AdvancementType.DRAW`), not metadata.
 - A league with divisions is **one bracket with division labels** (not separate per-group
@@ -187,11 +188,12 @@ for logic, do not modify.
 - **Matches are 1v1.** `Match` has `participant1_id`/`participant2_id` — no free-for-all, racing,
   or battle-royale. (The stat channel is already per-id and would generalize; the match model is
   the boundary.)
-- **No scheduling.** No wall-clock times, dates, venues, or stations. `matchweek` is an ordinal,
-  not a calendar. Times/venues are caller scratch in `Match.metadata`.
-- **No constraint solving.** Home/away balancing is best-effort. Hard constraints (no 3
-  consecutive home games, derby spacing, venue availability) are the caller's — hand the result
-  to `generate_league(..., fixtures=...)`. See LEAGUES_DESIGN.md §13.
+- **No clock.** No wall-clock times, dates, venues, or stations. A league's rounds are numbers with a
+  label ("Week 3"), not a calendar. Times/venues are caller scratch in `Match.metadata`.
+- **League constraints stop at who meets and in which round.** `Matchups` and `Calendar` cover those
+  (rounds a team can't play, breaks, fixed matches, rematch gaps). Venue availability, travel and
+  dates are the caller's: hand the result to `generate_league(..., fixtures=...)`. See
+  LEAGUES_DESIGN.md §6 and §13.
 - **No record carry-over between phases.** Phases are seed-only; sum `phase_results` for a
   tournament total. See MULTISTAGE_DESIGN.md §15.
 

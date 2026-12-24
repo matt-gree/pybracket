@@ -28,9 +28,9 @@ def _play_ready(b: Bracket) -> Bracket:
     return b
 
 
-def _play_matchweek(b: Bracket, week: int = 1) -> Bracket:
+def _play_round(b: Bracket, week: int = 1) -> Bracket:
     """A league's fixtures are *all* READY from the start, so 'play a round' has to name one."""
-    for m in [m for m in b.matches if m.metadata.get("matchweek") == week]:
+    for m in [m for m in b.matches if m.round_number == week]:
         b = pb.report_result(b, m.id, lower_seed_wins(b, m))
     return b
 
@@ -160,7 +160,7 @@ def test_the_season_can_end_again(policy: WithdrawalPolicy) -> None:
 
 def test_void_leaves_the_table_with_uneven_games_played() -> None:
     """Which is the whole reason a caller picks it — and is theirs to render."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, VOID)
     b = simulate(b)
 
@@ -169,7 +169,7 @@ def test_void_leaves_the_table_with_uneven_games_played() -> None:
 
 
 def test_forfeit_keeps_everyone_on_the_same_games_played() -> None:
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, FORFEIT)
     b = simulate(b)
 
@@ -284,7 +284,7 @@ def test_the_preview_touches_nothing() -> None:
 @pytest.mark.parametrize("policy", [FORFEIT, VOID])
 def test_the_preview_names_exactly_what_the_act_touches(policy: WithdrawalPolicy) -> None:
     """They run the same code, so they cannot drift."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     impact = pb.withdrawal_impact(lg, 3, policy)
     b, _ = pb.withdraw(lg, 3, policy)
 
@@ -305,7 +305,7 @@ def test_voiding_hands_out_no_free_wins() -> None:
 
 
 def test_the_preview_shows_the_table_moving() -> None:
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     impact = pb.withdrawal_impact(lg, 1, FORFEIT)
 
     assert impact.standings_delta
@@ -327,7 +327,7 @@ def test_a_participant_with_nothing_left_to_play_is_a_noop() -> None:
 
 @pytest.mark.parametrize("policy", [FORFEIT, VOID, EXPUNGE])
 def test_reinstating_puts_the_board_back(policy: WithdrawalPolicy) -> None:
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, policy)
     back, _ = pb.reinstate(b, 3)
 
@@ -440,7 +440,7 @@ def test_reinstating_a_swiss_withdrawal_before_the_next_pairing_works() -> None:
 
 def test_reinstating_signals_the_forfeits_it_cleared() -> None:
     """Those results were on the board and are not any more, which is what a signal is for."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     forfeited = {m.id for m in _matches_of(lg, 3) if m.status is pb.MatchStatus.READY}
     b, _ = pb.withdraw(lg, 3, FORFEIT)
     _, signals = pb.reinstate(b, 3)
@@ -528,7 +528,7 @@ def test_swap_has_no_meaning_for_a_reinstatement() -> None:
 
 def test_a_swiss_policy_is_refused_where_nothing_pairs_from_standings() -> None:
     """Not pedantry: REGENERATE would happily drop every league round after the withdrawal."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, FORFEIT)
 
     with pytest.raises(pb.BracketStateError, match="only meaningful for a Swiss"):
@@ -545,7 +545,7 @@ def test_the_swiss_policy_rides_in_the_log() -> None:
 
 
 def test_a_reinstatement_that_needed_no_policy_records_none() -> None:
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, FORFEIT)
     back, _ = pb.reinstate(b, 3)
 
@@ -649,7 +649,7 @@ def _table(b: Bracket) -> list[Any]:
 @pytest.mark.parametrize("fmt", ["round_robin", "league"])
 def test_expunge_removes_them_and_every_match_they_appear_in(fmt: str) -> None:
     gen = pb.generate_league if fmt == "league" else pb.generate_round_robin
-    b, _ = pb.withdraw(_play_matchweek(gen(make_participants(6))), 3, EXPUNGE)
+    b, _ = pb.withdraw(_play_round(gen(make_participants(6))), 3, EXPUNGE)
 
     assert [p.id for p in b.participants] == [1, 2, 4, 5, 6]
     assert _matches_of(b, 3) == []
@@ -658,7 +658,7 @@ def test_expunge_removes_them_and_every_match_they_appear_in(fmt: str) -> None:
 def test_an_expunged_team_has_no_row_in_the_table() -> None:
     """The Settled requirement, and the reason expunge removes rather than marks: a row is built
     for every id in bracket.participants, so anything short of removal leaves them in the table."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
 
     assert 3 in _table(lg)
@@ -681,7 +681,7 @@ def test_expunge_takes_back_the_win_a_team_earned_against_them() -> None:
 
 
 def test_expunge_leaves_the_rest_of_the_season_alone() -> None:
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     others = {m.id: (m.winner_id, m.status) for m in lg.matches if not _in_match(m, 3)}
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
 
@@ -695,7 +695,7 @@ def _in_match(m: Any, pid: Any) -> bool:
 def test_the_rounds_stop_referencing_the_matches_that_left() -> None:
     """Round.match_ids is a second index into the board, and a dangling id there is a crash
     waiting for whoever renders a schedule."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
 
     live = {m.id for m in b.matches}
@@ -704,13 +704,13 @@ def test_the_rounds_stop_referencing_the_matches_that_left() -> None:
 
 def test_every_removed_match_comes_back_as_a_signal_carrying_its_metadata() -> None:
     """The caller's rows for these are now orphaned, and signals are how they are told to scrub."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     theirs = _matches_of(lg, 3)
     b, signals = pb.withdraw(lg, 3, EXPUNGE)
 
     assert sorted(s.match_id for s in signals) == sorted(m.id for m in theirs)
     assert all(s.metadata["withdrawal"] == "expunged" for s in signals)
-    assert all(s.metadata["matchweek"] for s in signals)
+    assert all(s.metadata["home_id"] for s in signals)
 
 
 def test_expunge_has_nothing_to_attach_stats_to() -> None:
@@ -786,7 +786,7 @@ def test_the_preview_lists_every_game_log_expunge_destroys_not_just_part_played_
 
 def test_the_preview_reports_where_everyone_else_lands_not_the_expunged() -> None:
     """They have no rank afterwards, and 'removed' has no honest integer."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     impact = pb.withdrawal_impact(lg, 1, EXPUNGE)
 
     assert impact.standings_delta
@@ -814,7 +814,7 @@ def test_reinstating_gives_back_the_result_expunge_took() -> None:
 def test_the_snapshot_survives_the_callers_storage() -> None:
     """The caller owns persistence, so a season will be saved between withdrawing and changing
     their mind. Undo that only works in memory is undo that stops working when somebody saves."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
 
     reloaded = pb.bracket_from_json(pb.bracket_to_json(b))
@@ -837,7 +837,7 @@ def test_restored_stat_keys_come_back_as_participant_ids_not_strings() -> None:
 
 
 def test_an_expunged_team_can_withdraw_again_after_being_reinstated() -> None:
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
     b, _ = pb.reinstate(b, 3)
     b, _ = pb.withdraw(b, 3, FORFEIT)
@@ -848,7 +848,7 @@ def test_an_expunged_team_can_withdraw_again_after_being_reinstated() -> None:
 
 def test_reinstating_over_a_readded_participant_is_refused() -> None:
     """Restoring on top of them would add them a second time."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
     b.participants.append(pb.Participant(id=3, seed=3, name="Team 3"))
 
@@ -857,7 +857,7 @@ def test_reinstating_over_a_readded_participant_is_refused() -> None:
 
 
 def test_reinstating_over_a_readded_match_is_refused() -> None:
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     gone = _matches_of(lg, 3)[0]
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
     b.matches.append(copy.deepcopy(gone))
@@ -868,7 +868,7 @@ def test_reinstating_over_a_readded_match_is_refused() -> None:
 
 def test_an_expunge_event_with_no_snapshot_is_refused() -> None:
     """Nothing on the board can rebuild an erased result, so there is no falling back to a guess."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
     b.events[-1].data.pop("snapshot")
 
@@ -882,7 +882,7 @@ def test_an_expunge_event_with_no_snapshot_is_refused() -> None:
 def test_expunging_one_team_and_forfeiting_another_composes_in_either_order() -> None:
     """Including the match they played each other. Expunged means the games go, so 3's match
     against 5 is gone from 5's record too, whichever decision the organizer made first."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
 
     first, _ = pb.withdraw(lg, 3, EXPUNGE)
     first, _ = pb.withdraw(first, 5, FORFEIT)
@@ -897,7 +897,7 @@ def test_expunging_one_team_and_forfeiting_another_composes_in_either_order() ->
 
 def test_two_expunged_teams_can_each_be_reinstated() -> None:
     """Each snapshot restores its own, so undoing them is not order-locked either."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
     b, _ = pb.withdraw(b, 5, EXPUNGE)
 
@@ -913,7 +913,7 @@ def test_two_expunged_teams_can_each_be_reinstated() -> None:
 def test_reinstating_one_of_two_expunged_teams_holds_back_their_match() -> None:
     """Found by check_invariants: reinstating 3 while 5 was still gone brought back 3 v 5 as a
     READY fixture against a team not in the league. It now waits until 5 is back too."""
-    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    lg = _play_round(pb.generate_league(make_participants(6)))
     b, _ = pb.withdraw(lg, 3, EXPUNGE)
     b, _ = pb.withdraw(b, 5, EXPUNGE)
 

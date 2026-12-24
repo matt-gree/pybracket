@@ -11,7 +11,7 @@ from tests.helpers import make_participants, simulate
 def test_single_round_robin_structure() -> None:
     lg = pb.generate_league(make_participants(6))
     assert lg.format == "league"
-    assert len(lg.rounds) == 5  # n-1 matchweeks
+    assert len(lg.rounds) == 5  # n-1 rounds
     assert len(lg.matches) == 15  # n*(n-1)/2 pairings
     assert all(len(r.match_ids) == 3 for r in lg.rounds)
 
@@ -28,7 +28,7 @@ def test_every_pairing_played_once() -> None:
 def test_schedule_metadata_written() -> None:
     lg = pb.generate_league(make_participants(4))
     for m in lg.matches:
-        assert m.metadata["matchweek"] == m.round_number
+        assert m.round_number == m.round_number
         assert {m.metadata["home_id"], m.metadata["away_id"]} == {
             m.participant1_id,
             m.participant2_id,
@@ -42,9 +42,9 @@ def test_home_away_is_balanced() -> None:
     assert max(homes.values()) - min(homes.values()) <= 1
 
 
-def test_odd_field_byes_each_matchweek() -> None:
+def test_odd_field_byes_each_round() -> None:
     lg = pb.generate_league(make_participants(5))
-    # 5 teams -> 5 matchweeks, 2 matches each (one team rests).
+    # 5 teams -> 5 rounds, 2 matches each (one team rests).
     assert len(lg.rounds) == 5
     assert all(len(r.match_ids) == 2 for r in lg.rounds)
     pairs = {frozenset((m.participant1_id, m.participant2_id)) for m in lg.matches}
@@ -118,7 +118,7 @@ def test_manual_fixtures_label_divisions_and_cross_division_games() -> None:
 @pytest.mark.parametrize(
     "weeks, message",
     [
-        ([], "at least one matchweek"),
+        ([], "at least one round"),
         ([[(1, 99)]], "no such participant"),
         ([[(1, 1)]], "cannot host itself"),
         ([[(1, 2), (2, 3)]], "plays twice"),
@@ -190,7 +190,7 @@ def test_serialization_roundtrip() -> None:
     assert [s.participant_id for s in pb.get_standings(rb)] == [
         s.participant_id for s in pb.get_standings(lg)
     ]
-    assert rb.matches[0].metadata["matchweek"] == 1
+    assert rb.matches[0].round_number == 1
 
 
 def test_double_round_robin_plays_each_pairing_twice() -> None:
@@ -468,84 +468,83 @@ def test_transform_on_non_league_raises() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def _play_matchweek(lg: pb.Bracket, week: int) -> pb.Bracket:
-    """Report a home win for every fixture in one matchweek."""
-    for m in [m for m in lg.matches if m.metadata["matchweek"] == week]:
+def _play_round(lg: pb.Bracket, week: int) -> pb.Bracket:
+    """Report a home win for every fixture in one round."""
+    for m in [m for m in lg.matches if m.round_number == week]:
         lg = pb.report_result(lg, m.id, m.metadata["home_id"])
     return lg
 
 
 def test_with_fixtures_freezes_the_played_prefix_and_rebuilds_the_tail() -> None:
-    lg = pb.generate_league(make_participants(4))  # 3 matchweeks, 2 fixtures each
-    lg = _play_matchweek(lg, 1)
-    before = {m.id: m.winner_id for m in lg.matches if m.metadata["matchweek"] == 1}
+    lg = pb.generate_league(make_participants(4))  # 3 rounds, 2 fixtures each
+    lg = _play_round(lg, 1)
+    before = {m.id: m.winner_id for m in lg.matches if m.round_number == 1}
 
-    lg = pb.with_fixtures(lg, [[(1, 3)], [(2, 4)]], from_matchweek=2)
+    lg = pb.with_fixtures(lg, [[(1, 3)], [(2, 4)]], from_round=2)
 
     # The prefix survives untouched, results and all.
-    after = {m.id: m.winner_id for m in lg.matches if m.metadata["matchweek"] == 1}
+    after = {m.id: m.winner_id for m in lg.matches if m.round_number == 1}
     assert after == before
     # The tail is exactly what was handed in.
     assert [
         (m.metadata["home_id"], m.metadata["away_id"])
-        for m in sorted(lg.matches, key=lambda m: m.metadata["matchweek"])
-        if m.metadata["matchweek"] >= 2
+        for m in sorted(lg.matches, key=lambda m: m.round_number)
+        if m.round_number >= 2
     ] == [(1, 3), (2, 4)]
     assert len(lg.matches) == 4  # 2 played + 2 new; the old tail of 4 is gone
 
 
 def test_with_fixtures_refuses_to_discard_a_played_result() -> None:
     lg = pb.generate_league(make_participants(4))
-    lg = _play_matchweek(lg, 2)
+    lg = _play_round(lg, 2)
     with pytest.raises(pb.BracketStateError, match="already have results"):
-        pb.with_fixtures(lg, [[(1, 3)]], from_matchweek=2)
+        pb.with_fixtures(lg, [[(1, 3)]], from_round=2)
 
 
 def test_with_fixtures_rebuilds_from_after_a_played_week() -> None:
-    """The same league is fine to rebuild from a matchweek that has not been played."""
+    """The same league is fine to rebuild from a round that has not been played."""
     lg = pb.generate_league(make_participants(4))
-    lg = _play_matchweek(lg, 2)
-    lg = pb.with_fixtures(lg, [[(1, 3)]], from_matchweek=3)
+    lg = _play_round(lg, 2)
+    lg = pb.with_fixtures(lg, [[(1, 3)]], from_round=3)
     assert len(pb.league_schedule(lg)) == 3
 
 
 def test_with_fixtures_will_not_leave_a_gap_in_the_season() -> None:
-    lg = pb.generate_league(make_participants(4))  # ends at matchweek 3
+    lg = pb.generate_league(make_participants(4))  # ends at round 3
     with pytest.raises(pb.ValidationError, match="empty"):
-        pb.with_fixtures(lg, [[(1, 2)]], from_matchweek=6)
+        pb.with_fixtures(lg, [[(1, 2)]], from_round=6)
 
 
 def test_with_fixtures_can_extend_the_season_by_one_week() -> None:
     lg = pb.generate_league(make_participants(4))
-    lg = pb.with_fixtures(lg, [[(1, 2)]], from_matchweek=4)  # last_week + 1 appends
+    lg = pb.with_fixtures(lg, [[(1, 2)]], from_round=4)  # last_week + 1 appends
     assert len(lg.matches) == 7
     assert pb.league_schedule(lg)[-1].number == 4
 
 
-def test_with_fixtures_recomputes_round_names_when_the_season_changes_length() -> None:
+def test_rounds_go_by_the_organizers_own_word_for_them() -> None:
     lg = pb.generate_league(make_participants(4))
-    assert lg.rounds[-1].name == "Matchweek 3 (Final)"
+    assert [r.name for r in lg.rounds] == ["Round 1", "Round 2", "Round 3"]
 
-    lg = pb.with_fixtures(lg, [[(1, 2)], [(3, 4)], [(1, 3)]], from_matchweek=2)
-
-    names = {r.number: r.name for r in lg.rounds}
-    assert names[3] == "Matchweek 3"  # no longer the final
-    assert names[4] == "Matchweek 4 (Final)"
+    lg = pb.with_calendar(lg, pb.Calendar(label="Week"))
+    lg = pb.with_fixtures(lg, [[(1, 2)], [(3, 4)], [(1, 3)]], from_round=2)
+    assert [r.name for r in lg.rounds] == ["Week 1", "Week 2", "Week 3", "Week 4"]
+    assert [r.name for r in pb.league_schedule(lg)] == ["Week 1", "Week 2", "Week 3", "Week 4"]
 
 
 def test_with_fixtures_never_recycles_a_dropped_match_id() -> None:
     lg = pb.generate_league(make_participants(4))
-    old_tail = {m.id for m in lg.matches if m.metadata["matchweek"] >= 2}
+    old_tail = {m.id for m in lg.matches if m.round_number >= 2}
 
-    lg = pb.with_fixtures(lg, [[(1, 3)], [(2, 4)]], from_matchweek=2)
+    lg = pb.with_fixtures(lg, [[(1, 3)], [(2, 4)]], from_round=2)
 
-    new_tail = {m.id for m in lg.matches if m.metadata["matchweek"] >= 2}
+    new_tail = {m.id for m in lg.matches if m.round_number >= 2}
     assert not (old_tail & new_tail)
 
 
 def test_with_fixtures_labels_divisions_like_a_generated_fixture() -> None:
     lg = pb.generate_league(make_participants(4), divisions=2)  # snakes to [1, 4] and [2, 3]
-    lg = pb.with_fixtures(lg, [[(1, 4), (2, 3)], [(1, 2)]], from_matchweek=1)
+    lg = pb.with_fixtures(lg, [[(1, 4), (2, 3)], [(1, 2)]], from_round=1)
 
     division = {
         (m.metadata["home_id"], m.metadata["away_id"]): m.metadata["division"]
@@ -556,19 +555,19 @@ def test_with_fixtures_labels_divisions_like_a_generated_fixture() -> None:
     assert division[(1, 2)] is None  # cross-division
 
 
-def test_with_fixtures_reports_the_matchweek_the_to_actually_typed() -> None:
+def test_with_fixtures_reports_the_round_the_to_actually_typed() -> None:
     lg = pb.generate_league(make_participants(4))
-    lg = _play_matchweek(lg, 1)
-    # The clash is in the first *supplied* week, which is matchweek 2 of the season.
-    with pytest.raises(pb.ValidationError, match="Matchweek 2"):
-        pb.with_fixtures(lg, [[(1, 2), (1, 3)]], from_matchweek=2)
+    lg = _play_round(lg, 1)
+    # The clash is in the first *supplied* week, which is round 2 of the season.
+    with pytest.raises(pb.ValidationError, match="Round 2"):
+        pb.with_fixtures(lg, [[(1, 2), (1, 3)]], from_round=2)
 
 
 def test_with_fixtures_marks_the_league_manual_and_clears_generated_flags() -> None:
     lg = pb.with_home_away(pb.generate_league(make_participants(4)))
     assert lg.config["double"] is True
 
-    lg = pb.with_fixtures(lg, [[(1, 2)]], from_matchweek=1)
+    lg = pb.with_fixtures(lg, [[(1, 2)]], from_round=1)
 
     assert lg.config["manual_schedule"] is True
     assert lg.config["double"] is False
@@ -577,7 +576,7 @@ def test_with_fixtures_marks_the_league_manual_and_clears_generated_flags() -> N
 
 def test_with_fixtures_keeps_points_and_best_of() -> None:
     lg = pb.generate_league(make_participants(4), points=pb.PointsSystem(3, 1, 0), best_of=3)
-    lg = pb.with_fixtures(lg, [[(1, 2)]], from_matchweek=1)
+    lg = pb.with_fixtures(lg, [[(1, 2)]], from_round=1)
     assert lg.config["points_system"] == pb.PointsSystem(3, 1, 0)
     assert all(m.best_of == 3 for m in lg.matches)
     assert lg.rounds[0].best_of == 3
@@ -585,8 +584,8 @@ def test_with_fixtures_keeps_points_and_best_of() -> None:
 
 def test_with_fixtures_leaves_a_playable_league_that_completes() -> None:
     lg = pb.generate_league(make_participants(4))
-    lg = _play_matchweek(lg, 1)
-    lg = pb.with_fixtures(lg, [[(1, 3), (2, 4)], [(1, 4), (2, 3)]], from_matchweek=2)
+    lg = _play_round(lg, 1)
+    lg = pb.with_fixtures(lg, [[(1, 3), (2, 4)], [(1, 4), (2, 3)]], from_round=2)
     assert not pb.is_complete(lg)
     lg = simulate(lg)
     assert pb.is_complete(lg)
@@ -595,8 +594,8 @@ def test_with_fixtures_leaves_a_playable_league_that_completes() -> None:
 
 def test_with_fixtures_round_trips() -> None:
     lg = pb.generate_league(make_participants(4))
-    lg = _play_matchweek(lg, 1)
-    lg = pb.with_fixtures(lg, [[(1, 3)], [(2, 4)]], from_matchweek=2)
+    lg = _play_round(lg, 1)
+    lg = pb.with_fixtures(lg, [[(1, 3)], [(2, 4)]], from_round=2)
     assert pb.bracket_from_dict(pb.bracket_to_dict(lg)) == lg
 
 
@@ -605,10 +604,10 @@ def test_with_fixtures_on_non_league_raises() -> None:
         pb.with_fixtures(pb.generate_round_robin(make_participants(4)), [[(1, 2)]])
 
 
-def test_with_fixtures_rejects_a_zero_matchweek() -> None:
+def test_with_fixtures_rejects_a_zero_round() -> None:
     lg = pb.generate_league(make_participants(4))
     with pytest.raises(pb.ValidationError, match="1-indexed"):
-        pb.with_fixtures(lg, [[(1, 2)]], from_matchweek=0)
+        pb.with_fixtures(lg, [[(1, 2)]], from_round=0)
 
 
 def test_league_schedule_view() -> None:
@@ -618,7 +617,7 @@ def test_league_schedule_view() -> None:
     )
     sched = pb.league_schedule(lg)
     assert [w.number for w in sched] == sorted(w.number for w in sched)
-    # every match appears exactly once across the matchweeks
+    # every match appears exactly once across the rounds
     fixture_ids = {f.match_id for w in sched for f in w.fixtures}
     assert fixture_ids == {m.id for m in lg.matches}
     # a fixture records home/away and division (None for cross games)

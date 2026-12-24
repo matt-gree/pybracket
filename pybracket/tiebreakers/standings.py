@@ -116,6 +116,8 @@ def get_standings(
     ``participant_ids`` restricts ranking to a subset (e.g. one league division's teams), ranked
     by their full record against everyone they played; the rest of the field is ignored.
 
+    A league made with ``rank_by="average"`` is ranked on wins (or points) per match.
+
     A bracket ended early is ranked by the :class:`~pybracket.SettlePolicy` it was ended with, and
     its no-shows come last. Where that ranks by average, ``tiebreaker_scores`` holds averages, and
     players level on the first of them are separated by who played more matches.
@@ -149,7 +151,10 @@ def _table(bracket: Bracket, pids: list[Any], average: bool = False) -> list[Sta
     ended = bracket.config.get("ended") or {}
     settle = SettlePolicy(ended.get("settle", SettlePolicy.TOTAL))
     no_shows = set(ended.get("no_shows", ()))
-    average = average or settle is not SettlePolicy.TOTAL
+    if ended:  # whoever ended it chose how to compare uneven records
+        average = average or settle is not SettlePolicy.TOTAL
+    else:
+        average = average or bracket.config.get("rank_by") == "average"
     counted = [m for m in bracket.matches if m.tiebreak_set is None]
     if not no_shows:
         return _rank(bracket, pids, counted, average)

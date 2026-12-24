@@ -207,18 +207,80 @@ are yours to keep.
 
 ### Leagues (regular-season play)
 
-A `league` is a round-robin season with a schedule, optional divisions, cross-division play,
-and home/away double rounds — built up with composable transforms (valid before play starts).
+A `league` is a season with a schedule. With no options everyone plays everyone once. The choices
+are separate, so any of them go together:
 
 ```python
-league = pb.generate_league(teams, divisions=2)              # 2-division single round-robin
-league = pb.with_home_away(league)                            # home/away double round-robin
-league = pb.with_points(league, pb.PointsSystem(3, 1, 0))
-league = pb.with_cross_division(
-    league, pb.CrossDivision(games_per_team=2, pairing="balanced"))
+from pybracket import Calendar, Matchups, Pick
 
+league = pb.generate_league(
+    teams,
+    divisions=2,
+    matchups=Matchups(others=Pick(2, by="closest")),   # division once, plus 2 from the other
+    calendar=Calendar(label="Week", off_rounds=[5], unavailable={7: [3]}),
+    points=pb.PointsSystem(3, 1, 0),
+)
+print(pb.schedule_report(league))                      # check it before you post it
+
+pb.league_schedule(league)         # rounds -> fixtures (home/away/division) for UIs
 pb.division_standings(league, 0)   # one division's table; pb.get_standings(league) -> overall
-pb.league_schedule(league)         # matchweeks -> fixtures (home/away/division) for UIs
+```
+
+**Who plays whom** (`Matchups`):
+
+| You want | Write |
+|---|---|
+| Everyone home and away | `double=True`, or `Matchups(division=2)` in one division |
+| 10 matches each, evenly strong opponents | `Matchups(matches=10)` |
+| Division twice, everyone else once | `Matchups(division=2, others=1)` |
+| Your equal in the other division and one above or below | `Matchups(others=Pick(2, by="closest"))` |
+| Two opponents from each of 4 strength tiers | `Matchups(division=Pick(8, by="tiers", tiers=4))` |
+| A random draw | `Matchups(division=Pick(6, by="random"), seed=3)` |
+| Rivals always meet, some pairs never | `Matchups(matches=8, always=[(1, 2)], never=[(3, 4)])` |
+| Two players meet exactly 4 times | `Matchups(exactly={(1, 2): 4})` |
+| The whole season pair by pair | `Matchups(division=0, exactly={(1, 2): 5, (1, 3): 2, ...})` |
+| Top tier 3 times each, bottom once, 2 matches between tiers | `Matchups(between={(0, 0): 3, (1, 1): 1, (0, 1): Pick(2)})` |
+| Division twice, conference once, 2 from the other | `Matchups(division=2, conference=1, others=Pick(2))` |
+
+Strength is the seed, so seed a season from the last one's table. If the numbers don't divide, one
+team plays a match fewer, and where divisions are of different sizes a pair may meet twice.
+
+**Tiers and conferences.** Divisions are equals unless you say `tiered=True`, which makes them
+levels: the best seeds go in the first, and its last team counts as stronger than the second's best.
+`conferences=2` groups divisions, and each conference then has its own tiers if the league is tiered.
+`between` gives chosen divisions rules of their own, by number from 0.
+
+```python
+league = pb.generate_league(teams, divisions=2, tiered=True)            # top tier, bottom tier
+league = pb.generate_league(teams, divisions=4, conferences=2)
+pb.conference_standings(league, 0)                                      # one conference's table
+```
+
+**Tables** rank on wins (or points). When some play more matches than others, `rank_by="average"`
+ranks on wins (or points) per match instead.
+
+**When** (`Calendar`). A round is whatever you play by: a week, a day, a slot on the night. `label`
+names it. `rounds` sets the length (otherwise it is as short as possible), `per_round` allows more
+than one match each, `off_rounds` are breaks, `unavailable` is when a team can't play, `fixed` puts a
+match in a round, `rematch_gap` keeps return matches apart, and `interleague` says where matches
+between divisions go. `open=True` has no rounds at all: play by a deadline.
+
+**Home and away** is evened out over the season with no more than two in a row wherever possible.
+`homes="split"` says each match has one game at each side's home, and `homes="none"` that it
+doesn't matter.
+
+A setup that can't be done is refused with the reason. `schedule_report` notes anything that came
+out uneven.
+
+**During the season**, results always stay:
+
+```python
+league = pb.postpone(league, match_id)                       # next round both are free, or a new one
+league = pb.reschedule(league, from_round=6,                 # new rounds for what's left to play
+                       calendar=Calendar(per_round=2))
+league = pb.split_league(league, 2, from_round=12)           # top and bottom halves play on
+teams, divisions = pb.next_season(league, move=2)            # final table, 2 up and 2 down
+league = pb.generate_league(teams, divisions=divisions, tiered=True)
 ```
 
 Divisions can be chosen rather than snake-dealt, and `intra_division=False` plays only across
@@ -241,39 +303,38 @@ league = pb.add_participant(league, pb.Participant(id=99, seed=9, name="Expansio
                             division=1)   # default: the smallest division
 ```
 
-The schedule lives in match metadata (matchweek, home/away, venue) the TO can edit freely. A
+Home and away live in match metadata, which the TO can edit freely. A
 league is also a `Phase` format, so `season → playoffs` is just a `Tournament` whose second
 phase pulls qualifiers via a `Qualification`. See [LEAGUES_DESIGN.md](LEAGUES_DESIGN.md).
 
-To own the schedule outright, pass `fixtures` — a list of matchweeks, each a list of
+To own the schedule outright, pass `fixtures` — a list of rounds, each a list of
 `(home_id, away_id)`:
 
 ```python
 league = pb.generate_league(teams, fixtures=[
-    [(1, 2), (3, 4)],     # matchweek 1
-    [(4, 1), (3, 2)],     # matchweek 2 — repeat pairings across weeks are fine
+    [(1, 2), (3, 4)],     # round 1
+    [(4, 1), (3, 2)],     # round 2 — repeat pairings are fine
 ])
 ```
 
-pybracket checks only that the schedule is playable (known ids, nobody twice in a matchweek) and
-otherwise plays it as given. This is the escape hatch for constraints the library doesn't model —
-venue availability, no three consecutive home games, derby spacing: solve them yourself and hand
-in the fixtures. It replaces the generated schedule, so it can't be combined with `double` or
-`cross_division`; `divisions` still applies and labels each fixture.
+pybracket checks only that the schedule is playable (known ids, nobody twice in a round) and
+otherwise plays it as given. This is the escape hatch for what the options don't cover, such as
+venues, dates and travel. It replaces the generated schedule, so it can't be combined with
+`matchups`, `double` or `cross_division`; `divisions` still applies and labels each fixture.
 
-Mid-season, `with_fixtures` rewrites only the rest of the season. Every matchweek before
-`from_matchweek` is frozen, results and all:
+Mid-season, `with_fixtures` rewrites only the rest of the season. Every round before
+`from_round` is frozen, results and all:
 
 ```python
 league = pb.with_fixtures(league, [
-    [(1, 3), (2, 4)],     # becomes matchweek 13
-    [(1, 4), (2, 3)],     # matchweek 14
-], from_matchweek=13)
+    [(1, 3), (2, 4)],     # becomes round 13
+    [(1, 4), (2, 3)],     # round 14
+], from_round=13)
 ```
 
-Unlike the other transforms — which regenerate the whole season and so only work before it starts
-— this one is for a season already underway. It raises rather than discard a result at
-`from_matchweek` or later; unwind those first.
+The other `with_*` transforms regenerate the whole season, so they only work before it starts.
+An empty list ends the season early. It raises rather than discard a result at
+`from_round` or later; unwind those first.
 
 ### Multi-stage tournaments (pools → bracket and beyond)
 

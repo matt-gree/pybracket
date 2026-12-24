@@ -282,8 +282,8 @@ them:
 `Participant.withdrawn_after_round: int` was considered and rejected as a fix. It closes the Swiss
 case exactly, since Swiss rounds are strictly sequential and everything after round N involving
 them is withdrawal-created. It does **not** close the league case, which is the headline one: a
-league's fixtures all pre-exist and can be played out of order, so a *postponed* matchweek-2 game
-may still be unplayed when a team withdraws after matchweek 3. `withdraw` forfeits it; a
+league's fixtures all pre-exist and can be played out of order, so a *postponed* round-2 game
+may still be unplayed when a team withdraws after round 3. `withdraw` forfeits it; a
 "round > 3" rule never finds it again.
 
 So reinstate reads its withdrawal off the audit log, which is the natural home for "what did this operation
@@ -455,13 +455,12 @@ The thing a TO most wants after a team drops — reshuffle the rest of the seaso
 thing the transforms refused. `_rebuild_league` raises once any result exists, so `with_home_away`
 and friends are start-of-season-only, by design.
 
-`with_fixtures(league, fixtures, from_matchweek=13)` is the missing primitive, and **has landed**
-(step 1 below). Played matchweeks are frozen; matchweek 13 onward is replaced by the supplied
+`with_fixtures(league, fixtures, from_round=13)` is the missing primitive, and **has landed**
+(step 1 below). Played rounds are frozen; round 13 onward is replaced by the supplied
 fixtures. Same idea as `SwissEditPolicy.REGENERATE_UNPLAYED`, and it composes with the `fixtures=`
 escape hatch: the TO solves whatever constraints they have and hands in the tail. It is
-deliberately *not* a regenerate-the-schedule call — the library does no constraint solving (a
-non-goal), and after a withdrawal the remaining schedule is unbalanced in ways only the TO can
-adjudicate. See LEAGUES_DESIGN.md §6.
+deliberately *not* a regenerate-the-schedule call; `reschedule` has since been added for that. See
+LEAGUES_DESIGN.md §6.
 
 It was separable from withdrawal, and shipped on its own.
 
@@ -524,7 +523,7 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
 
 ## Proposed order
 
-1. ~~`with_fixtures(..., from_matchweek=)`~~ — **done.** Independent, useful alone, unblocks the
+1. ~~`with_fixtures(..., from_round=)`~~ — **done.** Independent, useful alone, unblocks the
    reshuffle case.
 2. The **audit log** ([AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md)) — pulled ahead of the rest of
    this work, so withdrawal lands reversible in one piece rather than arriving twice. Pre-release,

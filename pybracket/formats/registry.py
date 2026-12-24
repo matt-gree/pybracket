@@ -21,6 +21,7 @@ from ..models.cross_division import CrossDivision
 from ..models.enums import BracketFormat, BracketState
 from ..models.participant import Participant
 from ..models.points import PointsSystem
+from ..models.season import Calendar, Matchups
 from ..series import carry_series
 from ..tiebreakers.standings import deserialize_tiebreakers
 from .base import Arrange
@@ -68,6 +69,10 @@ def _from_data(name: str, value: Any, participants: list[Participant] | None = N
         return PointsSystem.from_spec(value)
     if name == "cross_division" and isinstance(value, dict):
         return CrossDivision.from_spec(value)
+    if name == "matchups" and isinstance(value, dict):
+        return Matchups.from_spec(value)
+    if name == "calendar" and isinstance(value, dict):
+        return Calendar.from_spec(value)
     if name == "bye_rounds":
         # JSON turns seed numbers into strings. A zero asks for nothing, so it is dropped: a
         # completed map lists every seed, and would name ones a smaller field doesn't have.
@@ -199,6 +204,14 @@ def rebuild(bracket: Bracket, participants: list[Participant], **overrides: Any)
     if awaiting := [uid for uid in bracket.config.get("awaiting", ()) if uid in ids]:
         new.config["awaiting"] = awaiting
         settle_initial(new)
+    if bracket.config.get("rearranged") and "matchups" not in overrides:
+        # Rebuilt from the board, but the options it started from still say who plays whom.
+        ids = {p.id for p in participants}
+        for name in ("double", "cross_division", "matchups", "calendar"):
+            if (kept := bracket.config.get(name)) is not None:
+                new.config[name] = kept.only(ids) if name in ("matchups", "calendar") else kept
+        new.config["rearranged"] = True
+        new.config.pop("manual_schedule", None)
     if "best_of" not in overrides:
         carry_series(new, bracket)
     return new
@@ -221,7 +234,11 @@ def _league_arguments(bracket: Bracket, participants: list[Participant]) -> dict
                 f"Regenerate it with generate_league(..., divisions=[...]) naming theirs."
             )
         out["divisions"] = [[pid for pid in roster if pid in ids] for roster in rosters]
-    if config.get("manual_schedule"):
+    ids = {p.id for p in participants}
+    for name in ("matchups", "calendar"):
+        if config.get(name) is not None:
+            out[name] = config[name].only(ids)  # they may name somebody who has left
+    if config.get("manual_schedule") or config.get("rearranged"):
         # Regenerating from config would silently replace a TO-supplied schedule with a generated
         # one. Nothing has been played (every caller guards that), so the board still *is* that
         # schedule: recover it and hand it back, letting the rebuild change only what it names.
@@ -229,4 +246,7 @@ def _league_arguments(bracket: Bracket, participants: list[Participant]) -> dict
         out["fixtures"] = recover_fixtures(bracket)
         out["double"] = False
         out["cross_division"] = None
+        out["matchups"] = None
+        if out.get("calendar") is not None:
+            out["calendar"] = out["calendar"].for_fixtures()
     return out

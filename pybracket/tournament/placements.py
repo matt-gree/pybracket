@@ -103,10 +103,12 @@ def _tiers(phase: Phase) -> list[list[tuple[Any, str]]]:
     league = divisioned_league(phase)
     ranked: list[dict[int, list[tuple[Any, str]]]] = []
     if league is not None:
-        from ..formats.league import division_standings, league_divisions
+        from ..formats.league import division_standings, league_levels
 
-        for d in range(len(league_divisions(league))):
-            ranked.append(_by_rank([(s.participant_id, s.rank, "") for s in
+        for d, level in enumerate(league_levels(league)):
+            # In a tiered league, the last of one tier finishes above the first of the next.
+            above = level * len(league.participants)
+            ranked.append(_by_rank([(s.participant_id, above + s.rank, "") for s in
                                     division_standings(league, d)]))
     else:
         ranked = [_by_rank(_ranks(b)) for b in phase.brackets]

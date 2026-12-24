@@ -108,6 +108,7 @@ pybracket/
 ├── tiebreakers/       # standings and the tiebreaker chain
 ├── pairing/           # Swiss pairing: Dutch, Monrad, Buchholz fold
 ├── seeding/           # seed orders, pools, byes
+├── scheduling/        # league seasons: who plays whom, when, and who hosts
 ├── tournament/        # multi-stage: wiring, phases, corrections, placements
 ├── operations.py      # who is in a bracket: reseed, late entry, publish, rename
 ├── series.py          # best-of settings

@@ -22,6 +22,7 @@ from ..models.match import Match
 from ..models.participant import Participant
 from ..models.points import PointsSystem
 from ..models.round import Round
+from ..models.season import Calendar, Matchups
 from ..models.series import _as_json, as_label
 from ..models.tournament import Phase, Qualification, SlotRef, Tournament
 
@@ -293,7 +294,7 @@ def _config_to_dict(config: dict[str, Any]) -> dict[str, Any]:
     for key, value in config.items():
         if isinstance(value, PairingMethod):
             out[key] = value.value
-        elif isinstance(value, (PointsSystem, CrossDivision)):
+        elif isinstance(value, (PointsSystem, CrossDivision, Matchups, Calendar)):
             out[key] = value.to_spec()
         else:
             out[key] = value
@@ -314,6 +315,10 @@ def _config_from_dict(config: dict[str, Any]) -> dict[str, Any]:
     cd = out.get("cross_division")
     if isinstance(cd, dict):
         out["cross_division"] = CrossDivision.from_spec(cd)
+    if isinstance(out.get("matchups"), dict):
+        out["matchups"] = Matchups.from_spec(out["matchups"])
+    if isinstance(out.get("calendar"), dict):
+        out["calendar"] = Calendar.from_spec(out["calendar"])
     # The bye maps go from seed to count; JSON turns their int keys into strings.
     for key in ("bye_rounds", "bye_rounds_requested", "bye_rounds_added"):
         if isinstance(out.get(key), dict):

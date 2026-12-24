@@ -2,7 +2,7 @@
 
 Both formats are fully scheduled up front, so a late entrant needs fixtures of their own: one
 against every opponent they would have met (``times`` meetings in a round robin, two legs in a
-double league). Rounds are ordinals, not dates, so the games go where they fit:
+double league). The games go where they fit:
 
 1. into a round nobody has played in yet, wherever both players are free that round, earliest
    first. In an odd round robin the player resting that round holds a bye match with an empty
@@ -11,12 +11,17 @@ double league). Rounds are ordinals, not dates, so the games go where they fit:
 2. otherwise into new rounds appended after the last one, one newcomer game per round, since a
    player cannot play twice in a round.
 
+A league that lets teams play more than once a round has room until that limit is reached, and in an
+open season every match simply joins the one round there is.
+
 Nothing already scheduled moves, so no result and no match id changes. Played rounds are never
-used: a game slotted into a finished matchweek would rewrite what that week was.
+used: a game slotted into a finished round would rewrite what it was.
 """
 
 from __future__ import annotations
 
+from collections import Counter
+from itertools import count
 from typing import Any
 
 from ..errors import ValidationError
@@ -25,9 +30,18 @@ from ..models.enums import AdvancementType, BracketSide, MatchStatus
 from ..models.match import Match
 from ..models.participant import Participant
 from ..models.round import Round
+from ..models.season import Calendar, Pick
 from ..models.series import apply_series, series_for
 from ..naming.round_names import round_robin_round_name
 from .base import make_match
+from .league import (
+    _conference_of,
+    league_levels,
+    league_places,
+    league_rules,
+    round_limit,
+    rounds_for,
+)
 
 __all__ = ["move_clashes", "schedule_late_entrant"]
 
@@ -50,17 +64,17 @@ def schedule_late_entrant(
     if not opponents:
         raise ValidationError("There is nobody left for the late entrant to play.")
 
-    week_of = _round_key(b)
-    busy: dict[int, set[Any]] = {}
+    limit = round_limit(b)
+    busy: dict[int, Counter[Any]] = {}
     started: set[int] = set()
     rests: dict[tuple[int, Any], Match] = {}
     for m in b.matches:
-        r = week_of(m)
+        r = m.round_number
         if _is_rest(b, m):
             rests[(r, m.winner_id)] = m
             continue
         if m.status is not MatchStatus.NOT_NEEDED:
-            busy.setdefault(r, set()).update(
+            busy.setdefault(r, Counter()).update(
                 x for x in (m.participant1_id, m.participant2_id) if x is not None
             )
         if m.advancement_type in (AdvancementType.RESULT, AdvancementType.DRAW) or m.games:
@@ -68,7 +82,10 @@ def schedule_late_entrant(
             # settles every round the leaver had left, and those are exactly the slots a
             # late entrant taking their place should fill.
             started.add(r)
-    last = max(busy, default=0)
+
+    calendar: Calendar | None = b.config.get("calendar") if b.format == "league" else None
+    off = set(calendar.off_rounds) if calendar else set()
+    away = {(t, r) for t, shut in calendar.unavailable for r in shut} if calendar else set()
 
     next_id = max((m.id for m in b.matches), default=0) + 1
     home_count = _home_counts(b)
@@ -77,19 +94,16 @@ def schedule_late_entrant(
     for opponent in opponents:
         meetings[opponent] = meetings.get(opponent, 0) + 1
         slot = next(
-            (
-                r
-                for r in range(1, last + 1)
-                if r not in started
-                and newcomer.id not in busy.get(r, set())
-                and opponent not in busy.get(r, set())
-            ),
-            None,
+            r
+            for r in count(1)
+            if limit is None
+            or r not in started
+            and (newcomer.id, r) not in away
+            and (opponent, r) not in away
+            and r not in off
+            and max(busy.get(r, Counter())[x] for x in (newcomer.id, opponent)) < limit
         )
-        if slot is None:
-            last += 1
-            slot = last
-        busy.setdefault(slot, set()).update({newcomer.id, opponent})
+        busy.setdefault(slot, Counter()).update((newcomer.id, opponent))
         rest = rests.pop((slot, opponent), None)
         if rest is not None:
             _fill_rest(rest, newcomer.id)
@@ -111,31 +125,33 @@ def move_clashes(b: Bracket, restored: list[int]) -> list[int]:
     goes to the first round nobody has played in where both players are free, or to a new one.
     Returns the matches moved.
     """
-    week_of = _round_key(b)
+    limit = round_limit(b)
     moved: list[int] = []
+    if limit is None:
+        return moved
     for m in [m for m in b.matches if m.id in set(restored)]:
-        pair = {m.participant1_id, m.participant2_id}
-        busy: dict[int, set[Any]] = {}
+        pair = (m.participant1_id, m.participant2_id)
+        busy: dict[int, Counter[Any]] = {}
         started: set[int] = set()
         for other in b.matches:
             if other is m or other.status is MatchStatus.NOT_NEEDED:
                 continue
-            r = week_of(other)
-            busy.setdefault(r, set()).update((other.participant1_id, other.participant2_id))
+            r = other.round_number
+            busy.setdefault(r, Counter()).update((other.participant1_id, other.participant2_id))
             if other.advancement_type in (AdvancementType.RESULT, AdvancementType.DRAW) or (
                 other.games
             ):
                 started.add(r)
-        if not pair & busy.get(week_of(m), set()):
+
+        def room(r: int, busy: dict[int, Counter[Any]] = busy, pair: Any = pair) -> bool:
+            return max(busy.get(r, Counter())[x] for x in pair) < limit
+
+        if room(m.round_number):
             continue
         last = max(busy)
-        to = next(
-            (r for r in range(1, last + 1) if r not in started and not pair & busy.get(r, set())),
-            last + 1,
+        m.round_number = next(
+            (r for r in range(1, last + 1) if r not in started and room(r)), last + 1
         )
-        m.round_number = to
-        if "matchweek" in m.metadata:
-            m.metadata["matchweek"] = to
         moved.append(m.id)
     if moved:
         _rebuild_rounds(b)
@@ -168,8 +184,9 @@ def _league_opponents(b: Bracket, pid: Any, division: int | None) -> tuple[int, 
     rosters: list[list[Any]] = b.config.get("divisions") or [[]]
     if division is None:
         # The smallest division (the last of equals), which is where snake seeding would have
-        # dealt one more team.
-        division = min(range(len(rosters)), key=lambda d: (len(rosters[d]), -d))
+        # dealt one more team. In a tiered league, newcomers start at the bottom.
+        levels = league_levels(b)
+        division = min(range(len(rosters)), key=lambda d: (-levels[d], len(rosters[d]), -d))
     if not 0 <= division < len(rosters):
         raise ValidationError(f"No division {division} (this league has {len(rosters)}).")
     if len(rosters) == 1 and not b.config.get("divisions"):
@@ -180,22 +197,39 @@ def _league_opponents(b: Bracket, pid: Any, division: int | None) -> tuple[int, 
     rosters[division].sort(key=lambda x: seed_of.get(x, 0))
 
     active = {p.id for p in b.participants if not p.withdrawn}
-    cross = b.config.get("cross_division")
-    across = cross is not None and cross.pairing == "round_robin"
-    mates = [x for x in rosters[division] if x != pid and x in active]
-    others = [x for d, r in enumerate(rosters) if d != division for x in r if x in active]
+    rules = league_rules(b)
+    conference_of = _conference_of(b.config.get("conferences"), len(rosters))
+    place = league_places(b)
+    # Their division first, then the others in order, those under one rule together.
+    scopes: dict[Any, list[Any]] = {}
+    ruled: dict[Any, tuple[int | Pick, int]] = {}
+    barred = {x for pair in rules.never if pid in pair for x in pair}
+    for d in sorted(range(len(rosters)), key=lambda d: (
+        d != division, conference_of[d] != conference_of[division], d
+    )):
+        scope, rule = rules.rule_for(division, d, conference_of[d] == conference_of[division])
+        count = rule.count if isinstance(rule, Pick) else 0
+        if isinstance(rule, Pick) and scope == (d, division) and d != division:
+            # The count is for each of their teams. Ours share those matches out.
+            count = round(count * len(rosters[d]) / len(rosters[division]))
+        ruled[scope] = rule, count
+        scopes.setdefault(scope, []).extend(
+            x for x in rosters[d] if x != pid and x in active and x not in barred
+        )
     opponents: list[Any] = []
-    if b.config.get("intra_division", True):
-        opponents += mates * (2 if b.config.get("double") else 1)
-    if cross is not None and across:
-        opponents += others * (2 if cross.repeat_home_away else 1)
+    for scope, group in scopes.items():
+        rule, count = ruled[scope]
+        if isinstance(rule, Pick):
+            # Whoever finished nearest them, whichever way the season's own draw was made.
+            group = sorted(group, key=lambda x: abs(place[x] - place[pid]))[:count]
+        opponents += group * (rule.times if isinstance(rule, Pick) else rule)
+    if rules.matches is not None:
+        # As many matches as everyone else has, topped up from the teams with the fewest.
+        played = Counter(x for m in b.matches for x in (m.participant1_id, m.participant2_id))
+        rest = [x for group in scopes.values() for x in group if x not in opponents]
+        rest.sort(key=lambda x: (played[x], abs(place[x] - place[pid])))
+        opponents = (opponents + rest)[: rules.matches]
     return division, opponents
-
-
-def _round_key(b: Bracket) -> Any:
-    if b.format == "league":
-        return lambda m: int(m.metadata.get("matchweek", m.round_number))
-    return lambda m: m.round_number
 
 
 def _home_counts(b: Bracket) -> dict[Any, int]:
@@ -235,7 +269,6 @@ def _fixture(
             participant1_id=home,
             participant2_id=away,
             metadata={
-                "matchweek": round_number,
                 "home_id": home,
                 "away_id": away,
                 "division": division if same else None,
@@ -254,9 +287,7 @@ def _fixture(
 def _rebuild_rounds(b: Bracket) -> None:
     """Rounds follow the matches. Names carry "Final" on the last, so they are all renamed."""
     if b.format == "league":
-        from .league import _rounds_for
-
-        b.rounds = _rounds_for(b.matches, int(b.config.get("best_of", 1)))
+        b.rounds = rounds_for(b.matches, b.config)
         return
     by_round: dict[int, list[int]] = {}
     for m in b.matches:

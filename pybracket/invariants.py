@@ -18,6 +18,7 @@ from typing import Any
 from .advancement.engine import draws_allowed
 from .advancement.queries import is_complete
 from .errors import InvariantError
+from .formats.league import round_limit
 from .models.bracket import Bracket
 from .models.enums import (
     PLAYED_RESULTS,
@@ -234,31 +235,31 @@ def _check_feeders(bracket: Bracket, by_id: dict[int, Match], out: list[str]) ->
 
 
 def _check_one_match_per_round(bracket: Bracket, out: list[str]) -> None:
-    """Nobody is scheduled twice in one round.
+    """Nobody is scheduled twice in one round (or more often than their league's calendar allows).
 
     In an elimination bracket this holds for every match. In a standings format it is checked
     for the matches still to be played: a substitute who returns takes over the leaver's
     remaining fixtures, which can sit in a round where they already played one of their own.
     """
     elimination = bracket.format not in STANDINGS_FORMATS
-    seen: dict[tuple[BracketSide, int], set[Any]] = {}
+    limit = round_limit(bracket)
+    seen: dict[tuple[BracketSide, int], Counter[Any]] = {}
     for m in bracket.matches:
         if m.status is MatchStatus.NOT_NEEDED:
             continue
         if not elimination and m.status in _SETTLED:
             continue
-        # A league's round is its matchweek (metadata wins, as in every league read-model).
-        number = int(m.metadata.get("matchweek", m.round_number))
-        taken = seen.setdefault((m.bracket_side, number), set())
+        taken = seen.setdefault((m.bracket_side, m.round_number), Counter())
         for pid in (m.participant1_id, m.participant2_id):
             if pid is None:
                 continue
-            if pid in taken:
+            taken[pid] += 1
+            if limit is not None and taken[pid] > limit:
+                often = "twice" if limit == 1 else f"more than {limit} times"
                 out.append(
-                    f"{pid!r} plays twice in {m.bracket_side.value} round {number} "
+                    f"{pid!r} plays {often} in {m.bracket_side.value} round {m.round_number} "
                     f"(match {m.id})."
                 )
-            taken.add(pid)
 
 
 def _check_state(bracket: Bracket, out: list[str]) -> None:

@@ -126,7 +126,7 @@ class PhaseSpec:
     - single_elim: ``third_place_match``, ``survivors``
     - double_elim: ``grand_final_reset``, ``survivors``, ``losers_start``, ``drops``
     - gauntlet: ``style``, ``opponent_choice``, ``choice_scope``
-    - league: ``double``, ``best_of``, ``cross_division`` — but a league's divisions are
+    - league: everything ``generate_league`` takes, such as ``matchups`` and ``calendar`` — but a league's divisions are
       ``groups=N`` (they label one shared bracket, not N sub-brackets)
 
     For every non-league format, ``groups=N`` builds N parallel sub-brackets (pools).

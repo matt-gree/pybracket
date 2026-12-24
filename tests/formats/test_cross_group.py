@@ -38,7 +38,7 @@ def test_every_player_meets_every_player_on_the_other_side() -> None:
     assert all(m.metadata["division"] is None for m in b.matches)
 
 
-def test_nine_games_in_three_matchweeks_nobody_twice_a_week() -> None:
+def test_nine_games_in_three_rounds_nobody_twice_a_week() -> None:
     b = _triple_play()
     assert len(b.rounds) == 3
     for r in b.rounds:

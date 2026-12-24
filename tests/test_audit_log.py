@@ -51,7 +51,7 @@ def test_with_participants_does_not_drop_the_history() -> None:
 
 def test_with_fixtures_does_not_drop_the_history() -> None:
     lg = pb.generate_league(make_participants(4))
-    lg = pb.with_fixtures(lg, [[(1, 2)]], from_matchweek=1)
+    lg = pb.with_fixtures(lg, [[(1, 2)]], from_round=1)
     assert _ops(lg) == ["generate_league", "with_fixtures"]
 
 

@@ -36,7 +36,7 @@ class Event:
     """One entry in a bracket's history: one public operation call that changed it.
 
     The log is append-only, and is a *history*, not an undo stack — an undo stack is LIFO, and
-    reinstating a team three matchweeks after they withdrew is not. Entries instead carry enough
+    reinstating a team three rounds after they withdrew is not. Entries instead carry enough
     to reverse themselves individually (``data``), and the operations that reverse them check
     first that nothing since has touched what they would restore.
     """

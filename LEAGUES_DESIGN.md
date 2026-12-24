@@ -24,7 +24,7 @@ phase with a `Qualification`.
 
 Today round-robin is a single cycle scheduled by the circle method; "pools" is a grouped
 round-robin phase. Neither models a real league season: no return fixtures (home/away), no
-cross-division games, no points/draws, no editable matchweek schedule. Leagues are the most
+cross-division games, no points/draws, no editable round schedule. Leagues are the most
 common "regular season" shape and the natural front half of `season → playoffs`.
 
 The TO's mental model (from design Q&A): *set up divisions, then apply transformations* — make
@@ -42,7 +42,7 @@ auto-generated defaults plus a few named strategies**, and let the TO edit from 
 3. **Cross-division play is auto-generated from a game count, with a pairing strategy** the TO
    picks: `balanced` (by seed), `random`, or `top_seed_favored`. (Plus "none" = isolated
    divisions = today's pools.)
-4. **The schedule lives in match metadata**, not a heavy new object: matchweek, home/away,
+4. **The schedule lives in match metadata**, not a heavy new object: round, home/away,
    date, venue, etc. The generator *writes* these; the TO edits them. The ranking engine never
    reads metadata (preserving the existing invariant) — see §6.
 5. **`league` is its own format** (not sugar over `round_robin`). Confirmed: the config surface
@@ -69,7 +69,7 @@ Phase(format="league", groups=D, config={
 Plus a `fixtures` argument to `generate_league` (not config — see §6) for a TO-supplied schedule:
 
 ```python
-fixtures: list[list[tuple[Any, Any]]] | None   # None = generate; else matchweeks of (home, away)
+fixtures: list[list[tuple[Any, Any]]] | None   # None = generate; else rounds of (home, away)
 ```
 
 - `groups=D` are the **divisions** (reuses the grouping mechanism: snake assignment, per-group
@@ -116,35 +116,71 @@ reuses the existing grouping:
 - A configured `PointsSystem` + tiebreaker chain is set on the league phase (or inherited from
   the tournament default).
 
-## 6. Scheduling (matchweeks via metadata)
+## 6. Scheduling
 
-The schedule is the existing `Round` list (one **matchweek** per round) plus per-match
-metadata. The generator writes, the TO edits; the **ranking engine never reads metadata**.
+A season is three separate questions, each answered by one pure step in `pybracket/scheduling/`:
 
-Per-match metadata keys the generator writes:
+1. **Who plays whom** (`matchups.py`, from `Matchups`). Whole groups meet a set number of times.
+   Where a team plays only some of a group, `Pick` says how they are chosen, and the choice is made
+   for everyone at once: cheapest pairs first, then swaps that make the draw better. Everyone gets
+   the number asked for, or one fewer for a single team where the total is odd.
+2. **When** (`rounds.py`, from `Calendar`). Round robins go in their usual order, matches between
+   divisions get rounds of their own, and anything left over is placed by moving others out of the
+   way. The season is the shortest that works unless `rounds` sets it.
+3. **Where** (`venues.py`). Each team's matches 1 and 2, 3 and 4, and so on are one home and one
+   away. That is always possible, since the matches joined this way form lines and even loops, and
+   it rules out three in a row. A return match always swaps hosts, which comes first, so a few home
+   and away seasons (mostly odd divisions of 13 or more) keep a run of three.
 
-```
-{ "matchweek": 3, "home_id": 12, "away_id": 7, "date": None, "venue": None }
-```
+   Where that leaves runs of three, `runs.py` trades whole rounds of the same kind (which never breaks
+   a schedule) and hosts together until they are gone or nearly so. Seasons with four or more
+   divisions playing home and away keep a few.
 
-- **Single RR (`double=False`):** circle method as today; each pairing once. `home_id`/`away_id`
-  alternate to balance home/away across the season.
-- **Home/away (`double=True`):** every pairing twice with venues swapped; matchweeks are
-  mirrored (week *k* and week *k+R*), the standard double-round-robin construction. Balanced so
-  no team plays too many consecutive home/away (best-effort; §13 for hard constraints).
-- **Odd team count:** a bye each matchweek (one team rests), recorded as a `BYE`/`NOT_NEEDED`
-  match or a `metadata["bye_id"]` on the round — matching how round-robin handles odd fields.
-- **Editing:** the TO reorders matchweeks or swaps a match's `matchweek`/`home_id`/`venue` in
-  metadata; nothing in standings depends on it, so edits never invalidate results.
+**Which rule applies** to a pair: `exactly`, then `between` for their two divisions, then `division`,
+`conference` or `others`. A pair in `exactly` counts towards a `Pick` and towards `matches`.
 
-A `league_schedule(bracket) -> list[Matchweek]` view assembles the rounds+metadata into a
-convenient read model (matchweek → list of fixtures) for UIs, without storing a second copy.
+**Tiers.** `tiered=True` says the divisions are levels, best first (within each conference, if there
+are any). It changes three things: how teams are dealt, strength of opposition (`league_places`), and
+the order of `next_season` and `tournament_placements`. Who plays whom is still up to `Matchups`.
+
+**Uneven numbers of matches** are now easy to ask for, and a table of total wins then favours whoever
+plays more. `rank_by="average"` ranks per match, and `schedule_report` suggests it when it matters.
+
+**Not built: playoff seats by conference.** A `Qualification` can take the top of each division, or
+the best runners-up across all of them, but not "the next three in this conference who didn't win
+their division". That needs a new kind of `SlotRef`.
+
+The same participants, options and seed always give the same schedule, and only the shape of the
+league matters, not who is in it.
+
+**Musts and preferences.** `rounds`, `per_round`, `off_rounds`, `unavailable`, `fixed`, `always`,
+`never` and `exactly` hold or the season is refused with the reason. `interleague`, `rematch_gap`, even opposition
+and home balance are met as nearly as possible, and `schedule_report` notes what wasn't.
+
+**The word for a round** is the organizer's (`Calendar.label`), because leagues play by the week, the
+day or the slot. Names are `f"{label} {number}"`.
+
+Each match's metadata carries `home_id`, `away_id` and `division`. The ranking engine never reads
+them, so a TO may edit them. `league_schedule(bracket) -> list[ScheduledRound]` assembles the rounds
+into a read model for UIs without storing a second copy.
+
+`double`, `cross_division` and `intra_division` are shorthands that `_as_matchups` turns into the
+same rules.
+
+### Changing a season under way
+
+`postpone` moves a match, `reschedule` gives what is left new rounds, and `split_league` replaces it
+with groups cut from the table. All three (`league_changes.py`) keep results, and the first two keep
+match ids. They reuse the steps above, starting from a later round, with the rounds already played
+counted towards home and away. They set `config["rearranged"]`: the options still describe who plays
+whom, which a late entrant needs, but no longer describe the board, so a rebuild reads the schedule
+off the matches.
 
 ### TO-supplied schedules (`fixtures=`)
 
 `generate_league(..., fixtures=[[(home, away), ...], ...])` replaces the generated schedule
-outright: each inner list is a matchweek. The library validates only that it is *playable* —
-every id known, nobody hosting themselves, nobody twice in one matchweek — and otherwise takes
+outright: each inner list is a round. The library validates only that it is *playable* —
+every id known, nobody hosting themselves, nobody twice in one round — and otherwise takes
 it as given. Repeat pairings across weeks are legal (that is what a second leg is).
 
 It is **incompatible with `double` / `cross_division`**, which exist to generate fixtures;
@@ -162,9 +198,9 @@ schedules and so refuse a manual league outright.
 
 ### Mid-season rebuilds (`with_fixtures`)
 
-`with_fixtures(league, fixtures, from_matchweek=N)` is the same escape hatch for a season already
-underway. Matchweeks before `N` are frozen — results and all — and `N` onward is replaced by the
-supplied fixtures, whose first week becomes `N`.
+`with_fixtures(league, fixtures, from_round=N)` is the same escape hatch for a season already
+underway. Rounds before `N` are frozen — results and all — and `N` onward is replaced by the
+supplied fixtures, whose first round becomes `N`.
 
 Every other transform is a whole-season regenerate, which is why `_rebuild_league` raises once any
 result exists: they cannot express "keep what was played". This one splices instead, and so is the
@@ -172,9 +208,8 @@ only transform valid mid-season. It raises rather than discard a result at `N` o
 caller unwinds first if that is really what they want.
 
 It is the primitive behind mid-season reshuffles generally, and after a **withdrawal** in
-particular (see WITHDRAWAL_DESIGN.md): the remaining schedule is then unbalanced in ways only the
-TO can adjudicate, so they solve it and hand in the tail. The library still does no constraint
-solving.
+particular (see WITHDRAWAL_DESIGN.md): `reschedule` closes the gaps, and `with_fixtures` is for a TO who
+wants to lay out the rest by hand.
 
 Two details worth recording. The league becomes `manual_schedule: True`, and `double` /
 `cross_division` are cleared — config must keep describing the board, and a later rebuild reading
@@ -182,8 +217,8 @@ a stale `double` would regenerate the wrong season. And new matches take **fresh
 recycled from the dropped tail, so a caller holding an old match id gets a lookup failure rather
 than a different fixture wearing the same number.
 
-Round names are derived from the matches (`_rounds_for`), because `matchweek_round_name` marks the
-last week `(Final)` — a name that goes stale the moment the season changes length.
+Rounds are derived from the matches (`rounds_for`), so the two can't disagree about the season's
+length.
 
 ## 7. Cross-division play
 
@@ -209,13 +244,8 @@ everyone):
 - **`round_robin`** — if `games_per_team` allows, play *all* other-division teams (full
   interleague); the others are partial rotations.
 
-Intra-division games are a full single/double RR within each division; cross games are layered
-on top into additional matchweeks. Total games per team =
-`(division size − 1) × (1 or 2) + games_per_team × (1 or 2)`.
-
-With two divisions, a `round_robin` cross pairing is scheduled by rotation (week `r` pairs the
-`i`-th of the smaller division with the `(i + r)`-th of the larger), which takes exactly as many
-matchweeks as the larger division has teams. More divisions use the greedy matchweek colouring.
+Intra-division games are a full single/double RR within each division; cross games are added on top.
+`CrossDivision` is kept for simple cases. `Matchups(others=...)` does the same and more (§6).
 
 ### Chosen divisions, and play only across them
 
@@ -228,7 +258,7 @@ than re-deal. A rebuild with a new entrant refuses, since there is no division t
 `intra_division=False` drops the games within each division. With
 `CrossDivision(pairing="round_robin")` every member of one division plays every member of the
 others and nobody plays their own side: six players in two sides of three play the nine
-games of a Triple Play night in three matchweeks. It ranks the players; for a night a *team* wins,
+games of a Triple Play night in three rounds. It ranks the players; for a night a *team* wins,
 enter two teams and play one nine-game series (see the README). It needs a `cross_division` (or `fixtures=`), since otherwise there
 would be nothing to play.
 
@@ -237,8 +267,8 @@ would be nothing to play.
 `add_participant` enters a team into a started league (or round robin). They get a fixture
 against everyone they would have met: their division (both legs in a double league), plus every
 other division when interleague play is a full round robin. `division=` picks one; by default the
-smallest. Games go into matchweeks nobody has played in yet where both teams are free, then into
-matchweeks appended at the end; nothing already scheduled moves, so no result or match id
+smallest. Games go into rounds nobody has played in yet where both teams are free, then into
+rounds appended at the end; nothing already scheduled moves, so no result or match id
 changes. A week settled only by a withdrawal's forfeits counts as unplayed, so a newcomer taking a
 withdrawn team's place fills those weeks. A manual-schedule league refuses: add the games with
 `with_fixtures`, where the TO decides where they land.
@@ -306,18 +336,15 @@ League-specific on top of it:
 
 ## 13. Open questions
 
-Resolved: **`league` is its own format**; **home/away balancing** is in (v1 best-effort:
-alternate venues, mirror the two halves; no hard constraint solver). Scoring/series/tiebreaker
+Resolved: **`league` is its own format**; **home/away balancing** is in (see §6). Scoring/series/tiebreaker
 questions (incl. per-game series, now *in*) are tracked in [SCORING_DESIGN.md](SCORING_DESIGN.md)
 §10.
 
-**Resolved 2026-07-16 — home/away hard constraints: won't do.** (No 3 consecutive home games,
-derby spacing, venue availability, broadcast windows…) This is a constraint-satisfaction solver:
-a different kind of software from the rest of the library, with an unbounded appetite for
-constraints nobody can enumerate up front — every league has one more rule. Best-effort venue
-balancing stays, and `fixtures=` (§6) is the answer for anything beyond it: run your own solver,
-hand in the result. That keeps the hard part where the domain knowledge is, and it means the
-library never has to adjudicate an infeasible constraint set.
+**Resolved 2026-07-16, reversed 2026-12-23: constraints on the schedule.** The first decision was to
+leave every hard constraint to `fixtures=`, since each league has one more rule. In practice the
+rules about *who meets and in which round* (rounds a team can't play, breaks, fixed matches, no three
+in a row) decide whether a generated schedule is usable at all, so §6 now handles them. Venues, dates,
+travel and broadcast windows are still the caller's, through `fixtures=`.
 
 Still open (league-specific):
 
@@ -332,7 +359,7 @@ Still open (league-specific):
 Scoring/series/tiebreaker tests are in [SCORING_DESIGN.md](SCORING_DESIGN.md) §11. League-side:
 
 - Single & double RR schedules: every pairing appears the right number of times; home/away
-  balance; correct matchweek count; odd-field byes.
+  balance; correct round count; odd-field byes.
 - Cross-division: each strategy produces the right game counts and legal (inter-division)
   opponents; `balanced` is rank-symmetric; `random` is reproducible under a fixed seed.
 - Transforms: `with_home_away` / `with_best_of` / `with_points` / `with_cross_division` rebuild
