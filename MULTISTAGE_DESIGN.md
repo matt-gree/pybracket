@@ -161,6 +161,13 @@ They keep the one listed first, and the first spare who isn't in already takes t
 spares the phase is one player smaller. Which spares are needed isn't known until every source is
 finished, so a phase with spares can't open early.
 
+**One table over several phases.** A source can be `"spring+fall"`. `table_phase` stands in a
+read-only phase whose bracket has both phases' matches, so every reference, tie and table works on it
+as on any other. It ranks everyone in the last phase, by that phase's tiebreakers and divisions, and
+adds the points adjusted in each. Records still never carry into a phase: the phases stay as they
+were, and only the reader adds them up. The phases must be leagues or single round robins with the
+same points system. A tie on it is settled under its own name, `break_tie(t, "spring+fall", ...)`.
+
 **Reseeding is wiring too.** `reseeded(name, sources, teams)` returns a phase per round, each a
 single elimination with `survivors` set to stop it after one round, and each fed by `top(previous,
 n)` with `seeding="rank"`. Co-survivors rank by seed, so the next round pairs the best left with the
@@ -261,7 +268,8 @@ they come from, and a list of rosters sets the groups by hand. A league that kee
 earlier league with the same `config` is the second half of a split season: `reverse_fixtures` gives
 it the first half's matches in the same order, venues swapped, so nobody hosts the same opponent in
 both. If the matches would differ (somebody left, or the first half was redrawn), it is scheduled
-from scratch. Neither can open early, because placeholders have no group.
+from scratch. Since neither its groups nor its matches depend on the order the first half finished in,
+the first half can still be corrected while it is under way, as long as nobody leaves or joins. Neither can open early, because placeholders have no group.
 
 ## 7. Seeding at a merge
 

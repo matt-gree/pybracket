@@ -13,6 +13,7 @@ from ..models.standing import Standing
 from .accumulated import AccumulatedTiebreaker
 from .base import RelationalTiebreaker, StandingsContext, Tiebreaker
 from .buchholz import BuchholzTiebreaker
+from .common_opponents import CommonOpponentsTiebreaker
 from .head_to_head import HeadToHeadTiebreaker
 from .mini_league import MiniLeagueTiebreaker
 from .mtg import (
@@ -66,6 +67,8 @@ def deserialize_tiebreakers(
                     within=spec.get("within"),
                 )
             )
+        elif kind == "common_opponents":
+            chain.append(CommonOpponentsTiebreaker(int(spec.get("minimum", 1))))
         elif kind == "record":
             chain.append(RecordTiebreaker(spec.get("within")))
         elif kind == "mini_league":

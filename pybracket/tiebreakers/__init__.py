@@ -3,6 +3,7 @@ from __future__ import annotations
 from .accumulated import AccumulatedTiebreaker
 from .base import RelationalTiebreaker, StandingsContext, Tiebreaker
 from .buchholz import BuchholzTiebreaker
+from .common_opponents import CommonOpponentsTiebreaker
 from .head_to_head import HeadToHeadTiebreaker
 from .mini_league import MiniLeagueTiebreaker
 from .mtg import (
@@ -26,6 +27,7 @@ __all__ = [
     "RelationalTiebreaker",
     "AccumulatedTiebreaker",
     "BuchholzTiebreaker",
+    "CommonOpponentsTiebreaker",
     "GameWinPercentage",
     "HeadToHeadTiebreaker",
     "MiniLeagueTiebreaker",

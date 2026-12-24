@@ -195,7 +195,8 @@ for logic, do not modify.
   dates are the caller's: hand the result to `generate_league(..., fixtures=...)`. See
   LEAGUES_DESIGN.md §6 and §13.
 - **No record carry-over between phases.** Phases are seed-only; sum `phase_results` for a
-  tournament total. See MULTISTAGE_DESIGN.md §15.
+  tournament total. See MULTISTAGE_DESIGN.md §15. `"spring+fall"` reads one table off two phases (§4)
+  and still carries nothing over.
 
 ## Design docs
 

@@ -13,7 +13,7 @@ from ..operations import adjust_points, set_tiebreakers
 from ..tiebreakers.base import Tiebreaker
 from .corrections import disturbed_phases
 from .qualifying import Source, resolve
-from .wiring import find_phase, guard_tournament_ended
+from .wiring import find_phase, guard_tournament_ended, table_phase
 
 __all__ = ["adjust_phase_points", "break_tie", "cutoff_ties", "set_phase_tiebreakers"]
 
@@ -41,7 +41,7 @@ def break_tie(
     corrected result can't leave a stale ruling behind. Calling it again replaces the order.
     """
     guard_tournament_ended(t)
-    find_phase(t, phase_id)
+    table_phase(t, phase_id)
     new = copy.deepcopy(t)
     orders = new.config.setdefault("tie_orders", {}).setdefault(phase_id, [])
     orders[:] = [o for o in orders if set(o) != set(order)]

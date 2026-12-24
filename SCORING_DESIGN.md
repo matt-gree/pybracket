@@ -183,6 +183,8 @@ tiebreakers = [
   teams, and `RecordTiebreaker(within)` is the share of those won, a draw counting half. The scopes come
   from the league's stored rosters (`StandingsContext.within`), never from match metadata. Adjusted
   points don't count here, since no match was changed.
+- **Common opponents:** `CommonOpponentsTiebreaker(minimum)` is relational: the share of matches won
+  against opponents every tied team has met, skipped if any of them has played fewer than `minimum`.
 - **Multiple inputs** and **explicit order** are just the list — position = priority. The
   existing `WinCountTiebreaker` / `StatTiebreaker` remain valid chain members (the former is
   `Accumulated("wins","for")`; `StatTiebreaker` still reads `Participant.stats` for

@@ -36,7 +36,7 @@ from .phases import (
     revert_phase,
 )
 from .placements import tournament_placements
-from .qualifying import phase_results
+from .qualifying import phase_results, phase_standings
 from .ties import adjust_phase_points, break_tie, cutoff_ties, set_phase_tiebreakers
 from .wiring import (
     all_of,
@@ -65,6 +65,7 @@ __all__ = [
     "revert_phase",
     "advance_phase",
     "phase_results",
+    "phase_standings",
     "phase_is_complete",
     "is_phase_draftable",
     "end_phase",

@@ -25,7 +25,14 @@ from ..seeding.apart import keep_apart, seat_apart, seat_by_record
 from ..seeding.pool_seeding import repair_first_round, snake_pool_assignment
 from ..utils.validation import validate_participants
 from .qualifying import Field, Source, awaiting_ids, resolve, seats_one_bracket
-from .wiring import find_phase, guard_tournament_ended, is_phase_draftable
+from .wiring import (
+    check_table,
+    find_phase,
+    guard_tournament_ended,
+    is_phase_draftable,
+    split_table,
+    table_phases,
+)
 
 __all__ = [
     "generate_tournament",
@@ -176,11 +183,14 @@ def generate_tournament(
             )
         else:
             for ref in spec.entrants.refs:
-                if ref.phase not in seen:
+                parts = [ref.phase] if ref.phase in seen else split_table(ref.phase)
+                if not set(parts) <= seen or len(set(parts)) != len(parts):
                     raise ValidationError(
                         f"Phase {spec.id!r} references {ref.phase!r}, which is not an "
                         "earlier phase."
                     )
+                if len(parts) > 1:
+                    check_table(ref.phase, [p for p in built if p.id in parts])
             phase = Phase(
                 id=spec.id, format=spec.format, config=config,
                 entrants=spec.entrants, groups=groups, group_assignment=assignment,
@@ -207,7 +217,11 @@ def _grouping(spec: PhaseSpec, earlier: list[Phase]) -> tuple[int, str | list[li
             return spec.groups, chosen
         if spec.entrants is None:
             raise ValidationError(f"Phase {spec.id!r}: the first phase has no groups to keep.")
-        from_ids = {ref.phase for ref in spec.entrants.refs}
+        ids = {p.id for p in earlier}
+        from_ids = {
+            part for ref in spec.entrants.refs
+            for part in ([ref.phase] if ref.phase in ids else split_table(ref.phase))
+        }
         counts = {p.groups for p in earlier if p.id in from_ids}
         if len(counts) != 1:
             raise ValidationError(
@@ -259,7 +273,7 @@ def _first_half(t: Tournament, phase: Phase) -> Bracket | None:
     sources = {ref.phase for ref in phase.entrants.refs}
     if phase.format != "league" or phase.group_assignment != "same" or len(sources) != 1:
         return None
-    first = find_phase(t, sources.pop())
+    first = table_phases(t, sources.pop())[-1]
     same = first.format == "league" and first.config == phase.config
     return first.brackets[0] if same else None
 
@@ -504,7 +518,9 @@ def _require_fillable(phase: Phase) -> None:
 
 def _may_overlap(a: SlotRef, b: SlotRef) -> bool:
     """Whether two references of different kinds could turn out to be the same player."""
-    if a.phase != b.phase or None not in (a.conference, b.conference) and (
+    if a.phase != b.phase:  # a combined table has the players of each phase in it
+        return bool(set(split_table(a.phase)) & set(split_table(b.phase)))
+    if None not in (a.conference, b.conference) and (
         a.conference != b.conference
     ):
         return False

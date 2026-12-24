@@ -173,8 +173,6 @@ are in SCORING_DESIGN.md §5 and §6.
 
 **Split seasons and reseeded playoffs** are phases, not league options: see MULTISTAGE_DESIGN.md §4.
 
-**Known gaps:** one table over two half seasons (each phase keeps its own records), and a tiebreaker
-on record against opponents the tied teams have in common.
 
 The same participants, options and seed always give the same schedule, and only the shape of the
 league matters, not who is in it.

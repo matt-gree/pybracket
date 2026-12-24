@@ -353,6 +353,8 @@ all_of(spec) / top(spec, n) / top_of_each_group(phase, n) / places(spec, lo, hi)
 best_of_place(phase, p, n)               # the best n of those who finished p-th in their group
 wild_cards(phase, n, after=1)            # the next best n once every group's top `after` are in
 # top, best_of_place and wild_cards take conference= for one conference of a league
+# phase can be "spring+fall": one table over the matches of both
+phase_standings(t, phase_id, group=None, conference=None) -> list[Standing]
 reseeded(name, sources, teams) -> list[PhaseSpec]    # a playoff reseeded after every round
 ```
 

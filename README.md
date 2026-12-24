@@ -188,6 +188,7 @@ different rule.
 
 In a league, `RecordTiebreaker("division")` and `RecordTiebreaker("conference")` go by the share of
 matches won inside each, and `AccumulatedTiebreaker("runs", within="division")` adds up only those.
+`CommonOpponentsTiebreaker(minimum=4)` compares tied teams on the opponents they have all played.
 
 **Points for how it was won.** Say it when you report the result, in your own words, and give the
 label (or a series score) its own points as `(winner, loser)`:
@@ -438,8 +439,13 @@ in if one team wins both halves:
 pb.PhaseSpec("fall", "league", group_assignment="same", config=rules,
              entrants=pb.Qualification(pb.all_of("spring"))),
 pb.PhaseSpec("final", "single_elim", entrants=pb.Qualification(
-    [pb.place("spring", 1), pb.place("fall", 1)], spares=pb.places("fall", 2, 8))),
+    [pb.place("spring", 1), pb.place("fall", 1)], spares=pb.places("spring+fall", 1, 8))),
 ```
+
+`"spring+fall"` is one table over both halves, so those spares are the best record of the year. It
+works wherever a phase is named as a source, in `break_tie`, and in
+`pb.phase_standings(t, "spring+fall")`, which gives the rows. Both halves must be a league (or a
+single round robin) with the same points.
 
 `group_assignment` can also be the groups themselves, `[[1, 4, 5], [2, 3, 6]]`, for a league whose
 divisions are already set or pools you draw yourself.

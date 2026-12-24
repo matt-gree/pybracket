@@ -15,10 +15,11 @@ from typing import Any
 from ..advancement.placement import get_placements
 from ..advancement.queries import is_complete
 from ..errors import BracketStateError, ValidationError
-from ..formats.league import division_standings, league_conferences
+from ..formats.league import conference_standings, division_standings, league_conferences
 from ..models.bracket import Bracket
 from ..models.enums import STANDINGS_FORMATS, AdvancementType
 from ..models.participant import Participant
+from ..models.standing import Standing
 from ..models.tournament import (
     ALL_PLACES,
     EACH_GROUP,
@@ -31,7 +32,7 @@ from ..models.tournament import (
 from ..naming.round_names import ordinal
 from ..seeding.pool_seeding import qualifier_seed_order
 from ..tiebreakers.standings import average_scores, get_standings
-from .wiring import all_brackets_complete, divisioned_league, find_phase
+from .wiring import all_brackets_complete, divisioned_league, table_phase, table_phases
 
 __all__ = [
     "Field",
@@ -40,6 +41,7 @@ __all__ = [
     "awaiting_ids",
     "changed_dependents",
     "phase_results",
+    "phase_standings",
     "referencing_phases",
     "resolve",
 ]
@@ -124,6 +126,15 @@ def awaiting_ids(phase: Phase) -> set[Any]:
 # --------------------------------------------------------------------------------------
 
 
+def _index_of(t: Tournament, name: str) -> int:
+    """A phase's number, for its placeholders' ids. Combined tables are numbered from 300."""
+    index = {p.id: i for i, p in enumerate(t.phases)}
+    if name in index:
+        return index[name]
+    refs = {r.phase for p in t.phases if p.entrants is not None for r in p.entrants.refs}
+    return 300 + sorted((refs | {name}) - index.keys()).index(name)
+
+
 # Cohorts best first, each a run of ``(place, who)`` that nothing separates.
 Ranking = list[list[tuple[int, Participant]]]
 
@@ -136,8 +147,8 @@ class Source:
     """
 
     def __init__(self, t: Tournament, phase_id: str, keep: Iterable[Any] = ()) -> None:
-        self.phase = find_phase(t, phase_id)
-        self.index = next(i for i, p in enumerate(t.phases) if p.id == phase_id)
+        self.phase = table_phase(t, phase_id)
+        self.index = _index_of(t, phase_id)
         if not self.phase.brackets:
             raise BracketStateError(
                 f"Cannot draw from phase {phase_id!r}: its brackets are not built yet."
@@ -530,11 +541,13 @@ def _find_ties(
 
 
 def referencing_phases(t: Tournament, phase_id: str) -> list[Phase]:
-    """Phases whose entrants directly reference ``phase_id``."""
+    """Phases whose entrants directly reference ``phase_id``, or a table it counts in."""
+    counted = {p.id for p in table_phases(t, phase_id)}
     return [
         p
         for p in t.phases
-        if p.entrants is not None and any(s.phase == phase_id for s in p.entrants.refs)
+        if p.entrants is not None
+        and any(counted & {x.id for x in table_phases(t, s.phase)} for s in p.entrants.refs)
     ]
 
 
@@ -549,8 +562,12 @@ def changed_dependents(before: Tournament, after: Tournament, phase_id: str) -> 
         if not p.brackets or any(b.config.get("preview") for b in p.brackets):
             continue
         waiting = awaiting_ids(p)
-        stranded = not waiting and not all_brackets_complete(find_phase(after, phase_id))
-        if stranded or _seated(before, p, waiting) != _seated(after, p, waiting):
+        stranded = not waiting and not all_brackets_complete(table_phase(after, phase_id))
+        was, now = _seated(before, p, waiting), _seated(after, p, waiting)
+        if p.format == "league" and p.group_assignment == "same":
+            # Its groups and its matches don't depend on the order they finished in before.
+            was, now = sorted(was, key=str), sorted(now, key=str)
+        if stranded or was != now:
             out.append(p.id)
     return out
 
@@ -576,7 +593,7 @@ def phase_results(t: Tournament, phase_id: str, group: int | None = None) -> lis
 
     Only meaningful once the brackets are complete.
     """
-    phase = find_phase(t, phase_id)
+    phase = table_phase(t, phase_id)
     league = divisioned_league(phase)
     if group is not None and league is not None:
         return [
@@ -589,6 +606,37 @@ def phase_results(t: Tournament, phase_id: str, group: int | None = None) -> lis
         ]
     rows = {r.participant_id: r for i, b in enumerate(phase.brackets) for r in _group_results(b, i)}
     return [rows[p.id] for cohort in Source(t, phase_id, keep=rows).across() for _, p in cohort]
+
+
+def phase_standings(
+    t: Tournament,
+    phase_id: str,
+    group: int | None = None,
+    *,
+    conference: int | None = None,
+) -> list[Standing]:
+    """A phase's table, for one group (a league's division) or conference if given.
+
+    ``"spring+fall"`` is one table over the matches of both phases, for everyone in the last of
+    them. It uses the last one's tiebreakers and divisions, and both must give the same points.
+    Points adjusted in either count.
+    """
+    phase = table_phase(t, phase_id)
+    if not phase.brackets:
+        raise BracketStateError(f"Phase {phase_id!r} has no table yet: it hasn't been built.")
+    if group is not None and conference is not None:
+        raise ValidationError("Pass a group or a conference, not both.")
+    if phase.format not in STANDINGS_FORMATS:
+        raise ValidationError(f"Phase {phase_id!r} is a {phase.format}, which has no table.")
+    if conference is not None:
+        return conference_standings(phase.brackets[0], conference)
+    if (league := divisioned_league(phase)) is not None and group is not None:
+        return division_standings(league, group)
+    if group is None and len(phase.brackets) > 1:
+        raise ValidationError(f"Phase {phase_id!r} has a table per group, so pass group=.")
+    if not 0 <= (group or 0) < len(phase.brackets):
+        raise ValidationError(f"Phase {phase_id!r} has no group {group}.")
+    return get_standings(phase.brackets[group or 0])
 
 
 def _group_results(bracket: Bracket, group: int) -> list[Ranked]:

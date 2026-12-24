@@ -19,7 +19,7 @@ from ..models.tournament import Phase, Tournament
 from ..naming.round_names import ordinal
 from ..tiebreakers.standings import get_standings
 from .qualifying import awaiting_ids
-from .wiring import all_brackets_complete, divisioned_league
+from .wiring import all_brackets_complete, divisioned_league, table_phases
 
 __all__ = ["tournament_placements"]
 
@@ -93,7 +93,7 @@ def _ordered(t: Tournament, phase_order: list[str] | None) -> list[Phase]:
     depth: dict[str, int] = {}
     for phase in t.phases:  # a phase only references earlier ones
         sources = phase.entrants.refs if phase.entrants is not None else []
-        depth[phase.id] = 1 + max((depth[s.phase] for s in sources), default=-1)
+        depth[phase.id] = 1 + max((depth[p.id] for s in sources for p in table_phases(t, s.phase)), default=-1)
     index = {p.id: i for i, p in enumerate(t.phases)}
     return sorted(t.phases, key=lambda p: (-depth[p.id], index[p.id]))
 

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from ..advancement.queries import is_complete
 from ..errors import BracketStateError, ValidationError
 from ..models.bracket import Bracket
+from ..models.enums import OPEN_STATUSES, SettlePolicy
+from ..models.match import Match
+from ..models.points import PointsSystem
 from ..models.tournament import (
     ALL_PLACES,
     EACH_GROUP,
@@ -36,7 +40,8 @@ __all__ = [
 
 
 # --------------------------------------------------------------------------------------
-# SlotRef convenience constructors. A spec string is "phase" or "phase#group".
+# SlotRef convenience constructors. A spec string is "phase" or "phase#group", and the phase can be
+# "spring+fall": one table over the matches of both.
 # --------------------------------------------------------------------------------------
 
 
@@ -149,6 +154,67 @@ def find_phase(t: Tournament, phase_id: str) -> Phase:
     raise ValidationError(f"No phase with id {phase_id!r}: this tournament has {known}.")
 
 
+def table_phases(t: Tournament, name: str) -> list[Phase]:
+    """The phases whose results a source counts: one, or several for ``"spring+fall"``."""
+    if "+" not in name or any(p.id == name for p in t.phases):
+        return [find_phase(t, name)]
+    return sorted((find_phase(t, part) for part in split_table(name)), key=t.phases.index)
+
+
+def split_table(name: str) -> list[str]:
+    return [part.strip() for part in name.split("+")]
+
+
+def check_table(name: str, phases: list[Phase]) -> None:
+    for p in phases:
+        if p.format not in ("league", "round_robin") or (p.format != "league" and p.groups > 1):
+            raise ValidationError(
+                f"{name!r} adds up tables, so each phase must be a league or one round robin; "
+                f"{p.id!r} isn't."
+            )
+
+
+def table_phase(t: Tournament, name: str) -> Phase:
+    """The phase a source reads. ``"spring+fall"`` is one table over both phases' matches.
+
+    It is read-only: a stand-in for the last of them, for ranking its players on everything they
+    played. Its rules, divisions and tiebreakers are the last phase's.
+    """
+    phases = table_phases(t, name)
+    last = phases[-1]
+    if len(phases) == 1:
+        return last
+    check_table(name, phases)
+    if not all(p.brackets for p in phases):
+        return replace(last, id=name, brackets=[])
+    boards = [p.brackets[0] for p in phases]
+    systems = [PointsSystem.coerce(b.config.get("points_system")) for b in boards]
+    if any(s != systems[-1] for s in systems):
+        raise ValidationError(f"{name!r} can't be one table: its phases give different points.")
+    config = {k: v for k, v in boards[-1].config.items() if k not in ("ended", "adjustments")}
+    matches: list[Match] = []
+    adjusted: dict[Any, tuple[float, list[str]]] = {}
+    for b in boards:
+        ended = b.config.get("ended")
+        if b.config.get("rank_by") == "average" or (
+            ended and SettlePolicy(ended.get("settle", SettlePolicy.TOTAL)) is not SettlePolicy.TOTAL
+        ):
+            config["rank_by"] = "average"
+        # Tiebreak matches settled that table alone, and an ended one's unplayed matches are over.
+        matches += [
+            m for m in b.matches
+            if m.tiebreak_set is None and (not ended or m.status not in OPEN_STATUSES)
+        ]
+        for pid, amount, reason in b.config.get("adjustments", ()):
+            total, reasons = adjusted.get(pid, (0.0, []))
+            adjusted[pid] = (total + amount, reasons + ([reason] if reason else []))
+    if adjusted:
+        config["adjustments"] = [
+            [pid, total, "; ".join(reasons) or None] for pid, (total, reasons) in adjusted.items()
+        ]
+    return replace(last, id=name, brackets=[replace(boards[-1], matches=matches, config=config)])
+
+
 def guard_tournament_ended(t: Tournament) -> None:
     if "ended" in t.config:
         raise BracketStateError(
@@ -170,7 +236,7 @@ def is_phase_draftable(t: Tournament, phase_id: str) -> bool:
     phase = find_phase(t, phase_id)
     if phase.entrants is None:
         return False  # phase 0 is built at generation time, never drafted
-    return all(all_brackets_complete(find_phase(t, ref.phase)) for ref in phase.entrants.refs)
+    return all(all_brackets_complete(table_phase(t, ref.phase)) for ref in phase.entrants.refs)
 
 
 def divisioned_league(phase: Phase) -> Bracket | None:
