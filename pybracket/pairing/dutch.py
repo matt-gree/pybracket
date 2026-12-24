@@ -3,8 +3,10 @@ from __future__ import annotations
 from itertools import groupby
 from typing import Any
 
+from ..errors import ValidationError
 from ..models.participant import Participant
-from .monrad import assign_bye, pair_adjacent_with_backtrack, rank_participants
+from .matching import pair_fewest_rematches
+from .monrad import assign_bye, rank_participants
 
 __all__ = ["dutch_pairings", "dutch_order"]
 
@@ -13,7 +15,7 @@ __all__ = ["dutch_pairings", "dutch_order"]
 #   - within a bracket the top half S1 is paired against the bottom half S2 (rule B / C.5),
 #   - an odd player in a bracket downfloats to the next bracket (rule A.4 / B),
 #   - rematches are forbidden (absolute criterion B.1), satisfied here by transposition
-#     (reordering S2 / backtracking) rather than failing.
+#     (reordering S2) where a rematch-free round exists, and with the fewest rematches where not.
 # Color allocation (FIDE E) is not modelled: most games pybracket targets have no colors.
 
 
@@ -55,13 +57,8 @@ def dutch_pairings(
     bye_id: Any | None = None
     if len(ranked) % 2 == 1:
         if not allow_bye:
-            raise ValueError("Odd number of players but byes are disabled.")
+            raise ValidationError("Odd number of players but byes are disabled.")
         ranked, bye_id = assign_bye(ranked, had_bye)
 
     order = dutch_order(ranked, scores)
-    pairings = pair_adjacent_with_backtrack(order, played)
-    if pairings is None:
-        # Fall back to a plain ranked nearest-neighbour pairing ignoring rematch history.
-        ranked_ids = [p.id for p in ranked]
-        pairings = [(ranked_ids[i], ranked_ids[i + 1]) for i in range(0, len(ranked_ids), 2)]
-    return pairings, bye_id
+    return pair_fewest_rematches(order, played), bye_id

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Any, Literal
 
 from ..advancement.engine import settle_initial
@@ -50,7 +51,7 @@ def _build_single_gauntlet(
     bracket = Bracket(
         format="gauntlet",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config={"style": "single", "opponent_choice": False, "choice_scope": "round"},
@@ -206,7 +207,7 @@ def _finalize_dual(
     bracket = Bracket(
         format="gauntlet",
         state=state,
-        participants=list(participants),
+        participants=copy.deepcopy(list(participants)),
         matches=matches,
         rounds=rounds,
         config={
@@ -245,7 +246,7 @@ def generate_gauntlet(
     style: Literal["single", "dual"],
     opponent_choice: bool = False,
     choice_scope: Literal["round", "semifinals"] = "round",
-    state: BracketState = BracketState.PUBLISHED,
+    state: BracketState | str = BracketState.PUBLISHED,
     audit: Audit | None = None,
 ) -> Bracket:
     """Generate a single-sided (linear chain) or dual-sided (two-ladder) gauntlet.
@@ -254,6 +255,7 @@ def generate_gauntlet(
     tournament phase can review/reseed before ``publish_phase``.
     """
     validate_participants(participants)
+    state = BracketState.coerce(state)
     if style == "single":
         if opponent_choice:
             # A single gauntlet is a fixed ladder: the next opponent is always the next seed

@@ -69,6 +69,14 @@ class ByeCompletion:
         """True when the engine had to add byes to make the request work."""
         return bool(self.added)
 
+    def to_config(self) -> dict[str, dict[int, int]]:
+        """The part of a bracket's config that records these byes, and what was added to them."""
+        config = {"bye_rounds": dict(self.completed)}
+        if self.added:
+            config["bye_rounds_requested"] = dict(sorted(self.requested.items()))
+            config["bye_rounds_added"] = dict(self.added)
+        return config
+
 
 @dataclass(frozen=True)
 class ByeProfile:

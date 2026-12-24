@@ -2,15 +2,11 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from ..models.enums import AdvancementType, MatchStatus
+from ..models.enums import REAL_RESULTS, AdvancementType, ByeCredit, MatchStatus
 from ..models.match import Match
 from ..models.points import PointsSystem
 
 __all__ = ["StandingsContext", "Tiebreaker", "RelationalTiebreaker"]
-
-_REAL = frozenset(
-    {AdvancementType.RESULT, AdvancementType.FORFEIT, AdvancementType.WALKOVER}
-)
 
 
 class StandingsContext:
@@ -22,6 +18,12 @@ class StandingsContext:
     ``stat_against`` are keyed by participant id then stat name; ``count`` is the number of
     games (or, for match-level results, matches) a participant played — the denominator for
     per-game averages. Everything is re-derived from the matches, so edits self-correct.
+
+    ``bye_scores_win`` is the format's call: Swiss scores a bye as a win (FIDE full-point
+    bye; MTG scores it 2-0) so the recipient is not punished for the field being odd, while a
+    round-robin bye is the circle method's rest slot and an elimination bye is seed placement —
+    neither a win. A scored bye still appends no opponent, so opponent-derived tiebreaks
+    (Buchholz, head-to-head) never see it.
     """
 
     def __init__(
@@ -29,14 +31,18 @@ class StandingsContext:
         matches: list[Match],
         participant_ids: list[Any],
         points_system: PointsSystem | None = None,
+        bye_scores_win: bool = False,
     ) -> None:
         self.participant_ids = list(participant_ids)
         self.points_system = points_system
+        self.bye_scores_win = bye_scores_win
         self.wins: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.losses: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.draws: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.opponents: dict[Any, list[Any]] = {pid: [] for pid in participant_ids}
+        # Per opponent: net record (wins minus losses), and wins alone.
         self.head_to_head: dict[Any, dict[Any, int]] = {pid: {} for pid in participant_ids}
+        self.wins_over: dict[Any, dict[Any, int]] = {pid: {} for pid in participant_ids}
         self.adv_counts: dict[Any, dict[AdvancementType, int]] = {
             pid: {} for pid in participant_ids
         }
@@ -51,6 +57,10 @@ class StandingsContext:
             for pid in participant_ids
         } if points_system is not None else dict.fromkeys(participant_ids, 0.0)
 
+    def matches_played(self, pid: Any) -> int:
+        """Matches with a result, byes that scored included."""
+        return self.wins[pid] + self.losses[pid] + self.draws[pid]
+
     def _bump_adv(self, pid: Any, adv: AdvancementType) -> None:
         counts = self.adv_counts[pid]
         counts[adv] = counts.get(adv, 0) + 1
@@ -59,6 +69,15 @@ class StandingsContext:
         known = set(self.participant_ids)
         for m in matches:
             if m.status is MatchStatus.BYE and m.winner_id in known:
+                # An awarded bye carries its own credit; a structural bye scores the
+                # format's default (Swiss: a win; round robin / elimination: nothing).
+                if m.bye_credit is not None:
+                    if m.bye_credit is ByeCredit.WIN:
+                        self.wins[m.winner_id] += 1
+                    elif m.bye_credit is ByeCredit.DRAW:
+                        self.draws[m.winner_id] += 1
+                elif self.bye_scores_win:
+                    self.wins[m.winner_id] += 1
                 self._bump_adv(m.winner_id, AdvancementType.BYE)
                 continue
             if m.status is not MatchStatus.COMPLETED:
@@ -67,7 +86,13 @@ class StandingsContext:
             if adv is AdvancementType.DRAW:
                 self._ingest_draw(m, known)
                 continue
-            if adv not in _REAL or adv is None:
+            if adv is AdvancementType.DOUBLE_FORFEIT:
+                for pid in {m.participant1_id, m.participant2_id} & known:
+                    self.losses[pid] += 1
+                    self._bump_adv(pid, adv)
+                self._accumulate(m, known)
+                continue
+            if adv not in REAL_RESULTS or adv is None:
                 continue
             winner, loser = m.winner_id, m.loser_id
             if winner in known:
@@ -78,6 +103,7 @@ class StandingsContext:
                     self.head_to_head[winner][loser] = (
                         self.head_to_head[winner].get(loser, 0) + 1
                     )
+                    self.wins_over[winner][loser] = self.wins_over[winner].get(loser, 0) + 1
             if loser in known:
                 self.losses[loser] += 1
                 if winner is not None:
@@ -148,9 +174,8 @@ class Tiebreaker(Protocol):
 class RelationalTiebreaker(Tiebreaker, Protocol):
     """A tiebreaker that ranks a *tied cohort* by their mutual results (head-to-head, mini-league).
 
-    Relational tiebreakers contribute no scalar sort-key term — their answer depends on which
-    participants are tied. They run as terminal cohort reorders: ``cohort_value`` ranks each
-    member within the given tied ``cohort``, higher is better.
+    Its answer depends on which participants are tied, so ``cohort_value`` is asked for each
+    member of the ``cohort`` still level when its turn in the chain comes. Higher is better.
     """
 
     def cohort_value(
@@ -158,5 +183,4 @@ class RelationalTiebreaker(Tiebreaker, Protocol):
         participant_id: Any,
         cohort: set[Any],
         ctx: StandingsContext,
-        matches: list[Match],
     ) -> float: ...

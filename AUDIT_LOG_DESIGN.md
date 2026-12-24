@@ -158,6 +158,9 @@ would otherwise need arguing:
   "who created this bracket, when" is exactly the kind of question a log exists to answer.
 
 The operations: every `generate_*`, `report_result`, `report_game`, `report_draw`,
+`report_choice`, `report_double_forfeit`, `play_tiebreak` / `cancel_tiebreak`, `set_tiebreakers`,
+`add_participant`, `fill_seats` (a phase's bracket, when `fill_phase` seats somebody),
+`edit_result`, `edit_game`, `end_series` / `resume_series`, `end_bracket` / `resume_bracket`,
 `unwind_result`, `unwind_game`, `edit_swiss_result` / `unwind_swiss_*`, `withdraw` / `reinstate`,
 `reseed`, `publish_bracket`, `set_best_of`, and the league transforms (`with_home_away`,
 `with_points`, `with_best_of`, `with_cross_division`, `with_fixtures`).
@@ -175,15 +178,15 @@ re-pairs by looping `advance_swiss_round` — both recording ops — so left alo
 away two paired rounds went unrecorded. Exactly backwards: the policy is the part a TO would have
 to explain.
 
-The fix is a non-recording internal beside each recording public one — `_report_result_unrecorded`,
-`_advance_round_unrecorded`, alongside the older `_unwind_result_unguarded` — with the public
+The fix is a non-recording internal beside each recording public one — `report_result_unrecorded`,
+`_advance_round_unrecorded`, alongside the older `unwind_result_unguarded` — with the public
 wrapper doing nothing but delegating and recording. Any future op assembled from public ops needs
 the same treatment.
 
 This is the same distinction as the unwind cascade, one layer down: the re-pairing is a
 *consequence* of one decision, not a series of acts. The multi-stage case is **not** an exception
-to it — `edit_phase_result` does leave `unwind_result` + `report_result` on the bracket, but those
-land in a *different log* from the `edit_phase_result` event, and the rule is per log.
+to it — `edit_phase_result` does leave an `edit_result` on the bracket, but that
+lands in a *different log* from the `edit_phase_result` event, and the rule is per log.
 
 **The trap: most transforms regenerate rather than mutate.** `_rebuild_league` calls
 `generate_league`, which returns a *fresh* `Bracket` with an empty `events` list — so the history
@@ -195,12 +198,13 @@ code will remind anyone.
 ## Multi-stage
 
 `Tournament` has its own `events` for phase-level operations (`draft_phase`, `publish_phase`,
-`revert_phase`, `preview_phase`, `edit_phase_result`, `unwind_phase_result`), since those are not
+`revert_phase`, `preview_phase`, `fill_phase`, `enter_participant`, `break_tie`,
+`set_phase_tiebreakers`, `edit_phase_result`, `unwind_phase_result`), since those are not
 any single bracket's doing. Per-bracket events stay on the phase's bracket.
 
 **Two logs, two granularities, and that is the point.** `edit_phase_result` records one
 `edit_phase_result` on the tournament — the decision — and the phase's bracket records the
-`unwind_result` then `report_result` that carried it out. Neither duplicates the other: the
+`edit_result` that carried it out. Neither duplicates the other: the
 tournament log answers "what did the organizer do", the bracket log answers "what happened to this
 board". "One event per public operation call" applies *per log*.
 
@@ -241,6 +245,25 @@ wanted, which would need the same kind of snapshot `EXPUNGE` does.
 Events serialize with the bracket. Pre-release, so **no `SCHEMA_VERSION` bump** — `events` is
 additive and an old payload loads as an empty history, which is exactly right.
 
+### Saving the board without its history
+
+A database caller keeps each event as its own row, so the board it rewrites on every result
+should not carry the whole history too: in a 20-team home-and-away season the history is 28% of
+the payload by the last matchweek, and every save rewrites all of it.
+`bracket_to_dict(b, include_events=False)` leaves it out.
+
+That needs one thing the log alone could not give: **`Bracket.seq`**, the latest entry's number,
+stored on the board. `record` numbers the next entry from it (`len(events) + 1` would restart at 1
+on a board loaded without its history), `carry_history` carries it across a regenerate, and a
+phase build resets it with the events. A payload from before `seq` takes it from its last event,
+so the key is additive. It doubles as the row's optimistic-lock version.
+
+So `events` may now be **partial**: all of the history, some of it, or none. The invariant is
+that seqs rise and stay within `1..seq`. Only `reinstate` reads the history (the `withdraw`
+entries, plus `reinstate` entries to see which are still open), so it alone needs entries loaded
+back, via `bracket_from_dict(board, events=rows)`. When it finds no withdrawal and the history is
+partial, it says to load those entries, rather than claiming there is no withdrawal.
+
 ## Consequences to accept deliberately
 
 - **Bracket equality now includes history.** `Bracket` is a plain dataclass, so `==` compares all
@@ -248,9 +271,9 @@ additive and an old payload loads as an empty history, which is exactly right.
   then unwound result) stop being equal. No current test relies on the old behavior — the only
   whole-bracket equality assertions are round-trips, which still hold — but it is a real semantic
   change, not a free one.
-- **Growth.** A 20-team double round-robin is 380 matches ≈ 380 events, each a small dict. That is
-  nothing. No compaction or pruning in v1; a caller who does not want the history owns persistence
-  and can drop it.
+- **Growth.** A 20-team double round-robin is 380 matches ≈ 380 events, about 63 KB of a 224 KB
+  payload by season's end. Small in memory, but a database caller rewrites the board on every
+  result, so it saves the board without the history (above) and stores each event once.
 - **Always on, not opt-in.** A `config["audit"]` flag would make `reinstate` conditionally
   available, which is worse than the cost it saves.
 
@@ -269,9 +292,8 @@ additive and an old payload loads as an empty history, which is exactly right.
   flag would erase the fact that it ever happened. Consequence to build against: `withdraw` events
   need an already-reversed check that reads *forward* for a matching `reinstate`, rather than
   reading a flag on the event itself.
-- **`bracket_to_dict` always includes events.** Every stored payload carries its whole history. The
-  caller owns persistence and can strip it. A `bracket_to_dict(b, events=False)` is additive if
-  that ever chafes.
+- **`bracket_to_dict` includes events by default.** `include_events=False` leaves them out for a
+  caller that stores them as rows; `Bracket.seq` keeps the numbering (above).
 - **`Audit.at` is `str | int | float | None`, not `Any`.** A `datetime` would serialize only by
   being coerced to a string, so it would come back as a `str` and the bracket would stop
   round-tripping to itself. Narrowing the type moves the failure from `bracket_to_json` to the call

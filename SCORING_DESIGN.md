@@ -66,6 +66,43 @@ Series score and decisions:
 - A knockout (elimination) match must produce a winner; a level even-BO series there is a
   validation error (add a tiebreak game) — draws are only meaningful for standings formats.
 
+### Series beyond best-of (`Series`)
+
+`set_best_of` takes a `Series(best_of, play_all=False, games=())` anywhere it takes a number:
+
+- **`play_all`** — a fixed-length series. The clinch is ignored: all `best_of` games are played
+  and the side with more game wins takes the match. A Triple Play night is two teams playing a
+  nine-game match where every game counts. An even length can end level: a draw where draws are
+  enabled, and otherwise one deciding game (`best_of + 1`), whose mode is free since none was
+  planned. Stored as `Match.play_all`.
+- **`games`** — what each game is planned to be, as opaque labels (`Match.game_plan[i]` is game
+  `i + 1`): the ruleset each game of a three-mode best-of-3 uses, say. At most `best_of` of them.
+  The library only compares them for equality, and sets them by stage with the length, so they live
+  on the match rather than in caller scratch. They can be played in any order:
+  `report_game(..., mode=)` moves the mode played up to that game's place, so the front of
+  `game_plan` is always what was played and `Match.modes_left` is the rest, in the order planned.
+  Removing a game puts its mode back. A mode with no game left is refused. A pair is kept as a tuple, so
+  `("Mario", "Wario")` still matches after JSON has turned it into a list.
+
+An unfinished table is ranked by the `SettlePolicy` stored in `config["ended"]`. Averaging divides
+every tiebreaker that is a sum by what it sums over (matches, games or opponents) and leaves
+percentages and caller-supplied ratings alone. The rules follow real ones: points per game settled
+English football's 2019-20 season, FIDE ignores a player who completed under half a round robin,
+and the ATP Finals separates equal records by matches played. Weighting by strength of opponents
+(generalized row sum, Bradley-Terry) was left out: players can't check it by hand.
+
+`end_series` settles a series short of its length and stores nothing extra: a `COMPLETED` match
+whose games don't decide it was ended early. That is how `resume_series` knows it, and why
+correcting one of its games doesn't reopen it. Its winner follows the score, unless it was given to
+someone other than the leader.
+
+Overrides target a round on every side (`round_overrides={n: ...}`) or one side's round
+(`side_overrides={(side, n): ...}`, a negative `n` counting back from that side's last round), so
+a double elimination's winners final and grand final can be best-of-3 without touching round 1.
+Most specific wins. The setting is kept in `config["series"]`, which is how Swiss rounds paired
+later, and a late entrant's fixtures, are played the same way. A match whose series would change
+after it began (a result or a game logged) is refused.
+
 ## 3. Stat contributions
 
 Per-game stats live on `Game.stats`; a match reported match-level can carry `Match.stats` (same
@@ -102,7 +139,10 @@ which is why win-count, game-differential, and run-differential are the *same* m
   `Standing` gains `draws` and `points`.
 - Optional `PointsSystem(win=3, draw=1, loss=0, draws_allowed=True)` in the bracket/phase config.
   No points system → rank by record (today's behaviour). With one → standings rank by `points`,
-  then the tiebreaker chain.
+  then the tiebreaker chain. Every standings generator takes it directly —
+  `generate_league(points=)`, `generate_swiss(points=)`, `generate_round_robin(points=)` — and a
+  `PhaseSpec` carries it as `config["points_system"]` (object or spec dict) for any standings
+  format. Swiss additionally *pairs* by points when one is set.
 - Draws are valid only for standings formats and only when `draws_allowed`; elimination refuses
   them (§2).
 
@@ -137,10 +177,17 @@ tiebreakers = [
   `Accumulated("wins","for")`; `StatTiebreaker` still reads `Participant.stats` for
   *non-match-derived* values like a seeding rating).
 - **Relational tiebreakers** — head-to-head and **mini-league** (rank a tied cohort by a
-  sub-table of only their mutual results) need the tied group, so they run as cohort-aware
-  reorder passes after scalar ranking (extending today's `_reorder_head_to_head`).
+  sub-table of only their mutual results) compare the players still level when their turn in the
+  chain comes, so head to head then run difference is a different rule from the reverse.
 - **App-wide default:** `generate_tournament(..., tiebreakers=[...])` sets a default chain every
   phase inherits unless its `PhaseSpec` overrides it; a single bracket sets it in config as now.
+
+- **Changing it later:** `set_tiebreakers` (one bracket) and `set_phase_tiebreakers` (every group of
+  a phase) replace the chain at any point. They re-rank and change no result.
+- **Playing it off:** `play_tiebreak` adds matches between players the chain leaves level, marked
+  `metadata["tiebreak_set"]`. They are left out of every total and are applied last, set by set, each
+  separating only players still level after the one before. So nobody outside the tie moves, and a
+  later set can't lift its winner past somebody already ahead of them.
 
 ## 7. Re-derivation / correctness
 
@@ -167,6 +214,13 @@ engine rather than caller-maintained aggregates.
 - **`AccumulatedTiebreaker`** (the five aggregations) + **`MiniLeagueTiebreaker`** cohort pass;
   points-aware ranking branch in `tiebreakers/standings.py`.
 - **Tournament-level default tiebreaker chain** inherited by phases.
+- **Buchholz is points-aware**: it sums opponents' *points* when a `PointsSystem` is configured
+  (FIDE Buchholz counts a drawn opponent as half), and opponents' match wins otherwise —
+  mirroring how Swiss pairing scores the field.
+- **`Standing.stat_totals`** — accumulated `{stat: {"for", "against"}}` totals for display
+  (a table's RF/RA columns), populated from the same `StandingsContext` accumulation. Display
+  only: the chain ranks, this renders. A display-only accumulator appended to the chain would
+  break ties the caller meant to leave level.
 
 ## 10. Open questions
 
@@ -195,8 +249,7 @@ Implemented 2026-06-19 in four slices (each a commit): §1 per-game series
 (`Game`/`Match.games`/`report_game`/`unwind_game`/`series_score`); §2–4 accumulation on
 `StandingsContext` (`games_won/lost`, `stat_for/against`, `count`); §6 tiebreaker chain
 (`AccumulatedTiebreaker` with for/against/diff/count/avg over `wins`/`games`/`draws`/`points`/
-caller stats, relational `MiniLeagueTiebreaker`, head-to-head purified to a terminal cohort
-reorder); §5 draws + `PointsSystem` (`report_draw`, even-best-of level draws, points-primary
+caller stats, relational `MiniLeagueTiebreaker`, head-to-head as a cohort reorder); §5 draws + `PointsSystem` (`report_draw`, even-best-of level draws, points-primary
 ranking, Swiss pairs by points). Full suite green, mypy strict + ruff clean.
 
 Resolved open questions (§10): even-BO level series settles as a **match draw by games won**

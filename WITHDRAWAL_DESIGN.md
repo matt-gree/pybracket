@@ -135,7 +135,7 @@ somewhere `Participant` isn't — a caller reading a standings row has no way to
 ### Two traps this creates
 
 1. **Every field-by-field rebuild drops unknown fields.** There are **three**, not the one this
-   doc originally named: `_reseed` in `tournament.py` (crossing a phase boundary), `_reseed_rebuild`
+   doc originally named: `_reseed` in `tournament/phases.py` (crossing a phase boundary), `_reseed_rebuild`
    in `operations.py` (`reseed()` regenerates rather than mutates), and `_participant_from_dict`.
    A new field is silently lost at each. All three carry it explicitly and all three are pinned by
    a test — the phase-boundary one is not reachable until step 4, and is pinned anyway, because
@@ -180,7 +180,13 @@ most callers want.
 `is_complete()` works: verified at `engine.py:827`, which blocks only on `READY`/`PENDING`/
 `PENDING_CHOICE`, so `NOT_NEEDED` already means "existed in the structure, never needed to be
 played". The table now has uneven games-played, which is the caller's to render — and is precisely
-why they'd choose this policy.
+why they'd choose this policy. An elimination raises: a voided match sends nobody on, so everyone
+after it would wait for an opponent who never comes.
+
+**A withdrawn player's later matches.** In an elimination they may already have won their way into a
+match whose other side isn't known, or be due to drop into the losers bracket. Such a match is
+forfeited when the opponent arrives, and marked `metadata["conceded"]` so that `reinstate` can find
+it. This happens on arrival only: an organizer can still correct an earlier result of theirs.
 
 **EXPUNGE** — erases results *already played*, which retroactively changes **other** participants'
 records. A team that beat the withdrawn side loses that win.
@@ -317,6 +323,79 @@ back. That is a signature change, taken pre-release where it is cheap.
 Note this also settles `withdrawn` as a **bool**: the log carries the "when", so a round number on
 the participant would be a second copy of it.
 
+## Substitution — the schedule moves, the identities do not
+
+**Implemented** (2026-07-17). `substitute(bracket, out_id, replacement, *, audit=None)` covers the
+third lifecycle event: someone drops *and somebody else steps in*. `withdraw` settles a leaver's
+remaining matches; `substitute` re-points them instead — every unresolved slot (`READY`/`PENDING`)
+naming the leaver is handed to the newcomer, the leaver is marked `withdrawn` (which is what stops
+their future Swiss pairings), and one `substitute` event records the handoff. Like everything else
+in this document, it writes only to the board: the ranking engine learns nothing, so both
+identities appear in standings and placements — the leaver frozen at the handoff, the newcomer
+accumulating from zero — which is exactly the "both on the leaderboard" a TO expects.
+
+The other convention — the stand-in **inherits the record** — is continuity, and it is served by
+*not* substituting: a participant id names an entry, not a person, so the new player takes over
+the entry's remaining matches and its run at the standings stays live (a fresh 0–0 late in a
+season could never contend, which is why leagues that care about the race use this convention).
+The record never *transfers* — that would mean falsifying played results or teaching the ranker
+about identity — the entry's record simply continues. `rename_participant` (operations.py) is the
+audited bookkeeping of that handoff: display name follows the new player, one event in the
+history, who/why in the `Audit.note`. Both conventions are implemented; neither is the default.
+
+Consequences that fall out rather than being coded:
+
+- **All formats, no Swiss policy.** No result moves, and only the frontier round can hold an
+  unplayed pairing, so no paired-past round is disturbed; later rounds pair the newcomer from
+  standings like a FIDE late entrant. In elimination, placements already rank by *last contested
+  completed match*, so the leaver places at the stage where they stopped.
+- **The newcomer joins the leaver's division roster** (the roster is board state every division
+  read-model resolves through), and the leaver *stays* on it — their played record still belongs
+  in that division's table. League schedule metadata (`home_id`/`away_id`) the library itself
+  wrote is re-pointed; caller metadata is not touched.
+- **A mid-series match is voided game by game** with a `series_voided` signal per series, the
+  same convention as `withdraw` — the newcomer starts the series fresh.
+- **A substitution is not a withdrawal**: no matches were settled by policy, so `reinstate`
+  correctly refuses (no withdrawal on record). Bringing a substituted-out player back is another
+  substitution — pass their existing (withdrawn) `Participant` as `replacement` and they are
+  reactivated in place rather than duplicated. A brand-new replacement needs a fresh id and an
+  unused seed (the leaver keeps theirs); in a `DRAFT` bracket the op refuses and points at
+  `with_participants`, because before play there is nothing to hand over.
+
+## Late entry — the door swings both ways (**done**)
+
+The same lazy pairing that makes withdrawal cheap in Swiss makes *arrival* cheap:
+`add_participant(bracket, participant, audit=)` (operations.py) appends a newcomer to a
+started Swiss event, and the next `advance_swiss_round` pairs them, because "the field" is
+re-read from `bracket.participants` every time a round is paired. The rounds they missed
+score zero — the FIDE default for late entries — which needs no engine change at all: a
+smaller record is simply a smaller record, and the entrant lands in the bottom score group.
+
+Every other format's schedule is generated up front, so there the newcomer has to be fitted in.
+A round robin or league gives them fixtures (`formats/late_entry.py`). If they are given a slot that
+belonged to somebody who withdrew, and that player is reinstated, the restored match moves to another
+round. An elimination gives them the empty side of a first-round bye that nobody has played on from.
+A double elimination leaves its byes out of the board, so `unfold_byes` (`formats/double_elim.py`)
+puts them back first and `fold_byes` removes the ones still unused. A gauntlet has no room, and its
+field is reshaped with `with_participants` while nothing has been played
+(also the right tool for a Swiss round 1 with no results yet, since it re-pairs round 1
+rather than benching the newcomer). Refused once the final round is paired: there is
+nothing left to enter. One event (`add_participant`, target = the id,
+`joined_after_round` in data). A withdrawn id is refused with a pointer — coming *back*
+is `reinstate`, and handing the schedule on is `substitute`; entering is neither.
+
+Credit for missed rounds — first left unbuilt, then built once the general mechanism
+existed: **awarded byes**. `Match.bye_credit` (`ByeCredit.WIN`/`DRAW`/`ZERO`) puts the
+credit on a real bye match, so the board stays the source of truth and the standings
+engine learns nothing new — a `DRAW` credit is one more draw in the record, mapping to
+any points scale (chess ½, football 1). `add_participant(bye_credit=)` awards one per
+missed round; `advance_swiss_round(byes={pid: credit})` is the same mechanism for a
+*requested* bye (the chess "I can't make round 3" flow), sitting the player out of the
+pairing for that round. A structural bye carries no credit and scores the format default.
+Awarded byes count as byes for the pairing-allocated-bye exclusion (FIDE C.04.2); only a
+repeated full-point award is guarded (`allow_repeats=`) — a player may legitimately
+request two half-point absences.
+
 ## The audit log — now a prerequisite
 
 See [AUDIT_LOG_DESIGN.md](AUDIT_LOG_DESIGN.md). It was briefly listed as a non-goal in `CLAUDE.md`;
@@ -435,6 +514,13 @@ day for the majority of payloads that contain no withdrawal. Revisit at 1.0.
   coercion on restore, reinstating a saved league puts back `{"runs": {"1": 9.0}}` against
   participant `1`, and every stat tiebreaker silently reads zero. Anything else that ever parks
   board state in an event inherits this.
+- **The division roster is part of the board.** A divisioned league also names the participant in
+  `config["divisions"]`, which every division read-model (`division_standings`,
+  `phase_results(group=)`, qualification) resolves ids through — so `EXPUNGE` strikes them from
+  their roster too, and the snapshot records the division *index* (not a slot: two overlapping
+  expunges shift each other's positions, and snake-dealt rosters are seed-ordered, so reinstate
+  restores membership and re-sorts by seed). A snapshot without the key predates this cleanup and
+  restores membership-only, which is right for those payloads: their expunge never left the roster.
 
 ## Proposed order
 

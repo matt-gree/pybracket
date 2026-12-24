@@ -35,6 +35,10 @@ def validate_participants(participants: list[Participant], minimum: int = 2) -> 
             f"Need at least {minimum} participants, got {len(participants)}."
         )
     for p in participants:
+        if not isinstance(p, Participant):
+            raise ValidationError(
+                f"Expected Participant objects, got {p!r}. players([...]) makes them from names."
+            )
         if not p.name:
             raise ValidationError(f"Participant {p.id!r} has an empty name.")
     ensure_no_duplicate_ids(participants)

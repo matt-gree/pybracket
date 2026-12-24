@@ -1,0 +1,398 @@
+{
+ "schema_version": 1,
+ "format": "single_elim",
+ "state": "published",
+ "participants": [
+  {
+   "id": 1,
+   "seed": 1,
+   "name": "P1",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 2,
+   "seed": 2,
+   "name": "P2",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 3,
+   "seed": 3,
+   "name": "P3",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 4,
+   "seed": 4,
+   "name": "P4",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 5,
+   "seed": 5,
+   "name": "P5",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 6,
+   "seed": 6,
+   "name": "P6",
+   "stats": {},
+   "withdrawn": false
+  }
+ ],
+ "matches": [
+  {
+   "id": 1,
+   "round_number": 1,
+   "bracket_side": "winners",
+   "participant1_id": 1,
+   "participant2_id": null,
+   "winner_id": 1,
+   "loser_id": null,
+   "advancement_type": "bye",
+   "next_winner_match_id": 5,
+   "next_loser_match_id": null,
+   "status": "bye",
+   "best_of": 3,
+   "metadata": {},
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 2,
+   "round_number": 1,
+   "bracket_side": "winners",
+   "participant1_id": 4,
+   "participant2_id": 5,
+   "winner_id": 4,
+   "loser_id": 5,
+   "advancement_type": "result",
+   "next_winner_match_id": 5,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 3,
+   "metadata": {},
+   "games": [
+    {
+     "number": 1,
+     "winner_id": 4,
+     "loser_id": 5,
+     "stats": {
+      "runs": {
+       "4": 3.0
+      }
+     },
+     "metadata": {}
+    },
+    {
+     "number": 2,
+     "winner_id": 5,
+     "loser_id": 4,
+     "stats": {},
+     "metadata": {
+      "stage": "bf"
+     }
+    },
+    {
+     "number": 3,
+     "winner_id": 4,
+     "loser_id": 5,
+     "stats": {},
+     "metadata": {}
+    }
+   ],
+   "stats": {}
+  },
+  {
+   "id": 3,
+   "round_number": 1,
+   "bracket_side": "winners",
+   "participant1_id": 2,
+   "participant2_id": null,
+   "winner_id": 2,
+   "loser_id": null,
+   "advancement_type": "bye",
+   "next_winner_match_id": 6,
+   "next_loser_match_id": null,
+   "status": "bye",
+   "best_of": 3,
+   "metadata": {},
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 4,
+   "round_number": 1,
+   "bracket_side": "winners",
+   "participant1_id": 3,
+   "participant2_id": 6,
+   "winner_id": 3,
+   "loser_id": 6,
+   "advancement_type": "result",
+   "next_winner_match_id": 6,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 3,
+   "metadata": {
+    "game_id": 1000
+   },
+   "games": [],
+   "stats": {
+    "runs": {
+     "3": 5.0,
+     "6": 0.0
+    },
+    "era": {
+     "3": 2.25,
+     "6": 4.5
+    }
+   }
+  },
+  {
+   "id": 5,
+   "round_number": 2,
+   "bracket_side": "winners",
+   "participant1_id": 1,
+   "participant2_id": 4,
+   "winner_id": 1,
+   "loser_id": 4,
+   "advancement_type": "result",
+   "next_winner_match_id": 7,
+   "next_loser_match_id": 8,
+   "status": "completed",
+   "best_of": 3,
+   "metadata": {
+    "game_id": 1001
+   },
+   "games": [],
+   "stats": {
+    "runs": {
+     "1": 6.0,
+     "4": 1.0
+    },
+    "era": {
+     "1": 2.25,
+     "4": 4.5
+    }
+   }
+  },
+  {
+   "id": 6,
+   "round_number": 2,
+   "bracket_side": "winners",
+   "participant1_id": 2,
+   "participant2_id": 3,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": 7,
+   "next_loser_match_id": 8,
+   "status": "ready",
+   "best_of": 3,
+   "metadata": {},
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 7,
+   "round_number": 3,
+   "bracket_side": "winners",
+   "participant1_id": 1,
+   "participant2_id": null,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "pending",
+   "best_of": 3,
+   "metadata": {},
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 8,
+   "round_number": 4,
+   "bracket_side": "winners",
+   "participant1_id": 4,
+   "participant2_id": null,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "pending",
+   "best_of": 3,
+   "metadata": {
+    "consolation": true
+   },
+   "games": [],
+   "stats": {}
+  }
+ ],
+ "rounds": [
+  {
+   "number": 1,
+   "bracket_side": "winners",
+   "match_ids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "name": "Quarterfinals",
+   "best_of": null
+  },
+  {
+   "number": 2,
+   "bracket_side": "winners",
+   "match_ids": [
+    5,
+    6
+   ],
+   "name": "Semifinals",
+   "best_of": null
+  },
+  {
+   "number": 3,
+   "bracket_side": "winners",
+   "match_ids": [
+    7
+   ],
+   "name": "Final",
+   "best_of": null
+  },
+  {
+   "number": 4,
+   "bracket_side": "winners",
+   "match_ids": [
+    8
+   ],
+   "name": "Third Place Match",
+   "best_of": null
+  }
+ ],
+ "config": {
+  "third_place_match": true,
+  "protected_seeds": 0,
+  "series": {
+   "default": {
+    "best_of": 3
+   },
+   "rounds": [],
+   "sides": []
+  }
+ },
+ "seq": 7,
+ "events": [
+  {
+   "seq": 1,
+   "op": "generate_single_elim",
+   "target": null,
+   "data": {},
+   "audit": {
+    "by": null,
+    "at": null,
+    "note": {}
+   }
+  },
+  {
+   "seq": 2,
+   "op": "set_best_of",
+   "target": null,
+   "data": {
+    "best_of": 3
+   },
+   "audit": {
+    "by": null,
+    "at": null,
+    "note": {}
+   }
+  },
+  {
+   "seq": 3,
+   "op": "report_game",
+   "target": 2,
+   "data": {
+    "game_number": 1,
+    "winner_id": 4,
+    "decided": null
+   },
+   "audit": {
+    "by": null,
+    "at": null,
+    "note": {}
+   }
+  },
+  {
+   "seq": 4,
+   "op": "report_game",
+   "target": 2,
+   "data": {
+    "game_number": 2,
+    "winner_id": 5,
+    "decided": null
+   },
+   "audit": {
+    "by": null,
+    "at": null,
+    "note": {}
+   }
+  },
+  {
+   "seq": 5,
+   "op": "report_game",
+   "target": 2,
+   "data": {
+    "game_number": 3,
+    "winner_id": 4,
+    "decided": 4
+   },
+   "audit": {
+    "by": null,
+    "at": null,
+    "note": {}
+   }
+  },
+  {
+   "seq": 6,
+   "op": "report_result",
+   "target": 4,
+   "data": {
+    "winner_id": 3,
+    "loser_id": 6,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000000,
+    "note": {
+     "source": "golden"
+    }
+   }
+  },
+  {
+   "seq": 7,
+   "op": "report_result",
+   "target": 5,
+   "data": {
+    "winner_id": 1,
+    "loser_id": 4,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000001,
+    "note": {
+     "source": "golden"
+    }
+   }
+  }
+ ]
+}

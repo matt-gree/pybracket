@@ -13,11 +13,12 @@ class PointsSystem:
     Stored in the bracket/phase config (``config["points_system"]``). With one set, standings
     rank by points first, then the tiebreaker chain; without one, ranking is by record as before.
     ``draws_allowed`` gates whether ``report_draw`` (and even-best-of level series) are permitted.
+    Values are floats so chess scoring works directly: ``PointsSystem(win=1, draw=0.5, loss=0)``.
     """
 
-    win: int = 3
-    draw: int = 1
-    loss: int = 0
+    win: float = 3
+    draw: float = 1
+    loss: float = 0
     draws_allowed: bool = True
 
     def points_for(self, wins: int, draws: int, losses: int) -> float:
@@ -32,10 +33,26 @@ class PointsSystem:
         }
 
     @classmethod
+    def coerce(cls, value: Any) -> PointsSystem | None:
+        """A config's ``points_system`` however it is carried — live object, spec dict, or absent."""
+        if isinstance(value, PointsSystem):
+            return value
+        if isinstance(value, dict):
+            return cls.from_spec(value)
+        return None
+
+    @classmethod
     def from_spec(cls, spec: dict[str, Any]) -> PointsSystem:
+        # An int stays an int, so a reloaded bracket re-saves to the same JSON (3, not 3.0).
         return cls(
-            win=int(spec.get("win", 3)),
-            draw=int(spec.get("draw", 1)),
-            loss=int(spec.get("loss", 0)),
+            win=_number(spec.get("win", 3)),
+            draw=_number(spec.get("draw", 1)),
+            loss=_number(spec.get("loss", 0)),
             draws_allowed=bool(spec.get("draws_allowed", True)),
         )
+
+
+def _number(v: Any) -> float:
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    return float(v)

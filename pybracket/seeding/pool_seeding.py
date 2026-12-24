@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from ..models.participant import Participant
 from ..utils.math import next_power_of_2
@@ -47,17 +47,17 @@ def snake_pool_assignment(
 
 
 def qualifier_seed_order(
-    ranked_by_pool: list[list[Participant]],
+    ranked_by_pool: list[list[T]],
     advancement_count: int,
     snake_shuffle: bool,
-) -> list[Participant]:
+) -> list[T]:
     """Global elimination seed order for pool qualifiers (rank-major, pool winners first).
 
     Without the shuffle this is rank-major in pool order. With the shuffle, deeper rank
     bands rotate their pool order so that same-pool qualifiers tend toward opposite sides.
     """
     num_pools = len(ranked_by_pool)
-    order: list[Participant] = []
+    order: list[T] = []
     for rank in range(advancement_count):
         pool_indices = list(range(num_pools))
         if snake_shuffle and rank % 2 == 1:
@@ -86,42 +86,41 @@ def qualifier_slot_order(
     size = next_power_of_2(len(seed_order))
     slots: list[Participant | None] = seed_slots(seed_order, size)
     if snake_shuffle:
-        _repair_first_round(slots, ranked_by_pool)
+        pool_of = {p.id: i for i, pool in enumerate(ranked_by_pool) for p in pool}
+        rank_of = {p.id: rank for pool in ranked_by_pool for rank, p in enumerate(pool)}
+        repair_first_round(slots, pool_of, rank_of)
     return slots
 
 
-def _repair_first_round(
+def repair_first_round(
     slots: list[Participant | None],
-    ranked_by_pool: list[list[Participant]],
+    pool_of: dict[Any, Any],
+    rank_of: dict[Any, int],
 ) -> None:
-    pool_of = {
-        p.id: i for i, pool in enumerate(ranked_by_pool) for p in pool
-    }
+    """Swap entrants (in place) so nobody opens against someone from their own pool.
+
+    The weaker of the pair trades places with whoever finished nearest to them in another pool, so
+    A1 v A2 and B1 v B2 become A1 v B2 and B1 v A2. A bye only changes hands between entrants who
+    finished in the same place. Where no such swap exists, the rematch stands. ``pool_of`` and
+    ``rank_of`` give each entrant's pool, and their place in it from 0, by id.
+    """
 
     def same_pool(a: Participant | None, b: Participant | None) -> bool:
-        if a is None or b is None:
-            return False
-        return pool_of.get(a.id) == pool_of.get(b.id)
+        return a is not None and b is not None and pool_of.get(a.id) == pool_of.get(b.id)
 
-    n = len(slots)
-    for i in range(0, n, 2):
+    for i in range(0, len(slots), 2):
         a, b = slots[i], slots[i + 1]
-        if not same_pool(a, b):
+        if a is None or b is None or not same_pool(a, b):
             continue
-        # Find another slot j whose occupant we can swap into i+1 without creating a new
-        # same-pool collision in either affected match.
-        for j in range(0, n):
-            if j == i or j == i + 1:
+        swaps: list[tuple[int, int]] = []  # (how far apart the two finished, slot)
+        for j, candidate in enumerate(slots):
+            if candidate is None or j in (i, i + 1):
                 continue
-            partner = j - 1 if j % 2 == 1 else j + 1
-            cand = slots[j]
-            if cand is None:
+            opponent = slots[j ^ 1]  # who b would meet instead
+            distance = abs(rank_of[b.id] - rank_of[candidate.id])
+            if same_pool(a, candidate) or same_pool(b, opponent) or (opponent is None and distance):
                 continue
-            # After the swap, slot i+1 holds cand and slot j holds b, so the two affected
-            # matches are (a, cand) and (b, slots[partner]). Only those need to be collision
-            # free — cand's *old* match at j is dissolved by the swap, so its pooling is not a
-            # reason to reject j. (j is in a different pair, so partner is never i or i+1.)
-            if same_pool(a, cand) or same_pool(b, slots[partner]):
-                continue
-            slots[i + 1], slots[j] = cand, b
-            break
+            swaps.append((distance, j))
+        if swaps:
+            _, j = min(swaps)
+            slots[i + 1], slots[j] = slots[j], b

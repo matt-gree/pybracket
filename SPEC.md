@@ -100,84 +100,26 @@ The implementing agent must:
 
 ```
 pybracket/
-├── LICENSE                        # MIT dual-attribution (see Attribution section)
-├── README.md                      # Overview, quickstart, acknowledgements
-├── SPEC.md                        # This file
-├── CONTRIBUTING.md
-├── pyproject.toml                 # Build config, dev deps, mypy/ruff settings
-├── pybracket/
-│   ├── __init__.py                # Public API surface — re-exports only
-│   ├── models/
-│   │   ├── __init__.py
-│   │   ├── enums.py               # MatchStatus, BracketFormat, PairingMethod,
-│   │   │                          # BracketSide, AdvancementType, BracketState
-│   │   ├── participant.py         # Participant dataclass
-│   │   ├── match.py               # Match dataclass
-│   │   ├── round.py               # Round dataclass
-│   │   ├── bracket.py             # Bracket dataclass (top-level container)
-│   │   ├── standing.py            # Standing dataclass
-│   │   └── placement.py          # Placement dataclass (final results)
-│   ├── formats/
-│   │   ├── __init__.py
-│   │   ├── base.py                # BracketFormat abstract base class
-│   │   ├── single_elim.py
-│   │   ├── double_elim.py
-│   │   ├── round_robin.py
-│   │   ├── swiss.py
-│   │   ├── pools.py               # Composition: round robin pools → bracket
-│   │   └── gauntlet.py            # Single-sided and dual-sided gauntlet
-│   ├── seeding/
-│   │   ├── __init__.py
-│   │   ├── algorithms.py          # standard, bracket-optimized, protected-seed ordering
-│   │   └── pool_seeding.py        # Snake seeding + rematch-avoidance shuffle
-│   ├── pairing/
-│   │   ├── __init__.py
-│   │   ├── monrad.py              # Monrad Swiss pairing
-│   │   └── dutch.py               # FIDE Dutch Swiss pairing
-│   ├── tiebreakers/
-│   │   ├── __init__.py
-│   │   ├── base.py                # Tiebreaker Protocol definition
-│   │   ├── win_count.py
-│   │   ├── head_to_head.py
-│   │   ├── buchholz.py            # Standard and truncated Buchholz
-│   │   └── stat_tiebreaker.py     # Generic stat key tiebreaker
-│   ├── advancement/
-│   │   ├── __init__.py
-│   │   ├── engine.py              # report_result, unwind_result, bye resolution
-│   │   └── placement.py           # Final placement calculation per format
-│   ├── naming/
-│   │   ├── __init__.py
-│   │   └── round_names.py         # Human-readable round name generation
-│   └── utils/
-│       ├── __init__.py
-│       ├── serialization.py       # Bracket ↔ JSON round-trip
-│       ├── validation.py          # Input validation, participant dedup, seed checks
-│       └── math.py                # next_power_of_2, recommend_swiss_rounds, etc.
-└── tests/
-    ├── conftest.py                # Shared fixtures: participants, small brackets
-    ├── formats/
-    │   ├── test_single_elim.py
-    │   ├── test_double_elim.py
-    │   ├── test_round_robin.py
-    │   ├── test_swiss.py
-    │   ├── test_pools.py
-    │   └── test_gauntlet.py
-    ├── seeding/
-    │   ├── test_algorithms.py
-    │   └── test_pool_seeding.py
-    ├── pairing/
-    │   ├── test_monrad.py
-    │   └── test_dutch.py
-    ├── tiebreakers/
-    │   ├── test_buchholz.py
-    │   ├── test_head_to_head.py
-    │   └── test_stat_tiebreaker.py
-    ├── test_advancement.py
-    ├── test_unwind.py
-    ├── test_placement.py
-    ├── test_serialization.py
-    ├── test_naming.py
-    └── test_best_of.py
+├── __init__.py        # the public API: re-exports only
+├── models/            # plain dataclasses and enums
+├── formats/           # generate_* builders, Swiss rounds, late entry, league options
+│   └── registry.py    # the one table of formats: generate by name, phase configs, rebuilds
+├── advancement/       # engine (results, unwinds), queries, placement
+├── tiebreakers/       # standings and the tiebreaker chain
+├── pairing/           # Swiss pairing: Dutch, Monrad, Buchholz fold
+├── seeding/           # seed orders, pools, byes
+├── tournament/        # multi-stage: wiring, phases, corrections, placements
+├── operations.py      # who is in a bracket: reseed, late entry, publish, rename
+├── series.py          # best-of settings
+├── withdrawal.py      # withdraw, reinstate, substitute
+├── play.py            # play_out: a whole event in one call
+├── render.py          # text drawing, behind print(bracket)
+├── invariants.py      # structural checks before saving
+├── changes.py         # what an operation changed, as rows
+├── naming/            # round names
+└── utils/             # serialization, validation, math
+examples/              # runnable, and run by the tests
+tests/                 # mirrors the package
 ```
 
 ---
@@ -207,6 +149,7 @@ class AdvancementType(Enum):
     BYE       = 'bye'       # Planned bye (no opponent)
     FORFEIT   = 'forfeit'   # Opponent no-showed or withdrew mid-match
     WALKOVER  = 'walkover'  # Opponent disqualified
+    DOUBLE_FORFEIT = 'double_forfeit'  # Neither side turned up: no winner, both lose
 
 class BracketState(Enum):
     DRAFT      = 'draft'      # TO still editing seeds/config, not started
@@ -280,7 +223,10 @@ class Bracket:
     #   single_elim:  third_place_match (bool)
     #   double_elim:  grand_final_reset (bool)
     #   swiss:        rounds (int), pairing_method (PairingMethod),
-    #                 tiebreakers (list[str]), allow_bye (bool)
+    #                 tiebreakers (list[str]), allow_bye (bool),
+    #                 accelerated_rounds (int)
+    #   round_robin:  times (int; 2 = every pair meets twice)
+    #   any standings format: points_system (PointsSystem)
     #   pools:        num_pools (int), advancement_count (int),
     #                 bracket_format (str), snake_shuffle (bool)
     #   gauntlet:     style ('single' | 'dual'), opponent_choice (bool),
@@ -333,6 +279,9 @@ def generate_double_elim(
     participants: list[Participant],
     grand_final_reset: bool = True,
     protected_seeds: int = 0,
+    *,
+    losers_start: int = 0,               # This many of the lowest seeds start in losers
+    drops: str | list | None = None,     # Where WB losers drop: "late_rematch_order" (default), "challonge", or a list
 ) -> Bracket
 
 def generate_round_robin(
@@ -371,15 +320,31 @@ def generate_tournament(
 ) -> Tournament
 
 # Boundary lifecycle (generalizes the old pools-to-bracket flow):
-def draft_phase(t: Tournament, phase_id: str, new_seed_order: list[Any] | None = None) -> Tournament
+def draft_phase(t: Tournament, phase_id: str, new_seed_order: list[Any] | None = None,
+                *, ties="refuse", early=False) -> Tournament
 def preview_phase(t: Tournament, phase_id: str) -> Tournament   # placeholder qualifiers
 def publish_phase(t: Tournament, phase_id: str) -> Tournament
-def advance_phase(t: Tournament, phase_id: str, new_seed_order=None) -> Tournament  # draft+publish
+def advance_phase(t: Tournament, phase_id: str, new_seed_order=None,
+                  *, ties="refuse", early=False) -> Tournament       # draft+publish
+def fill_phase(t: Tournament, phase_id: str, *, ties="refuse") -> Tournament
+                                         # seat new qualifiers in a phase opened with early=True
+def enter_participant(t, phase_id, participant, *, group=None, bye_credit=None,
+                      against=None) -> Tournament
+
+# Players level across a cut (draft_phase raises CutoffTieError unless ties="seed"):
+def cutoff_ties(t: Tournament, phase_id: str) -> list[CutoffTie]
+def break_tie(t: Tournament, phase_id: str, order: list[Any]) -> Tournament
+def set_phase_tiebreakers(t: Tournament, phase_id: str, tiebreakers) -> Tournament
+def play_tiebreak(bracket: Bracket, participant_ids, *, best_of=1) -> Bracket
+def cancel_tiebreak(bracket: Bracket) -> Bracket
+def set_tiebreakers(bracket: Bracket, tiebreakers) -> Bracket
+
 def revert_phase(t: Tournament, phase_id: str) -> Tournament    # tear a dependent back to DRAFT
 def phase_results(t: Tournament, phase_id: str, group: int | None = None) -> list[Ranked]
 
 # SlotRef constructors for a Qualification's sources (spec = "phase" or "phase#group"):
 all_of(spec) / top(spec, n) / top_of_each_group(phase, n) / places(spec, lo, hi) / place(spec, p)
+best_of_place(phase, p, n)               # the best n of those who finished p-th in their group
 ```
 
 ### Result Reporting
@@ -393,17 +358,57 @@ def report_result(
     metadata: dict | None = None,        # Caller attaches game ID, score, etc.
 ) -> Bracket                             # New bracket with updated state
 
+def report_double_forfeit(bracket: Bracket, match_id: int, *, metadata=None) -> Bracket
+
 def report_choice(
     bracket: Bracket,
     match_id: int,
     chosen_opponent_id: Any,             # Gauntlet opponent choice by higher seed
+    *, audit: Audit | None = None,       # recorded as a "report_choice" event
 ) -> Bracket
+
+def play_out(
+    bracket: Bracket,
+    pick: Callable[[Participant, Participant], Participant | None] = <better seed>,
+) -> Bracket
+# Plays every remaining match in one call; None from pick is a draw. Same board and history as
+# reporting each match, for one copy of the board per wave instead of one per match.
+
+def edit_result(
+    bracket: Bracket,
+    match_id: int,
+    winner_id: Any | None,               # None = a draw, where draws are enabled
+    advancement_type: AdvancementType | str | None = None,   # None = keep it
+    metadata: dict | None = None,        # merged into what is there
+    stats: dict | None = None,           # replaces what is there
+    *, audit: Audit | None = None,
+) -> tuple[Bracket, list[UnwindSignal]]
+# Same winner: only this match changes, and everything played since stands.
+# Different outcome: unwind_result + report_result as one act.
+
+def edit_game(bracket, match_id, game_number, winner_id, *, stats, metadata, mode, audit)
+    -> tuple[Bracket, list[UnwindSignal]]
+# The same for one logged game of a series. Later matches are cleared only if the match's own
+# outcome changes; games the corrected series never needed are dropped and signalled.
+
+def end_series(bracket, match_id, winner_id=None, *, advancement_type, metadata, audit) -> Bracket
+def resume_series(bracket, match_id, *, audit) -> tuple[Bracket, list[UnwindSignal]]
+def end_bracket(bracket, winner_id=None, *, settle="total", no_shows=None, audit) -> Bracket
+def ending_options(bracket, no_shows=None) -> dict[SettlePolicy, list[Standing]]
+def find_no_shows(bracket) -> list[Any]
+def resume_bracket(bracket, *, audit) -> Bracket      # the board exactly as it was
+def end_phase(
+    t, phase_id, winner_id=None, *, group=None, settle="total", no_shows=None, audit
+) -> Tournament
+def resume_phase(t, phase_id, *, group=None, audit) -> Tournament
+def end_tournament(t, *, settle="total", audit) -> Tournament
+def resume_tournament(t, *, audit) -> Tournament
 
 def unwind_result(
     bracket: Bracket,
     match_id: int,
 ) -> tuple[Bracket, list[UnwindSignal]]
-# UnwindSignal: dataclass containing match_id and metadata of every match
+# UnwindSignal: dataclass containing match_id, metadata and logged games of every match
 # that was invalidated downstream. Caller uses this to scrub game records.
 ```
 
@@ -417,6 +422,8 @@ def is_complete(bracket: Bracket) -> bool
 def get_winner(bracket: Bracket) -> Participant | None
 def get_participant(bracket: Bracket, participant_id: Any) -> Participant | None
 def get_match(bracket: Bracket, match_id: int) -> Match | None
+def match_rows(what, match_ids=None, *, phase=None, group=None) -> list[MatchRow]   # flat, stable
+def render(what: Bracket | Tournament) -> str   # text drawing, for reading; also str(bracket)
 ```
 
 ### Swiss-specific
@@ -444,6 +451,20 @@ def reseed(
 The pool → bracket transition is now `draft_phase` / `publish_phase` / `advance_phase` on a
 `Tournament` (see Multi-Stage Tournaments). `new_seed_order` overrides the library's snake
 seed at the boundary, exactly as before.
+
+### Changing the field (signup window)
+
+```python
+def with_participants(
+    bracket: Bracket,
+    participants: list[Participant],     # the new field, seeds as given
+    audit: Audit | None = None,
+) -> Bracket
+# Regenerates the bracket around a changed entrant list — the DRAFT signup-window ergonomic.
+# Same state rules as reseed (until the first result); keeps config, state, and history.
+# Refuses a manual-fixtures league (its schedule names ids the library didn't choose):
+# regenerate those with generate_league(..., fixtures=...).
+```
 
 ### Best-of Configuration
 
@@ -490,10 +511,20 @@ def bracket_from_json(json_str: str) -> Bracket
 
 - **Structure**: alternating rounds of incoming (WB losers merge with LB survivors) and
   survivors-only rounds.
-- **Loser drop positions**: when a player loses in winners bracket round R, their slot in
-  the losers bracket is calculated using the bracket-optimized placement algorithm to minimize
-  the chance of an early rematch. Read `src/helpers.ts` from brackets-manager.js for the
-  reference implementation of this placement logic before implementing.
+- **Loser drop positions**: late-rematch order (`formats/drop_order.py`). Two players who met in
+  winners can meet again once both have dropped into the same section of the losers bracket. By
+  losers round `R` of a full bracket, `R // 2 + 1` of the matches on one player's path have
+  dropped, so a rematch is possible once that is more than the matches in the round. No order does
+  better, with or without byes, and this one reaches it. It moves match `m` of each drop round to
+  place `m ^ s`, where `s` is the round's number in binary, read backwards: 4, 1, 1, 0 for 32
+  players. Challonge's order (7, 1, 1, 0) is as late up to 128 players, but reversing the first of
+  those rounds instead of swapping its halves is less fair, mostly when there are byes. With
+  double byes the first drop is picked to even out the wins needed. `drops` sets any other order.
+- **Losers start**: `losers_start=N` seats the N lowest seeds in the first losers round. The best
+  of them meet the weakest losers expected from the first winners round, and the other way round.
+  With so few that nobody plays that early, or so many that they need extra rounds first, they are
+  seeded among themselves. With `drops` set by hand they start where a double-size bracket would
+  have them after its first round.
 - **Grand final reset**: always generate the reset match slot. If `grand_final_reset=True`,
   the reset match starts as `PENDING` and is activated (set to `READY`) if the losers bracket
   finalist wins the first grand final match. If `grand_final_reset=False`, the slot is
@@ -521,14 +552,40 @@ def bracket_from_json(json_str: str) -> Bracket
   - **Dutch (FIDE)**: implement per FIDE Handbook C.04.3. Handles floats, downfloats,
     color preferences (irrelevant for most games but structure is needed), and avoids
     rematches. This is the reference algorithm — implement it precisely per the handbook.
+  - **Buchholz (esports/CS-Major)**: round 1 splits by seed like Dutch; later rounds order
+    each score group by Buchholz (hardest schedule first, seed breaking ties) and pair the
+    group's ends inward, with the same rematch avoidance and downfloats.
+- **Accelerated pairing**: `accelerated_rounds=N` gives the top half of the field by seed
+  one virtual win in pairing scores for the first N rounds (scaled to `points.win` when a
+  points system is set). Pairing-only — standings never see the virtual point. Simplified
+  from FIDE C.04.5; the Baku fade-out is not modelled.
+- **Late entry**: `add_participant` joins a newcomer to a started Swiss event; the next
+  `advance_swiss_round` pairs them, and missed rounds score zero (FIDE default) — or
+  `bye_credit=` awards a bye per missed round (`ByeCredit.WIN`/`DRAW`/`ZERO`). Refused
+  once the final round is paired. Other formats reshape pre-play via `with_participants`.
+- **Requested byes**: `advance_swiss_round(byes={pid: ByeCredit})` sits named players out
+  of the round on awarded byes — full point, half point (draw-equivalent, so it maps to
+  any points scale), or zero. The credit lives on the bye match (`Match.bye_credit`);
+  structural byes carry none and score the format default. Any bye holder is passed over
+  for the pairing-allocated bye later (FIDE C.04.2).
+- **Manual pairings**: `advance_swiss_round(pairings=[(a, b), ...])` builds the round
+  exactly as given — the escape hatch for pairing rules the library does not model
+  (mirrors `generate_league(fixtures=)`). Every active player must appear exactly once
+  across `pairings` and `byes`; rematches and repeated full-point byes are refused unless
+  `allow_repeats=True`.
 - **Odd player bye**: each round, the lowest-ranked player who has not yet received a bye
-  gets one. Track bye history in `Standing`.
+  gets one. Track bye history in `Standing`. The bye **scores as a win** (FIDE full-point
+  bye; MTG scores it 2-0): it counts toward `Standing.wins` and toward the score later
+  rounds are paired from, but records no opponent, so Buchholz and head-to-head never see
+  it. This is Swiss-specific — a round-robin bye is the circle method's rest slot and an
+  elimination bye is seed placement; neither scores.
 - **Rounds are generated lazily**: `advance_swiss_round()` generates the next round after
   the previous is complete. The `Bracket` accumulates rounds over time.
 - **Tiebreakers**: implement Buchholz (sum of opponents' win counts) and truncated Buchholz
   (same but drop the lowest opponent score). Head-to-head as a secondary tiebreaker.
   `StatTiebreaker` for caller-defined stats.
-- **No rematches**: both Monrad and Dutch implementations must guarantee no repeated pairings.
+- **No rematches**: every pairing method must avoid repeated pairings whenever a rematch-free round
+  exists, and otherwise use the fewest possible (`pairing/matching.py`, an exact maximum matching).
   Write explicit tests for this invariant at 4, 8, 16, and 32 players.
 
 ### Pools → Bracket (a two-phase `Tournament`)
@@ -538,15 +595,33 @@ elimination phase whose `Qualification` pulls `top_of_each_group("pools", k)`.
 
 - **Pool assignment**: snake seeding. With 4 pools: seed 1→A, 2→B, 3→C, 4→D, 5→D, 6→C,
   7→B, 8→A, etc.
-- **Rematch-avoidance shuffle**: at a real merge (>1 source), after snake seeding apply a
-  shuffle within seed bands so same-pool players land on opposite sides of the bracket
-  wherever possible. TO can choose `seeding="rank"`/`"manual"` or reseed at the transition.
+- **Keeping pool-mates apart** (`seeding/apart.py`): one elimination bracket starts from pure
+  seeding, by finish and then pool. Each finishing place is then seated in turn, best first, to
+  give the fewest pool-mates opening against each other, then the fewest expected meetings between
+  pool-mates before the grand final, every match counted as even, then the least movement from
+  pure seeding. Places are then seated again around each other, and pools trade seats, until
+  nothing improves. Players trade seeds only with others who finished in the same place, on the
+  same side of the bracket and with as many rounds to go. Byes are traded only if pool-mates would
+  otherwise open against each other. Other formats, and phases with several brackets, rotate every
+  second place by half the pools instead. TO can choose `seeding="rank"`/`"manual"` or reseed at
+  the transition.
+- **After a single Swiss** (`seat_by_record`): the players a bracket takes from one Swiss table are
+  kept apart if they met there, a forfeit not counting as a meeting. The aims are the same, in the
+  same order, but trades are between players with the same wins, losses and draws, on the same side
+  of the bracket and with as many rounds to go. Every seating is tried where there are at most
+  1,000, and otherwise two or three seats are traded at a time until nothing improves. A phase
+  drawing on several sources, or with several brackets, does not do this.
 - **Pool size**: if participants don't divide evenly, extras go to the earliest pools (pool A
   before pool B).
 - **Advancement**: who advances is the *downstream* phase's `Qualification` (the consumer
   decides `k`), not a property of the pool phase. Until `draft_phase`, the bracket is empty;
   `draft_phase` builds it DRAFT, `publish_phase` locks it in.
-- **Pool tiebreakers**: pools use the same tiebreaker system as round robin.
+- **Pool tiebreakers**: pools use the same tiebreaker system as round robin. Players it leaves
+  level across the cut are never separated silently: `draft_phase` raises `CutoffTieError`.
+- **Pool by pool**: `early=True` lays the bracket out before every pool is done, and `fill_phase`
+  seats qualifiers as they are known. The result is the bracket waiting would have built, except
+  with places compared across pools: those are laid out without knowing which pool they come from,
+  and shared out among their own seats, in the same way, once they are known.
 
 ### Gauntlet
 
@@ -624,9 +699,10 @@ These are tracked separately via `AdvancementType` on each `Match`:
 | Type | Meaning | Counts as win? |
 |---|---|---|
 | `RESULT` | Normal match played | Yes |
-| `BYE` | No opponent existed at generation time | No (excluded from record) |
+| `BYE` | No opponent existed at generation time | Swiss: yes (full-point bye, no opponent recorded). Other formats: no (structural). |
 | `FORFEIT` | Opponent no-showed or withdrew mid-match | Yes (win by forfeit) |
 | `WALKOVER` | Opponent disqualified | Yes (win by walkover) |
+| `DOUBLE_FORFEIT` | Neither side turned up | No: a loss for both. In an elimination both are out and the next opponent has a bye. |
 
 `Standing.advancement_type_counts` tracks how many of each type a participant has received.
 Callers decide how to display or weight these — the library never hides them.

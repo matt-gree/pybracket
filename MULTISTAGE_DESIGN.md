@@ -8,7 +8,7 @@ and the high-pool / low-pool merge from
 
 ### Implementation status
 
-Landed (`pybracket/models/tournament.py`, `pybracket/tournament.py`, serialization, tests in
+Landed (`pybracket/models/tournament.py`, `pybracket/tournament/`, serialization, tests in
 `tests/test_tournament.py`, 16 cases):
 
 - `SlotRef` / `Qualification` / `Phase` / `Tournament` / `PhaseSpec` / `Ranked` models, with
@@ -28,6 +28,15 @@ Landed (`pybracket/models/tournament.py`, `pybracket/tournament.py`, serializati
   `tests/formats/test_pools.py` ported to the 2-phase `Tournament` shape, README + SPEC updated.
 - **Truncation / early-stop** (done): single-elim and double-elim qualifier brackets via
   `survivors=N` (§16).
+- **Phase config is honored and normalized** (done): `_build_one`/`_build_league` pass
+  `tiebreakers` (all standings formats) and Swiss `pairing_method`/`allow_bye` through to the
+  generators — previously they were silently dropped, so pools ranked (and qualified) by the
+  *default* chain regardless of what the TO configured. `generate_tournament` normalizes
+  `PhaseSpec.config` to spec form (live `Tiebreaker` objects → their `to_spec()` dicts, the same
+  shape bracket configs store), which is also what makes a tournament with object-configured
+  tiebreakers serializable. A league phase's divisions are its `groups=`; `config["divisions"]`
+  raises rather than being ignored. `phase_is_complete(t, phase_id)` takes the tournament + id
+  like every other phase function (was `(phase)`).
 - **Advancement-aware unwind gate** (done): `edit_phase_result` / `unwind_phase_result` /
   `edit_changes_advancement` / `dependent_phases` (§11).
 - **`state=` on `generate_swiss` / `generate_gauntlet`** (done): both now take
@@ -108,7 +117,12 @@ class SlotRef:
     phase: str                  # source phase id
     place: int                  # 1-based finishing position
     group: int | None = None    # which group/pool within the phase, or None = overall standing
+    nth: int | None = None      # with group None: the nth best of those who came `place`-th
 ```
+
+`best_of_place("pools", 3, 2)` writes the two best thirds as `nth` 1 and 2. Ranking across groups
+goes by place in the group, then average tiebreaker scores per match (groups can differ in size),
+then seed. A divisioned league is one bracket, so its overall ranking is its table.
 
 This is the promotion of pools' `_placeholder` to a first-class, serializable object. When a
 source phase completes, a `SlotRef` resolves to a `Participant`; before that, it renders as a
@@ -205,9 +219,12 @@ function that resolves `SlotRef`s.
 
 Per-phase state reuses `BracketState` (`DRAFT` → `PUBLISHED` → `COMPLETE`).
 
-- A phase is **draftable** iff every phase named by its `entrants` `SlotRef`s is `COMPLETE`.
+- A phase is **draftable** iff every phase named by its `entrants` `SlotRef`s is `COMPLETE`, or
+  with `early=True` at any time (§18).
 - `draft_phase` resolves sources → seed order (per `Qualification.seeding`) → builds the
-  phase's bracket(s) in `DRAFT`. `new_seed_order` overrides, flipping `seeding` to `manual`.
+  phase's bracket(s) in `DRAFT`. `new_seed_order` overrides, flipping `seeding` to `manual`. It is the whole
+  entry list, so it can also name a participant who did not qualify. A `DRAFT` can be drafted
+  again, but a published phase is refused: only `revert_phase` discards results.
 - `preview_phase` does the same with placeholder qualifiers and never requires sources to be
   played — it can cascade through *all* downstream phases for a full bracket preview.
 - `publish_phase` re-settles and flips `DRAFT` → `PUBLISHED`.
@@ -237,8 +254,10 @@ qualifier_seed_order(sources, 8, snake_shuffle=True)
 
 Two generalizations to the existing code:
 
-1. The rematch-avoidance repair (`_repair_first_round`) keys on "same source phase/group"
-   instead of "same pool" — same logic, broader notion of provenance.
+1. The rematch-avoidance repair (`repair_first_round`) keys on "same source phase/group"
+   instead of "same pool" — same logic, broader notion of provenance. It trades entrants who
+   finished nearest each other, so two pools of two cross over (A1 v B2, B1 v A2), and a bye
+   never passes to someone who finished lower.
 2. Source order is the priority used to break ties within a band (high pool ahead of low).
 
 Whatever the default produces, the `DRAFT` → reorder → `publish` escape hatch lets the TO fix
@@ -306,15 +325,20 @@ resolved qualifier set and seeding for each dependent and compare:
 
 **Implemented.** Two guarded operations + a query realize this:
 
-- `edit_phase_result(t, phase_id, match_id, new_winner_id, *, group=0, …)` — unwind + re-report
+- `edit_phase_result(t, phase_id, match_id, new_winner_id, *, group=0, …)` — `edit_result`
   a corrected result. It recomputes each *live* dependent's resolved qualifiers/seeding before
   and after the edit (via `_resolve`); if any changes (a different qualifier, or a qualifier's
   seed shifts) it raises and names the phases to `revert_phase` first. An advancement-neutral
   edit (only non-qualifiers reorder, or a no-op) is applied with dependents left intact. The
   corrected result must keep the source complete (else all live dependents are flagged).
 - `unwind_phase_result(t, phase_id, match_id, *, group=0)` — a *pure* unwind (leaves the source
-  incomplete). Refused while any dependent is live, since it always strands what was drafted
-  from the source; revert dependents first, or use `edit_phase_result`.
+  incomplete). Refused while a live dependent holds somebody from that group; revert dependents
+  first, or use `edit_phase_result`. A pool nobody has been seated from yet is free to change.
+- `end_phase` / `end_tournament` (`tournament/ending.py`) end what won't be finished, bracket by
+  bracket through `end_bracket`. An ended phase is complete, so its dependents can be drafted.
+  `settle` (a `SettlePolicy`) says how to rank pools whose players played different numbers of
+  matches. Finished pools are left alone unless named with `group`.
+  `resume_phase` is refused while a dependent is live, for the same reason as an unwind.
 - `edit_changes_advancement(...)` / `dependent_phases(t, id, *, transitive=, live_only=)` —
   side-effect-free queries (a UI can preview the revert set before committing).
 
@@ -442,3 +466,42 @@ set it via the phase `config` (`PhaseSpec("qual", "double_elim", config={"surviv
 downstream phase pulls the survivors with `top("qual", 4)`. Tests:
 `tests/formats/test_truncation.py` + `test_qualifier_bracket_to_final`. `gauntlet` truncation
 remains out of scope.
+
+## 17. One placement for the whole event
+
+Each phase ranks only its own entrants. `tournament_placements(t)` ranks everyone, once every
+phase is complete:
+
+- **Deeper phases first.** A phase's depth is one more than its deepest source, so the playoff
+  bracket's finishers come before anyone who went out in pools. Phases at the same depth (a gold
+  and a silver bracket drawn from the same pools) rank in declared order; `phase_order=` overrides.
+- **Within a phase, tiers by place in group.** With four pools, the four third-placed players
+  share a tier. A divisioned league's divisions are its groups. An elimination bracket's ties
+  ("Top 8") are one tier.
+- **Labels follow `get_placements`.** A tier's members take consecutive positions in seed order
+  and share a "Top N" label; a lone finisher gets an ordinal. `eliminated_in` names the phase,
+  and the round where the phase's placement knows it.
+
+Each participant is placed by the first (deepest) phase that ranks them. Anyone no phase ranks
+(expunged from a league) is left out.
+
+## 18. Seats: ties at the cut, and opening pool by pool
+
+`tournament/qualifying.py` resolves a `Qualification` into **seats**: finishing positions ("2nd in
+pool 1", "best third") in seed order. The seed order depends only on the wiring, never on who fills
+a seat, and rematch repair works on which pool a seat comes from. That is what makes the rest work:
+
+- **`early=True`** builds the bracket from the seats. One nobody has earned yet holds a placeholder
+  with a negative id, listed in `config["awaiting"]`, and a match with one in it stays `PENDING`.
+  `fill_phase` replaces placeholders with players and moves nothing, so the bracket is the one that
+  waiting would have built. `tests/test_event_day_random.py` checks that on random events.
+- **Refused early:** wiring that could take one player two ways (whose seat it is would change as
+  pools finish), a hand-made seed order, and gauntlets where a seed picks its opponent.
+- **A tie at the cut** is a group of level players of whom only some go through. It raises
+  `CutoffTieError` unless `ties="seed"`; opened early, those seats just wait. A ruling from
+  `break_tie` is kept in `Tournament.config["tie_orders"]` and applies only while exactly those
+  players are level, so a corrected result can't leave a stale one behind.
+- **The §11 gate compares seats.** An act on a source phase is refused if it would change somebody
+  already seated. Waiting seats hold nobody, so the pools still playing are free to change.
+- **A seat nobody is left to earn** (a pool of three where two withdrew) goes to one of the players
+  who withdrew, so the opponent gets a forfeit win rather than waiting forever.

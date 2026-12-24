@@ -1,0 +1,1012 @@
+{
+ "schema_version": 1,
+ "format": "league",
+ "state": "published",
+ "participants": [
+  {
+   "id": 1,
+   "seed": 1,
+   "name": "P1",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 2,
+   "seed": 2,
+   "name": "P2",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 3,
+   "seed": 3,
+   "name": "P3",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 4,
+   "seed": 4,
+   "name": "P4",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 5,
+   "seed": 5,
+   "name": "P5",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 6,
+   "seed": 6,
+   "name": "P6",
+   "stats": {},
+   "withdrawn": false
+  },
+  {
+   "id": 7,
+   "seed": 7,
+   "name": "P7",
+   "stats": {},
+   "withdrawn": true
+  }
+ ],
+ "matches": [
+  {
+   "id": 2,
+   "round_number": 1,
+   "bracket_side": "winners",
+   "participant1_id": 5,
+   "participant2_id": 4,
+   "winner_id": 4,
+   "loser_id": 5,
+   "advancement_type": "result",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 1,
+    "home_id": 5,
+    "away_id": 4,
+    "division": 0,
+    "game_id": 1001
+   },
+   "games": [],
+   "stats": {
+    "runs": {
+     "4": 6.0,
+     "5": 1.0
+    },
+    "era": {
+     "4": 2.25,
+     "5": 4.5
+    }
+   }
+  },
+  {
+   "id": 3,
+   "round_number": 1,
+   "bracket_side": "winners",
+   "participant1_id": 2,
+   "participant2_id": 7,
+   "winner_id": 2,
+   "loser_id": 7,
+   "advancement_type": "result",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 1,
+    "home_id": 2,
+    "away_id": 7,
+    "division": 1,
+    "game_id": 1002
+   },
+   "games": [],
+   "stats": {
+    "runs": {
+     "2": 7.0,
+     "7": 2.0
+    },
+    "era": {
+     "2": 2.25,
+     "7": 4.5
+    }
+   }
+  },
+  {
+   "id": 4,
+   "round_number": 1,
+   "bracket_side": "winners",
+   "participant1_id": 6,
+   "participant2_id": 3,
+   "winner_id": 3,
+   "loser_id": 6,
+   "advancement_type": "result",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 1,
+    "home_id": 6,
+    "away_id": 3,
+    "division": 1,
+    "game_id": 1003
+   },
+   "games": [],
+   "stats": {
+    "runs": {
+     "3": 5.0,
+     "6": 3.0
+    },
+    "era": {
+     "3": 2.25,
+     "6": 4.5
+    }
+   }
+  },
+  {
+   "id": 5,
+   "round_number": 2,
+   "bracket_side": "winners",
+   "participant1_id": 5,
+   "participant2_id": 1,
+   "winner_id": 1,
+   "loser_id": 5,
+   "advancement_type": "result",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 2,
+    "home_id": 5,
+    "away_id": 1,
+    "division": 0,
+    "game_id": 1004
+   },
+   "games": [],
+   "stats": {
+    "runs": {
+     "1": 6.0,
+     "5": 0.0
+    },
+    "era": {
+     "1": 2.25,
+     "5": 4.5
+    }
+   }
+  },
+  {
+   "id": 7,
+   "round_number": 2,
+   "bracket_side": "winners",
+   "participant1_id": 6,
+   "participant2_id": 2,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 2,
+    "home_id": 6,
+    "away_id": 2,
+    "division": 1
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 8,
+   "round_number": 2,
+   "bracket_side": "winners",
+   "participant1_id": 7,
+   "participant2_id": 3,
+   "winner_id": 3,
+   "loser_id": 7,
+   "advancement_type": "forfeit",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 2,
+    "home_id": 7,
+    "away_id": 3,
+    "division": 1
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 9,
+   "round_number": 3,
+   "bracket_side": "winners",
+   "participant1_id": 4,
+   "participant2_id": 1,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 3,
+    "home_id": 4,
+    "away_id": 1,
+    "division": 0
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 11,
+   "round_number": 3,
+   "bracket_side": "winners",
+   "participant1_id": 3,
+   "participant2_id": 2,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 3,
+    "home_id": 3,
+    "away_id": 2,
+    "division": 1
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 12,
+   "round_number": 3,
+   "bracket_side": "winners",
+   "participant1_id": 7,
+   "participant2_id": 6,
+   "winner_id": 6,
+   "loser_id": 7,
+   "advancement_type": "forfeit",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 3,
+    "home_id": 7,
+    "away_id": 6,
+    "division": 1
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 13,
+   "round_number": 4,
+   "bracket_side": "winners",
+   "participant1_id": 1,
+   "participant2_id": 2,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 4,
+    "home_id": 1,
+    "away_id": 2,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 14,
+   "round_number": 4,
+   "bracket_side": "winners",
+   "participant1_id": 3,
+   "participant2_id": 4,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 4,
+    "home_id": 3,
+    "away_id": 4,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 15,
+   "round_number": 4,
+   "bracket_side": "winners",
+   "participant1_id": 5,
+   "participant2_id": 6,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 4,
+    "home_id": 5,
+    "away_id": 6,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 17,
+   "round_number": 5,
+   "bracket_side": "winners",
+   "participant1_id": 3,
+   "participant2_id": 1,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 5,
+    "home_id": 3,
+    "away_id": 1,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 18,
+   "round_number": 5,
+   "bracket_side": "winners",
+   "participant1_id": 4,
+   "participant2_id": 6,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 5,
+    "home_id": 4,
+    "away_id": 6,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 19,
+   "round_number": 5,
+   "bracket_side": "winners",
+   "participant1_id": 7,
+   "participant2_id": 5,
+   "winner_id": 5,
+   "loser_id": 7,
+   "advancement_type": "forfeit",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 5,
+    "home_id": 7,
+    "away_id": 5,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 21,
+   "round_number": 6,
+   "bracket_side": "winners",
+   "participant1_id": 1,
+   "participant2_id": 6,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 6,
+    "home_id": 1,
+    "away_id": 6,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 22,
+   "round_number": 6,
+   "bracket_side": "winners",
+   "participant1_id": 4,
+   "participant2_id": 7,
+   "winner_id": 4,
+   "loser_id": 7,
+   "advancement_type": "forfeit",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 6,
+    "home_id": 4,
+    "away_id": 7,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 23,
+   "round_number": 6,
+   "bracket_side": "winners",
+   "participant1_id": 2,
+   "participant2_id": 5,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 6,
+    "home_id": 2,
+    "away_id": 5,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 25,
+   "round_number": 7,
+   "bracket_side": "winners",
+   "participant1_id": 1,
+   "participant2_id": 7,
+   "winner_id": 1,
+   "loser_id": 7,
+   "advancement_type": "forfeit",
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "completed",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 7,
+    "home_id": 1,
+    "away_id": 7,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 26,
+   "round_number": 7,
+   "bracket_side": "winners",
+   "participant1_id": 4,
+   "participant2_id": 2,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 7,
+    "home_id": 4,
+    "away_id": 2,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  },
+  {
+   "id": 27,
+   "round_number": 7,
+   "bracket_side": "winners",
+   "participant1_id": 3,
+   "participant2_id": 5,
+   "winner_id": null,
+   "loser_id": null,
+   "advancement_type": null,
+   "next_winner_match_id": null,
+   "next_loser_match_id": null,
+   "status": "ready",
+   "best_of": 1,
+   "metadata": {
+    "matchweek": 7,
+    "home_id": 3,
+    "away_id": 5,
+    "division": null
+   },
+   "games": [],
+   "stats": {}
+  }
+ ],
+ "rounds": [
+  {
+   "number": 1,
+   "bracket_side": "winners",
+   "match_ids": [
+    2,
+    3,
+    4
+   ],
+   "name": "Matchweek 1",
+   "best_of": null
+  },
+  {
+   "number": 2,
+   "bracket_side": "winners",
+   "match_ids": [
+    5,
+    7,
+    8
+   ],
+   "name": "Matchweek 2",
+   "best_of": null
+  },
+  {
+   "number": 3,
+   "bracket_side": "winners",
+   "match_ids": [
+    9,
+    11,
+    12
+   ],
+   "name": "Matchweek 3",
+   "best_of": null
+  },
+  {
+   "number": 4,
+   "bracket_side": "winners",
+   "match_ids": [
+    13,
+    14,
+    15
+   ],
+   "name": "Matchweek 4",
+   "best_of": null
+  },
+  {
+   "number": 5,
+   "bracket_side": "winners",
+   "match_ids": [
+    17,
+    18,
+    19
+   ],
+   "name": "Matchweek 5",
+   "best_of": null
+  },
+  {
+   "number": 6,
+   "bracket_side": "winners",
+   "match_ids": [
+    21,
+    22,
+    23
+   ],
+   "name": "Matchweek 6",
+   "best_of": null
+  },
+  {
+   "number": 7,
+   "bracket_side": "winners",
+   "match_ids": [
+    25,
+    26,
+    27
+   ],
+   "name": "Matchweek 7 (Final)",
+   "best_of": null
+  }
+ ],
+ "config": {
+  "double": false,
+  "best_of": 1,
+  "divisions": [
+   [
+    1,
+    4,
+    5
+   ],
+   [
+    2,
+    3,
+    6,
+    7
+   ]
+  ],
+  "points_system": {
+   "win": 2,
+   "draw": 1,
+   "loss": 0,
+   "draws_allowed": true
+  },
+  "cross_division": {
+   "games_per_team": 1,
+   "pairing": "round_robin",
+   "repeat_home_away": false,
+   "seed": 0
+  }
+ },
+ "seq": 9,
+ "events": [
+  {
+   "seq": 1,
+   "op": "generate_league",
+   "target": null,
+   "data": {},
+   "audit": {
+    "by": null,
+    "at": null,
+    "note": {}
+   }
+  },
+  {
+   "seq": 2,
+   "op": "report_result",
+   "target": 1,
+   "data": {
+    "winner_id": 1,
+    "loser_id": 8,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000000,
+    "note": {
+     "source": "golden"
+    }
+   }
+  },
+  {
+   "seq": 3,
+   "op": "report_result",
+   "target": 2,
+   "data": {
+    "winner_id": 4,
+    "loser_id": 5,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000001,
+    "note": {
+     "source": "golden"
+    }
+   }
+  },
+  {
+   "seq": 4,
+   "op": "report_result",
+   "target": 3,
+   "data": {
+    "winner_id": 2,
+    "loser_id": 7,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000002,
+    "note": {
+     "source": "golden"
+    }
+   }
+  },
+  {
+   "seq": 5,
+   "op": "report_result",
+   "target": 4,
+   "data": {
+    "winner_id": 3,
+    "loser_id": 6,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000003,
+    "note": {
+     "source": "golden"
+    }
+   }
+  },
+  {
+   "seq": 6,
+   "op": "report_result",
+   "target": 5,
+   "data": {
+    "winner_id": 1,
+    "loser_id": 5,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000004,
+    "note": {
+     "source": "golden"
+    }
+   }
+  },
+  {
+   "seq": 7,
+   "op": "report_result",
+   "target": 6,
+   "data": {
+    "winner_id": 4,
+    "loser_id": 8,
+    "advancement_type": "result"
+   },
+   "audit": {
+    "by": "to-1",
+    "at": 1700000005,
+    "note": {
+     "source": "golden"
+    }
+   }
+  },
+  {
+   "seq": 8,
+   "op": "withdraw",
+   "target": 8,
+   "data": {
+    "policy": "expunge",
+    "matches": [
+     1,
+     6,
+     10,
+     16,
+     20,
+     24,
+     28
+    ],
+    "snapshot": {
+     "participant": {
+      "id": 8,
+      "seed": 8,
+      "name": "P8",
+      "stats": {},
+      "withdrawn": false
+     },
+     "matches": [
+      {
+       "id": 1,
+       "round_number": 1,
+       "bracket_side": "winners",
+       "participant1_id": 1,
+       "participant2_id": 8,
+       "winner_id": 1,
+       "loser_id": 8,
+       "advancement_type": "result",
+       "next_winner_match_id": null,
+       "next_loser_match_id": null,
+       "status": "completed",
+       "best_of": 1,
+       "metadata": {
+        "matchweek": 1,
+        "home_id": 1,
+        "away_id": 8,
+        "division": 0,
+        "game_id": 1000
+       },
+       "games": [],
+       "stats": {
+        "runs": {
+         "1": 5.0,
+         "8": 0.0
+        },
+        "era": {
+         "1": 2.25,
+         "8": 4.5
+        }
+       }
+      },
+      {
+       "id": 6,
+       "round_number": 2,
+       "bracket_side": "winners",
+       "participant1_id": 8,
+       "participant2_id": 4,
+       "winner_id": 4,
+       "loser_id": 8,
+       "advancement_type": "result",
+       "next_winner_match_id": null,
+       "next_loser_match_id": null,
+       "status": "completed",
+       "best_of": 1,
+       "metadata": {
+        "matchweek": 2,
+        "home_id": 8,
+        "away_id": 4,
+        "division": 0,
+        "game_id": 1005
+       },
+       "games": [],
+       "stats": {
+        "runs": {
+         "4": 7.0,
+         "8": 1.0
+        },
+        "era": {
+         "4": 2.25,
+         "8": 4.5
+        }
+       }
+      },
+      {
+       "id": 10,
+       "round_number": 3,
+       "bracket_side": "winners",
+       "participant1_id": 8,
+       "participant2_id": 5,
+       "winner_id": null,
+       "loser_id": null,
+       "advancement_type": null,
+       "next_winner_match_id": null,
+       "next_loser_match_id": null,
+       "status": "ready",
+       "best_of": 1,
+       "metadata": {
+        "matchweek": 3,
+        "home_id": 8,
+        "away_id": 5,
+        "division": 0
+       },
+       "games": [],
+       "stats": {}
+      },
+      {
+       "id": 16,
+       "round_number": 4,
+       "bracket_side": "winners",
+       "participant1_id": 7,
+       "participant2_id": 8,
+       "winner_id": null,
+       "loser_id": null,
+       "advancement_type": null,
+       "next_winner_match_id": null,
+       "next_loser_match_id": null,
+       "status": "ready",
+       "best_of": 1,
+       "metadata": {
+        "matchweek": 4,
+        "home_id": 7,
+        "away_id": 8,
+        "division": null
+       },
+       "games": [],
+       "stats": {}
+      },
+      {
+       "id": 20,
+       "round_number": 5,
+       "bracket_side": "winners",
+       "participant1_id": 2,
+       "participant2_id": 8,
+       "winner_id": null,
+       "loser_id": null,
+       "advancement_type": null,
+       "next_winner_match_id": null,
+       "next_loser_match_id": null,
+       "status": "ready",
+       "best_of": 1,
+       "metadata": {
+        "matchweek": 5,
+        "home_id": 2,
+        "away_id": 8,
+        "division": null
+       },
+       "games": [],
+       "stats": {}
+      },
+      {
+       "id": 24,
+       "round_number": 6,
+       "bracket_side": "winners",
+       "participant1_id": 8,
+       "participant2_id": 3,
+       "winner_id": null,
+       "loser_id": null,
+       "advancement_type": null,
+       "next_winner_match_id": null,
+       "next_loser_match_id": null,
+       "status": "ready",
+       "best_of": 1,
+       "metadata": {
+        "matchweek": 6,
+        "home_id": 8,
+        "away_id": 3,
+        "division": null
+       },
+       "games": [],
+       "stats": {}
+      },
+      {
+       "id": 28,
+       "round_number": 7,
+       "bracket_side": "winners",
+       "participant1_id": 6,
+       "participant2_id": 8,
+       "winner_id": null,
+       "loser_id": null,
+       "advancement_type": null,
+       "next_winner_match_id": null,
+       "next_loser_match_id": null,
+       "status": "ready",
+       "best_of": 1,
+       "metadata": {
+        "matchweek": 7,
+        "home_id": 6,
+        "away_id": 8,
+        "division": null
+       },
+       "games": [],
+       "stats": {}
+      }
+     ],
+     "division": 0
+    }
+   },
+   "audit": {
+    "by": "to-1",
+    "at": null,
+    "note": {}
+   }
+  },
+  {
+   "seq": 9,
+   "op": "withdraw",
+   "target": 7,
+   "data": {
+    "policy": "forfeit_remaining",
+    "matches": [
+     8,
+     12,
+     19,
+     22,
+     25
+    ]
+   },
+   "audit": {
+    "by": null,
+    "at": null,
+    "note": {}
+   }
+  }
+ ]
+}

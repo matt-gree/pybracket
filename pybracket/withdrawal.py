@@ -13,25 +13,29 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .advancement.engine import (
-    PLAYED_RESULTS,
+    CONCEDED,
+    Edit,
     UnwindSignal,
-    _guard_stale_swiss,
-    _report_result_unrecorded,
-    _unwind_result_unguarded,
     compute_occupant_counts,
-    get_match,
-    get_participant,
+    drop_games,
+    guard_ended,
+    guard_stale_swiss,
+    recompute_statuses,
 )
-from .advancement.engine import _recompute_statuses as _recompute
+from .advancement.queries import get_match, get_participant
 from .errors import (
     BracketStateError,
     InvalidResultError,
     ParticipantNotFoundError,
+    ValidationError,
 )
 from .events import record
+from .formats.late_entry import move_clashes
 from .models.audit import Audit
 from .models.bracket import Bracket
 from .models.enums import (
+    PLAYED_RESULTS,
+    STANDINGS_FORMATS,
     AdvancementType,
     BracketState,
     MatchStatus,
@@ -39,6 +43,7 @@ from .models.enums import (
     WithdrawalPolicy,
 )
 from .models.match import Match
+from .models.participant import Participant
 from .utils.serialization import (
     _coerce_stat_ids,
     _match_from_dict,
@@ -52,9 +57,9 @@ __all__ = [
     "withdrawal_impact",
     "withdraw",
     "reinstate",
+    "substitute",
 ]
 
-_STANDINGS_FORMATS = frozenset({"round_robin", "swiss", "league"})
 
 # Where EXPUNGE is coherent. Nothing advances out of these matches — no next-match pointers — so
 # removing one cannot strand a slot somebody else was filled into. See WITHDRAWAL_DESIGN.md.
@@ -102,7 +107,9 @@ def _played(bracket: Bracket, pid: Any) -> list[int]:
 def _require_active(bracket: Bracket, pid: Any) -> None:
     p = get_participant(bracket, pid)
     if p is None:
-        raise ParticipantNotFoundError(f"Participant {pid!r} is not in this bracket.")
+        raise ParticipantNotFoundError(
+            f"Participant {pid!r} is not in this bracket.", participant_id=pid
+        )
     if p.withdrawn:
         raise BracketStateError(f"Participant {pid!r} has already withdrawn.")
     if bracket.state is BracketState.DRAFT:
@@ -183,8 +190,11 @@ def _snapshot(bracket: Bracket, pid: Any, matches: list[Match]) -> dict[str, Any
     }
 
 
-def _restore(b: Bracket, snap: dict[str, Any]) -> None:
-    """Put a snapshot's participant and matches back, in their original board order.
+def _restore(b: Bracket, snap: dict[str, Any], match_dicts: list[dict[str, Any]]) -> None:
+    """Put a snapshot's participant and ``match_dicts`` back, in their original board order.
+
+    ``match_dicts`` is the part of the snapshot whose opponents are on the board, plus matches
+    against this participant held back by earlier reinstatements (``_reinstate_expunged``).
 
     Nothing resets ``withdrawn`` here, because expunge never sets it: the flag exists to stop
     future pairings, and a participant who is not on the board cannot be paired. The snapshot is
@@ -195,7 +205,7 @@ def _restore(b: Bracket, snap: dict[str, Any]) -> None:
     b.participants.append(p)
     b.participants.sort(key=lambda x: x.seed)
 
-    restored = [_match_from_dict(d) for d in snap["matches"]]
+    restored = [_match_from_dict(d) for d in match_dicts]
     b.matches.extend(restored)
     b.matches.sort(key=lambda m: m.id)
 
@@ -216,6 +226,19 @@ def _restore(b: Bracket, snap: dict[str, Any]) -> None:
         add = back.get((r.number, r.bracket_side))
         if add:
             r.match_ids = sorted({*r.match_ids, *add})
+
+    # Put them back on their division roster, re-sorting by seed to reproduce the snake-dealt
+    # order regardless of how many expunges interleaved. An absent key or already-present id
+    # means the snapshot predates the roster cleanup (a payload written by an older pybracket,
+    # whose expunge left the roster untouched) — nothing to restore then.
+    division = snap.get("division")
+    rosters = b.config.get("divisions")
+    if division is not None and rosters:
+        d = int(division)
+        if d < len(rosters) and p.id not in rosters[d]:
+            seed_of = {x.id: x.seed for x in b.participants}
+            rosters[d].append(p.id)
+            rosters[d].sort(key=lambda x: seed_of.get(x, 0))
 
 
 def _apply_expunge(
@@ -246,7 +269,7 @@ def _apply_expunge(
     # A signal per removed match, carrying its own metadata: the caller's game records and match
     # rows for these are now orphaned, and this is the existing channel for telling them to scrub.
     signals = [
-        UnwindSignal(match_id=m.id, metadata={**dict(m.metadata), "withdrawal": "expunged"})
+        UnwindSignal(m.id, {**m.metadata, "withdrawal": "expunged"}, tuple(m.games))
         for m in mine
     ]
 
@@ -255,7 +278,23 @@ def _apply_expunge(
     for r in b.rounds:
         r.match_ids = [x for x in r.match_ids if x not in gone]
     b.participants = [p for p in b.participants if p.id != pid]
-    _recompute(b, compute_occupant_counts(b))
+
+    # A divisioned league also names them in config["divisions"], and every division read-model
+    # (division_standings, phase_results(group=), qualification) resolves ids through that roster
+    # — a ghost entry there is a KeyError in the standings sort. Struck from the competition means
+    # struck from the roster too; the snapshot records which division they sat in so reinstate can
+    # put them back. (Which division, not which slot: two overlapping expunges shift each other's
+    # positions, and rosters are seed-ordered anyway — snake assignment deals ascending — so
+    # membership plus a seed sort restores the original order without positional bookkeeping.)
+    rosters = b.config.get("divisions")
+    if rosters:
+        for d, roster in enumerate(rosters):
+            if pid in roster:
+                snapshot["division"] = d
+                roster.remove(pid)
+                break
+
+    recompute_statuses(b, compute_occupant_counts(b))
     return b, signals, ids, {"snapshot": snapshot}
 
 
@@ -283,6 +322,13 @@ def _apply(
     _require_active(bracket, pid)
     if policy is WithdrawalPolicy.EXPUNGE:
         _require_expungeable(bracket)
+        guard_ended(bracket)
+    if policy is WithdrawalPolicy.VOID_REMAINING and bracket.format not in STANDINGS_FORMATS:
+        raise BracketStateError(
+            f"VOID_REMAINING is not supported for {bracket.format!r}: a voided match sends nobody "
+            f"on, so everyone after it would wait for an opponent who never comes. Use "
+            f"FORFEIT_REMAINING, which puts the opponent through."
+        )
     b = copy.deepcopy(bracket)
 
     if policy is WithdrawalPolicy.EXPUNGE:
@@ -296,45 +342,43 @@ def _apply(
         # goes back as a signal rather than vanishing.
         if m.games:
             signals.append(
-                UnwindSignal(
-                    match_id=m.id,
-                    metadata={**dict(m.metadata), "withdrawal": "series_voided"},
-                )
+                UnwindSignal(m.id, {**m.metadata, "withdrawal": "series_voided"}, tuple(m.games))
             )
-            m.games.clear()
+            drop_games(b, m)
             m.stats = {}
 
     touched = [m.id for m in _unplayed(b, pid)]
+    p = get_participant(b, pid)
+    assert p is not None  # _require_active checked
+    p.withdrawn = True  # first, so an elimination forfeits whatever match they drop into next
 
     if policy is WithdrawalPolicy.FORFEIT_REMAINING:
+        edit = Edit(b)
         for mid in touched:
-            m = next(x for x in b.matches if x.id == mid)
-            b = _report_result_unrecorded(
-                b,
+            m = edit.match(mid)
+            edit.report(
                 mid,
                 _opponent(m, pid),
                 AdvancementType.FORFEIT,
                 stats=_forfeit_stats(stats, m, pid),
             )
+        edit.finish()
     else:  # VOID_REMAINING — the match existed in the structure and was never needed.
         if stats is not None:
             raise InvalidResultError(
                 "VOID_REMAINING credits nobody, so stats= has nothing to attach to."
             )
+        edit = Edit(b)
         for mid in touched:
-            next(x for x in b.matches if x.id == mid).status = MatchStatus.NOT_NEEDED
-        _recompute(b, compute_occupant_counts(b))
-
-    p = get_participant(b, pid)
-    assert p is not None  # _require_active checked
-    p.withdrawn = True
+            edit.match(mid).status = MatchStatus.NOT_NEEDED
+        edit.finish()
     return b, signals, touched, {}
 
 
 def withdraw(
     bracket: Bracket,
     participant_id: Any,
-    policy: WithdrawalPolicy,
+    policy: WithdrawalPolicy | str,
     *,
     stats: dict[str, Any] | None = None,
     audit: Audit | None = None,
@@ -344,7 +388,11 @@ def withdraw(
     ``FORFEIT_REMAINING`` and ``VOID_REMAINING`` settle the matches they had left to play, and
     results already played stand. ``EXPUNGE`` strikes them from the competition entirely — they
     and all their matches leave the bracket, so the teams who played them lose those results too.
-    It is league/round-robin only and raises elsewhere. Preview with :func:`withdrawal_impact`.
+    It is league/round-robin only and raises elsewhere. ``VOID_REMAINING`` raises for an
+    elimination, where whoever they were due to meet has to go through. Preview with :func:`withdrawal_impact`.
+
+    In an elimination, a match they reach later (they had already won their way into it, or they
+    drop into the losers bracket) is forfeited as soon as an opponent is known.
 
     A forfeit is a win for the opponent and a loss for the withdrawn side, and nothing else — the
     library names no stat, and it does not know what a forfeit "should" score. If a competition
@@ -358,6 +406,7 @@ def withdraw(
     it threw away, or, under ``EXPUNGE``, every match it removed — so the caller can scrub the
     game records behind them. Reverse it with :func:`reinstate`.
     """
+    policy = WithdrawalPolicy.coerce(policy)
     b, signals, touched, extra = _apply(bracket, participant_id, policy, stats)
     # One event, not one per forfeited fixture: the caller made a single decision, and the matches
     # it touched are its consequence — which reinstate() then reads back, because nothing on the
@@ -416,13 +465,14 @@ def _ranks(bracket: Bracket) -> dict[Any, int]:
 def withdrawal_impact(
     bracket: Bracket,
     participant_id: Any,
-    policy: WithdrawalPolicy,
+    policy: WithdrawalPolicy | str,
 ) -> WithdrawalImpact:
     """Preview what :func:`withdraw` would do, without touching anything.
 
     Raises for a policy this bracket cannot take (``EXPUNGE`` outside league and round-robin),
     rather than reporting an impact that could never happen.
     """
+    policy = WithdrawalPolicy.coerce(policy)
     after, signals, _touched, _extra = _apply(bracket, participant_id, policy, None)
 
     played = _played(bracket, participant_id)
@@ -447,7 +497,7 @@ def withdrawal_impact(
             opponents[opp] = opponents.get(opp, 0) + 1
 
     delta: dict[Any, tuple[int, int]] = {}
-    if bracket.format in _STANDINGS_FORMATS:
+    if bracket.format in STANDINGS_FORMATS:
         before, now = _ranks(bracket), _ranks(after)
         # `now` has no row for an expunged participant — that is the point of the policy — so this
         # reports where everyone *else* lands. `participant_id` and `policy` already say what
@@ -556,6 +606,13 @@ _NO_RECORD = (
 )
 
 
+_PARTIAL_HISTORY = (
+    "No withdrawal of {pid!r} is among the {have} of {seq} history entries this bracket was "
+    "loaded with. Reinstating reads the history: load the bracket's 'withdraw' and 'reinstate' "
+    "events with it (bracket_from_dict(..., events=...)) and try again."
+)
+
+
 def _require_untouched(bracket: Bracket, mid: int, pid: Any, policy: WithdrawalPolicy) -> Match:
     """Refuse to reinstate over a match the organizer has since changed by hand."""
     m = get_match(bracket, mid)
@@ -610,28 +667,78 @@ def _reinstate_expunged(
             f"again. Reinstating would add them a second time."
         )
 
+    # Two overlapping expunges both removed the match between them, but only the first snapshot
+    # holds it. Restore a match only once both of its players are back: until then it would be a
+    # live fixture against somebody who is not in the competition. The one held back here is
+    # picked up from this snapshot when the other player is reinstated (`_held_for`).
+    on_board = {p.id for p in bracket.participants} | {pid}
+    own = [d for d in snapshot["matches"] if _names_only(d, on_board)]
+    deferred = [d["id"] for d in snapshot["matches"] if not _names_only(d, on_board)]
+    held = [d for d in _held_for(bracket, pid) if d["id"] not in {x["id"] for x in own}]
+
     b = copy.deepcopy(bracket)
-    _restore(b, snapshot)
-    _recompute(b, compute_occupant_counts(b))
+    _restore(b, snapshot, own + held)
+    moved = move_clashes(b, [d["id"] for d in own + held])
+    recompute_statuses(b, compute_occupant_counts(b))
     record(
         b,
         "reinstate",
         target=pid,
-        data={"policy": WithdrawalPolicy.EXPUNGE.value, "matches": list(data["matches"])},
+        data={
+            "policy": WithdrawalPolicy.EXPUNGE.value,
+            "matches": list(data["matches"]),
+            **({"deferred": deferred} if deferred else {}),
+            **({"recovered": [d["id"] for d in held]} if held else {}),
+            **({"moved": moved} if moved else {}),
+        },
         audit=audit,
     )
     # No signals: an UnwindSignal reports data the library discarded, and restoring discards none.
     return b, []
 
 
+def _names_only(match_dict: dict[str, Any], ids: set[Any]) -> bool:
+    """True when every participant a serialized match names is in ``ids``."""
+    named = (match_dict.get("participant1_id"), match_dict.get("participant2_id"))
+    return all(x is None or x in ids for x in named)
+
+
+def _held_for(bracket: Bracket, pid: Any) -> list[dict[str, Any]]:
+    """Matches against ``pid`` that another participant's reinstatement held back.
+
+    When two expunged participants met, the match sits in whichever snapshot was taken first. If
+    that participant came back first, the match stayed out (its opponent was still gone); it is
+    on the board in neither snapshot's view until ``pid`` returns, and this finds it. Read from
+    each reinstated participant's latest expunge, since an earlier one is superseded.
+    """
+    latest: dict[Any, dict[str, Any]] = {}
+    for e in bracket.events:
+        if e.op == "withdraw" and e.data.get("policy") == WithdrawalPolicy.EXPUNGE.value:
+            latest[e.target] = e.data
+    present = {p.id for p in bracket.participants}
+    on_board = {m.id for m in bracket.matches}
+    out: list[dict[str, Any]] = []
+    for other, data in latest.items():
+        if other == pid or other not in present:
+            continue
+        for d in (data.get("snapshot") or {}).get("matches", []):
+            names_pid = pid in (d.get("participant1_id"), d.get("participant2_id"))
+            if d["id"] not in on_board and names_pid and _names_only(d, present | {pid}):
+                out.append(d)
+    return out
+
+
 def reinstate(
     bracket: Bracket,
     participant_id: Any,
     *,
-    swiss_policy: SwissEditPolicy | None = None,
+    swiss_policy: SwissEditPolicy | str | None = None,
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Undo a withdrawal, putting back what its policy took.
+
+    If a late entrant has been given one of their slots in the meantime, that match goes to another
+    round, and the event lists it under ``"moved"``.
 
     Only a withdrawal recorded in this bracket's history can be undone, and only while the matches
     it touched are still as it left them — this raises rather than clobbering an organizer's later
@@ -657,10 +764,15 @@ def reinstate(
     Returns the new bracket and a signal for every result this discarded (empty unless
     ``REGENERATE`` threw away played rounds).
     """
+    if swiss_policy is not None:
+        swiss_policy = SwissEditPolicy.coerce(swiss_policy)
     # The log answers first, because the flag cannot answer for EXPUNGE at all: an expunged
     # participant is *supposed* to be missing from the board, so "are they there, and are they
     # flagged" is a question about the other two policies only.
     data = _open_withdrawal(bracket, participant_id)
+    if data is None and len(bracket.events) < bracket.seq:
+        raise BracketStateError(_PARTIAL_HISTORY.format(
+            pid=participant_id, have=len(bracket.events), seq=bracket.seq))
     policy = None if data is None else WithdrawalPolicy(data["policy"])
 
     if swiss_policy is not None:
@@ -668,16 +780,22 @@ def reinstate(
 
     if policy is WithdrawalPolicy.EXPUNGE:
         assert data is not None
+        guard_ended(bracket)
         return _reinstate_expunged(bracket, participant_id, data, audit)
 
     p = get_participant(bracket, participant_id)
     if p is None:
-        raise ParticipantNotFoundError(f"Participant {participant_id!r} is not in this bracket.")
+        raise ParticipantNotFoundError(
+            f"Participant {participant_id!r} is not in this bracket.",
+            participant_id=participant_id,
+        )
     if not p.withdrawn:
         raise BracketStateError(f"Participant {participant_id!r} has not withdrawn.")
     if data is None or policy is None:
         raise BracketStateError(_NO_RECORD.format(pid=participant_id))
     touched: list[int] = list(data["matches"])
+    if touched:
+        guard_ended(bracket)
 
     for mid in touched:
         _require_untouched(bracket, mid, participant_id, policy)
@@ -685,23 +803,30 @@ def reinstate(
             # The forfeit win it hands back is a real result that later Swiss rounds were paired
             # from, and no pointer links back to them. Same problem as correcting a paired-past
             # result, so the same refusal — unless the caller has said what to do about it.
-            _guard_stale_swiss(bracket, mid, _REINSTATE_REMEDY)
+            guard_stale_swiss(bracket, mid, _REINSTATE_REMEDY)
 
     b = copy.deepcopy(bracket)
-    signals: list[UnwindSignal] = []
-    for mid in touched:
-        if policy is WithdrawalPolicy.FORFEIT_REMAINING:
-            b, sig = _unwind_result_unguarded(b, mid)
-            signals.extend(sig)
-        else:
-            next(x for x in b.matches if x.id == mid).status = MatchStatus.READY
-    _recompute(b, compute_occupant_counts(b))
-
     p = get_participant(b, participant_id)
     assert p is not None
-    # Before any re-pairing below: the pairing filter skips the withdrawn, so a player still
-    # flagged here would be left out of the very rounds the policy is regenerating to include them.
+    # First, so an elimination stops forfeiting their matches. Before any re-pairing below too:
+    # the pairing filter skips the withdrawn, so a player still flagged here would be left out of
+    # the very rounds the policy is regenerating to include them.
     p.withdrawn = False
+    signals: list[UnwindSignal] = []
+    edit = Edit(b)
+    for mid in touched:
+        if policy is WithdrawalPolicy.FORFEIT_REMAINING:
+            signals.extend(edit.unwind(mid))
+        else:
+            edit.match(mid).status = MatchStatus.READY
+    for m in [m for m in b.matches if _in(m, participant_id)]:
+        if m.metadata.get(CONCEDED) and m.winner_id != participant_id:
+            guard_ended(bracket)
+            touched.append(m.id)
+            signals.extend(edit.unwind(m.id))
+    edit.arrive(touched)  # where the opponent has withdrawn too, it now goes to this player
+    edit.finish()
+    moved = move_clashes(b, touched) if b.format in _EXPUNGEABLE_FORMATS else []
 
     if swiss_policy is not None and touched:
         b, extra = _repair_swiss(b, bracket, participant_id, touched, swiss_policy)
@@ -717,6 +842,126 @@ def reinstate(
             # The part a TO would have to explain, so it rides in the log — the same reason
             # edit_swiss_result records its policy rather than leaving a bare re-pairing.
             **({"swiss_policy": swiss_policy.value} if swiss_policy is not None else {}),
+            **({"moved": moved} if moved else {}),
+        },
+        audit=audit,
+    )
+    return b, signals
+
+
+# --------------------------------------------------------------------------------------
+# Substitution
+# --------------------------------------------------------------------------------------
+
+
+def substitute(
+    bracket: Bracket,
+    out_id: Any,
+    replacement: Participant,
+    *,
+    audit: Audit | None = None,
+) -> tuple[Bracket, list[UnwindSignal]]:
+    """Hand a departing participant's remaining schedule to somebody else.
+
+    The competitive identities stay separate. Every result ``out_id`` already played keeps
+    their name — the newcomer starts 0-0 and accumulates only from the matches they take
+    over — and both appear in standings and placements, records split at the handoff. (If
+    your rulebook says a stand-in *inherits* the record, that is an identity claim about a
+    persistent team, not a board operation: keep the participant id and rename it in your
+    own store.)
+
+    Works in every format, and needs no policy in Swiss: no result moves, and only the
+    frontier round can hold an unplayed pairing, so no paired-past round is disturbed —
+    later rounds pair the newcomer from standings, entering at zero like any late arrival.
+    The leaver is marked withdrawn, which is what stops their future pairings; but a
+    substitution is *not* a withdrawal — no match was settled by policy, so there is
+    nothing for :func:`reinstate` to undo. To bring a substituted-out player back, pass
+    their existing (withdrawn) ``Participant`` as ``replacement``: they are reactivated
+    and take over the schedule instead of being added.
+
+    A series the leaver was mid-way through is voided game-by-game so the newcomer starts
+    it fresh, and each voided series comes back as a signal — scrub the game records
+    behind it, exactly as with :func:`withdraw`.
+    """
+    p = get_participant(bracket, out_id)
+    if p is None:
+        raise ParticipantNotFoundError(
+            f"Participant {out_id!r} is not in this bracket.", participant_id=out_id
+        )
+    if p.withdrawn:
+        raise BracketStateError(f"Participant {out_id!r} has already withdrawn.")
+    if bracket.state is BracketState.DRAFT:
+        raise BracketStateError(
+            "Cannot substitute in a draft bracket: nothing has been played, so reshape "
+            "the field with with_participants() instead."
+        )
+    guard_ended(bracket)
+
+    b = copy.deepcopy(bracket)
+    existing = get_participant(b, replacement.id)
+    if existing is not None:
+        if not existing.withdrawn:
+            raise BracketStateError(
+                f"Participant {replacement.id!r} is already competing; a substitute must "
+                f"be a newcomer or a withdrawn participant returning."
+            )
+        incoming = existing
+        incoming.withdrawn = False
+    else:
+        if not replacement.name:
+            raise ValidationError(f"Participant {replacement.id!r} has an empty name.")
+        if any(x.seed == replacement.seed for x in b.participants):
+            raise BracketStateError(
+                f"Seed {replacement.seed} is already taken; give the substitute an "
+                f"unused seed (the departing participant keeps theirs)."
+            )
+        incoming = copy.deepcopy(replacement)
+        b.participants.append(incoming)
+        # They join the leaver's division: the roster is part of the board (every division
+        # read-model resolves ids through it), and the leaver stays on it too — their
+        # played record still belongs in that division's table.
+        rosters = b.config.get("divisions")
+        if rosters:
+            for roster in rosters:
+                if out_id in roster:
+                    seed_of = {x.id: x.seed for x in b.participants}
+                    roster.append(incoming.id)
+                    roster.sort(key=lambda x: seed_of.get(x, 0))
+                    break
+
+    out = get_participant(b, out_id)
+    assert out is not None  # checked above
+    out.withdrawn = True
+
+    touched: list[int] = []
+    signals: list[UnwindSignal] = []
+    for m in b.matches:
+        if not _in(m, out_id) or m.status not in (MatchStatus.READY, MatchStatus.PENDING):
+            continue
+        if m.games:
+            signals.append(
+                UnwindSignal(m.id, {"substitution": "series_voided"}, tuple(m.games))
+            )
+            drop_games(b, m)
+        if m.participant1_id == out_id:
+            m.participant1_id = incoming.id
+        else:
+            m.participant2_id = incoming.id
+        # The league schedule rides in metadata the library itself wrote (home/away ids);
+        # keep it telling the truth about who plays. Caller metadata is not touched.
+        for key in ("home_id", "away_id"):
+            if m.metadata.get(key) == out_id:
+                m.metadata[key] = incoming.id
+        touched.append(m.id)
+
+    record(
+        b,
+        "substitute",
+        target=out_id,
+        data={
+            "in": incoming.id,
+            "matches": touched,
+            "reactivated": existing is not None,
         },
         audit=audit,
     )

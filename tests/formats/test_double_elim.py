@@ -365,3 +365,58 @@ def test_collapse_unwind_roundtrips() -> None:
     reverted, _ = pb.unwind_result(advanced, first.id)
     assert pb.get_match(reverted, first.id).status is MatchStatus.READY
     assert pb.get_match(reverted, first.id).winner_id is None
+
+
+# --- Unwinding into a started grand-final reset -------------------------------------------
+
+
+def _board(b: pb.Bracket) -> list[tuple[object, ...]]:
+    return [
+        (m.id, m.participant1_id, m.participant2_id, m.winner_id, m.status) for m in b.matches
+    ]
+
+
+def test_unwinding_a_winners_match_empties_a_started_reset() -> None:
+    # 3 players: the loser-bracket side wins grand-final set 1, so the reset (match 7) is live.
+    # Unwinding winners-round-1 cascades through the grand final; by the time the cascade reaches
+    # set 1, upstream steps have already emptied its slots, and the reset must still be cleared.
+    b = pb.generate_double_elim(make_participants(3))
+    for match_id, winner in ((2, 2), (3, 1), (5, 3), (6, 3)):
+        b = pb.report_result(b, match_id, winner)
+    reset = next(m for m in b.matches if m.bracket_side is BracketSide.GRAND_FINAL
+                 and m.round_number == 2)
+    assert reset.status is MatchStatus.READY
+
+    b, _ = pb.unwind_result(b, 2)
+
+    assert [m.id for m in pb.get_ready_matches(b)] == [2]
+    reset = pb.get_match(b, reset.id)
+    assert reset is not None
+    assert (reset.participant1_id, reset.participant2_id) == (None, None)
+    assert reset.status is MatchStatus.PENDING
+
+
+@settings(max_examples=150, deadline=None)
+@given(n=st.integers(min_value=3, max_value=10), picks=st.lists(st.integers(0, 10**6), max_size=60))
+def test_random_reports_and_unwinds_keep_the_board_consistent(n: int, picks: list[int]) -> None:
+    # Every READY match holds two players, nobody is in two READY matches, and reporting a
+    # result then unwinding it puts the board back exactly as it was.
+    b = pb.generate_double_elim(make_participants(n))
+    for pick in picks:
+        done = [m for m in b.matches if m.status is MatchStatus.COMPLETED]
+        ready = pb.get_ready_matches(b)
+        if done and (pick % 3 == 0 or not ready):
+            b, _ = pb.unwind_result(b, done[pick % len(done)].id)
+        elif ready:
+            m = ready[pick % len(ready)]
+            winner = m.participant1_id if pick % 2 else m.participant2_id
+            before = b
+            b = pb.report_result(b, m.id, winner)
+            undone, _ = pb.unwind_result(b, m.id)
+            assert _board(undone) == _board(before)
+        else:
+            break
+        live = pb.get_ready_matches(b)
+        assert all(m.participant1_id is not None and m.participant2_id is not None for m in live)
+        seats = Counter(pid for m in live for pid in (m.participant1_id, m.participant2_id))
+        assert all(count == 1 for count in seats.values())

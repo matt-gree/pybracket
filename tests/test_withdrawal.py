@@ -338,6 +338,7 @@ def test_reinstating_puts_the_board_back(policy: WithdrawalPolicy) -> None:
 def _board(b: Bracket) -> Any:
     d = pb.bracket_to_dict(b)
     d.pop("events")
+    d.pop("seq")  # a version number: it moves with every operation, the board need not
     return d
 
 
@@ -909,6 +910,28 @@ def test_two_expunged_teams_can_each_be_reinstated() -> None:
     assert _board(three_first) == _board(lg)
 
 
+def test_reinstating_one_of_two_expunged_teams_holds_back_their_match() -> None:
+    """Found by check_invariants: reinstating 3 while 5 was still gone brought back 3 v 5 as a
+    READY fixture against a team not in the league. It now waits until 5 is back too."""
+    lg = _play_matchweek(pb.generate_league(make_participants(6)))
+    b, _ = pb.withdraw(lg, 3, EXPUNGE)
+    b, _ = pb.withdraw(b, 5, EXPUNGE)
+
+    three, _ = pb.reinstate(b, 3)
+    pb.check_invariants(three)
+    assert not any(5 in (m.participant1_id, m.participant2_id) for m in three.matches)
+    assert three.events[-1].data["deferred"]
+
+    both, _ = pb.reinstate(three, 5)
+    pb.check_invariants(both)
+    assert _board(both) == _board(lg)
+    assert both.events[-1].data["recovered"] == three.events[-1].data["deferred"]
+
+    # And it survives a save in between, as undo must.
+    reloaded, _ = pb.reinstate(pb.bracket_from_json(pb.bracket_to_json(three)), 5)
+    assert _board(reloaded) == _board(lg)
+
+
 # --------------------------------------------------------------------------------------
 # Multi-stage: the qualification leak, and the gate
 # --------------------------------------------------------------------------------------
@@ -1093,3 +1116,63 @@ def test_the_tournament_never_invents_a_timestamp() -> None:
     t, _ = pb.withdraw_participant(t, 2, VOID)
 
     assert all(e.audit.at is None for e in t.events)
+
+
+def test_expunge_cleans_division_roster_and_reads_still_work() -> None:
+    # Struck from the competition means struck from config["divisions"] too: a ghost entry
+    # there was a KeyError in division_standings and in phase_results(group=) qualification.
+    lg = pb.generate_league(make_participants(6), divisions=2)
+    lg2, _ = pb.withdraw(lg, 6, WithdrawalPolicy.EXPUNGE)
+    assert 6 not in pb.league_divisions(lg2)[1]
+    assert [s.participant_id for s in pb.division_standings(lg2, 1)] == [2, 3]
+
+
+def test_expunge_reinstate_restores_division_slot_across_a_save() -> None:
+    lg = pb.generate_league(make_participants(6), divisions=2)
+    before = pb.league_divisions(lg)[1]
+    lg2, _ = pb.withdraw(lg, 6, WithdrawalPolicy.EXPUNGE)
+    # Reversibility must survive persistence, so round-trip the withdrawn state first.
+    lg2 = pb.bracket_from_json(pb.bracket_to_json(lg2))
+    lg3, _ = pb.reinstate(lg2, 6)
+    assert pb.league_divisions(lg3)[1] == before
+    assert [s.participant_id for s in pb.division_standings(lg3, 1)] == [2, 3, 6]
+
+
+def test_tournament_expunge_leaves_group_results_readable() -> None:
+    t = pb.generate_tournament(
+        make_participants(6),
+        phases=[
+            pb.PhaseSpec("season", "league", groups=2),
+            pb.PhaseSpec(
+                "cut",
+                "single_elim",
+                entrants=pb.Qualification(sources=pb.top_of_each_group("season", 1)),
+            ),
+        ],
+    )
+    t2, _ = pb.withdraw_participant(t, 6, WithdrawalPolicy.EXPUNGE)
+    assert [r.participant_id for r in pb.phase_results(t2, "season", group=1)] == [2, 3]
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_leaving_keeps_a_semifinal_held_for_an_opponent_choice(undo: bool) -> None:
+    # Seed 1 is about to pick which survivor to face, so the other semifinal must wait: starting
+    # it would play an opponent who may still be picked. Settling a withdrawal used to open it.
+    b = pb.generate_gauntlet(
+        make_participants(5), style="dual", opponent_choice=True, choice_scope="round"
+    )
+    if undo:
+        b, _ = pb.withdraw(b, 2, FORFEIT)
+    first = pb.get_ready_matches(b)[0]
+    b = pb.report_result(b, first.id, first.participant2_id)
+    held = [m.id for m in b.matches if m.status is pb.MatchStatus.PENDING and 2 in (
+        m.participant1_id, m.participant2_id)]
+    assert held and any(m.status is pb.MatchStatus.PENDING_CHOICE for m in b.matches)
+
+    if undo:
+        b, _ = pb.reinstate(b, 2)
+    else:
+        b, _ = pb.withdraw(b, first.participant1_id, FORFEIT)
+    for mid in held:
+        m = pb.get_match(b, mid)
+        assert m is not None and m.status is pb.MatchStatus.PENDING

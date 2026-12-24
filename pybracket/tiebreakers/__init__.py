@@ -5,6 +5,11 @@ from .base import RelationalTiebreaker, StandingsContext, Tiebreaker
 from .buchholz import BuchholzTiebreaker
 from .head_to_head import HeadToHeadTiebreaker
 from .mini_league import MiniLeagueTiebreaker
+from .mtg import (
+    GameWinPercentage,
+    OpponentGameWinPercentage,
+    OpponentMatchWinPercentage,
+)
 from .standings import (
     default_tiebreakers,
     deserialize_tiebreakers,
@@ -20,8 +25,11 @@ __all__ = [
     "RelationalTiebreaker",
     "AccumulatedTiebreaker",
     "BuchholzTiebreaker",
+    "GameWinPercentage",
     "HeadToHeadTiebreaker",
     "MiniLeagueTiebreaker",
+    "OpponentGameWinPercentage",
+    "OpponentMatchWinPercentage",
     "StatTiebreaker",
     "WinCountTiebreaker",
     "default_tiebreakers",

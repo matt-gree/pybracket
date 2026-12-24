@@ -81,8 +81,9 @@ def test_uuid_ids_serialize_to_json() -> None:
     text = pb.bracket_to_json(bracket)
     assert str(players[0].id) in text
     restored = pb.bracket_from_json(text)
-    # Ids come back as strings (JSON has no UUID type); structure is otherwise preserved.
-    assert {str(p.id) for p in players} == {p.id for p in restored.participants}
+    # JSON has no UUID type, but the payload lists which ids were UUIDs, so they come back typed.
+    assert restored == bracket
+    assert pb.get_participant(restored, players[0].id) is not None
 
 
 def test_swiss_pairing_method_round_trips() -> None:
@@ -125,3 +126,66 @@ def test_newer_tournament_payload_is_rejected() -> None:
     data["schema_version"] = 99
     with pytest.raises(pb.ValidationError, match="Unsupported schema_version"):
         pb.tournament_from_dict(data)
+
+
+def test_uuid_ids_with_reported_stats_round_trip_json() -> None:
+    # json.dumps' default= hook never sees dict *keys*, so UUID-keyed stat dicts need the
+    # serializer to stringify them itself — ids are documented as "int, UUID, str".
+    ids = [uuid.UUID(int=i) for i in range(1, 5)]
+    players = [
+        pb.Participant(id=u, seed=i + 1, name=f"P{i + 1}") for i, u in enumerate(ids)
+    ]
+    b = pb.generate_single_elim(players)
+    m = pb.get_ready_matches(b)[0]
+    b = pb.report_result(b, m.id, m.participant1_id, stats={"runs": (3, 1)})
+
+    back = pb.bracket_from_json(pb.bracket_to_json(b))
+    # UUIDs come back typed everywhere the board names them: slots, winners and stat keys.
+    assert back == b
+    done = next(x for x in back.matches if x.id == m.id)
+    assert done.winner_id == m.participant1_id
+    assert done.stats["runs"][m.participant1_id] == 3.0
+    assert pb.get_standings(back) == pb.get_standings(b)
+
+
+def test_an_unstamped_payload_is_read_as_version_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A payload with no schema_version predates versioning. Once the version moves past 1 it
+    # must go through the v1 -> v2 migration, never be read as if it were already current.
+    from pybracket.utils import serialization
+
+    payload = pb.bracket_to_dict(_make("single_elim"))
+    del payload["schema_version"]
+    seen: list[int] = []
+
+    def v1_to_v2(data: dict[str, object]) -> dict[str, object]:
+        seen.append(1)
+        return {**data, "schema_version": 2}
+
+    monkeypatch.setattr(serialization, "SCHEMA_VERSION", 2)
+    monkeypatch.setitem(serialization.MIGRATIONS, 1, v1_to_v2)
+    pb.bracket_from_dict(payload)
+    assert seen == [1]
+
+
+def test_a_missing_migration_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pybracket.utils import serialization
+
+    payload = pb.bracket_to_dict(_make("single_elim"))
+    monkeypatch.setattr(serialization, "SCHEMA_VERSION", 2)
+    with pytest.raises(pb.ValidationError, match="No migration"):
+        pb.bracket_from_dict(payload)
+
+
+def test_uuid_ids_round_trip_a_tournament_through_json() -> None:
+    players = [pb.Participant(id=uuid.UUID(int=i), seed=i, name=f"U{i}") for i in range(1, 9)]
+    t = pb.generate_tournament(
+        players,
+        phases=[
+            pb.PhaseSpec("pools", "round_robin", groups=2),
+            pb.PhaseSpec("cut", "single_elim",
+                         entrants=pb.Qualification(sources=pb.top_of_each_group("pools", 2))),
+        ],
+    )
+    back = pb.tournament_from_json(pb.tournament_to_json(t))
+    assert back == t
+    assert all(isinstance(p.id, uuid.UUID) for p in back.participants)

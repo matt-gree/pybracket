@@ -8,7 +8,9 @@ __all__ = ["WinCountTiebreaker"]
 
 
 class WinCountTiebreaker:
-    """Number of match wins (forfeits and walkovers count as wins; byes do not)."""
+    """Number of match wins (forfeits and walkovers count as wins; byes count only in Swiss,
+    where the context scores a bye as a full-point win — see ``StandingsContext.bye_scores_win``).
+    """
 
     name = "win_count"
 

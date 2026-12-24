@@ -17,9 +17,10 @@ def _find(bracket: pb.Bracket, a: int, c: int) -> int:
 
 
 def _points_rr(win: int = 3, draw: int = 1, loss: int = 0) -> pb.Bracket:
-    b = pb.generate_round_robin(make_participants(3))
-    b.config["points_system"] = PointsSystem(win=win, draw=draw, loss=loss, draws_allowed=True)
-    return b
+    return pb.generate_round_robin(
+        make_participants(3),
+        points=PointsSystem(win=win, draw=draw, loss=loss, draws_allowed=True),
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -123,6 +124,21 @@ def test_points_system_serialization_roundtrip() -> None:
     assert any(m.advancement_type is pb.AdvancementType.DRAW for m in rb.matches)
 
 
+def test_chess_half_point_scoring() -> None:
+    """Fractional points work directly — chess is 1/½/0, no doubled 2/1/0 scale needed."""
+    sw = pb.generate_swiss(
+        make_participants(4), rounds=2, points=PointsSystem(win=1, draw=0.5, loss=0)
+    )
+    m1, m2 = pb.get_ready_matches(sw)
+    sw = pb.report_draw(sw, m1.id)
+    sw = pb.report_result(sw, m2.id, m2.participant1_id)
+    by_pid = {s.participant_id: s.points for s in pb.get_standings(sw)}
+    assert by_pid[m1.participant1_id] == by_pid[m1.participant2_id] == 0.5
+    assert by_pid[m2.participant1_id] == 1.0
+    rt = pb.bracket_from_json(pb.bracket_to_json(sw))
+    assert rt.config["points_system"] == PointsSystem(win=1, draw=0.5, loss=0)
+
+
 # --------------------------------------------------------------------------------------
 # §4b: even best-of series draws
 # --------------------------------------------------------------------------------------
@@ -177,9 +193,45 @@ def test_report_game_level_series_without_draws_errors() -> None:
 # --------------------------------------------------------------------------------------
 
 
+def test_swiss_phase_config_points_system_reaches_the_bracket() -> None:
+    """A swiss PhaseSpec's points_system used to be silently dropped by the phase builder —
+    the bracket came out unable to accept the draws the TO configured. Pin the passthrough
+    for both the live object and its serialized spec form.
+    """
+    for ps in (PointsSystem(win=2, draw=1, loss=0), {"win": 2, "draw": 1, "loss": 0}):
+        t = pb.generate_tournament(
+            participants=make_participants(8),
+            phases=[
+                pb.PhaseSpec(id="sw", format="swiss", config={"rounds": 3, "points_system": ps})
+            ],
+        )
+        b = t.phases[0].brackets[0]
+        assert isinstance(b.config.get("points_system"), PointsSystem)
+        b = pb.report_draw(b, pb.get_ready_matches(b)[0].id)
+
+
+def test_round_robin_phase_config_points_system_reaches_the_bracket() -> None:
+    t = pb.generate_tournament(
+        participants=make_participants(4),
+        phases=[
+            pb.PhaseSpec(
+                id="rr",
+                format="round_robin",
+                config={"points_system": PointsSystem(win=2, draw=1, loss=0)},
+            )
+        ],
+    )
+    b = t.phases[0].brackets[0]
+    b = pb.report_draw(b, pb.get_ready_matches(b)[0].id)
+    assert any(s.draws == 1 for s in pb.get_standings(b))
+
+
 def test_swiss_pairs_by_points_with_draws() -> None:
-    sw = pb.generate_swiss(make_participants(8), rounds=3)
-    sw.config["points_system"] = PointsSystem(win=3, draw=1, loss=0, draws_allowed=True)
+    sw = pb.generate_swiss(
+        make_participants(8),
+        rounds=3,
+        points=PointsSystem(win=3, draw=1, loss=0, draws_allowed=True),
+    )
     round1 = pb.get_ready_matches(sw)
     for mt in round1:
         a, c = mt.participant1_id, mt.participant2_id

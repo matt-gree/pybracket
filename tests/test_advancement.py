@@ -186,3 +186,12 @@ def test_publish_preserves_gauntlet_choice_frontier() -> None:
     gauntlet.state = pb.BracketState.DRAFT
     published = pb.publish_bracket(gauntlet)
     assert {m.id for m in pb.get_ready_matches(published)} == ready_before
+
+
+def test_report_on_unready_match_names_the_status() -> None:
+    # A PENDING match's slots are empty, so without a status guard the error would be the
+    # misleading "winner_id X is not a participant". Name the real problem instead.
+    bracket = pb.generate_single_elim(make_participants(4))
+    final = [m for m in bracket.matches if m.round_number == 2][0]
+    with pytest.raises(pb.BracketStateError, match="not ready.*pending"):
+        pb.report_result(bracket, final.id, 1)

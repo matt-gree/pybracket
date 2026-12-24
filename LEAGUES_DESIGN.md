@@ -213,6 +213,36 @@ Intra-division games are a full single/double RR within each division; cross gam
 on top into additional matchweeks. Total games per team =
 `(division size − 1) × (1 or 2) + games_per_team × (1 or 2)`.
 
+With two divisions, a `round_robin` cross pairing is scheduled by rotation (week `r` pairs the
+`i`-th of the smaller division with the `(i + r)`-th of the larger), which takes exactly as many
+matchweeks as the larger division has teams. More divisions use the greedy matchweek colouring.
+
+### Chosen divisions, and play only across them
+
+`divisions=` is a count (snake-dealt) or the divisions themselves, as lists of ids, when the
+organizer picks them: Triple Play's two sides, regions, teammates kept apart. Each list must name
+every participant once; rosters are stored seed-ordered, and `config["explicit_divisions"]`
+tells every rebuild (`reseed`, `with_participants`, the `with_*` transforms) to keep them rather
+than re-deal. A rebuild with a new entrant refuses, since there is no division to put them in.
+
+`intra_division=False` drops the games within each division. With
+`CrossDivision(pairing="round_robin")` every member of one division plays every member of the
+others and nobody plays their own side: six players in two sides of three play the nine
+games of a Triple Play night in three matchweeks. It ranks the players; for a night a *team* wins,
+enter two teams and play one nine-game series (see the README). It needs a `cross_division` (or `fixtures=`), since otherwise there
+would be nothing to play.
+
+### Late entry
+
+`add_participant` enters a team into a started league (or round robin). They get a fixture
+against everyone they would have met: their division (both legs in a double league), plus every
+other division when interleague play is a full round robin. `division=` picks one; by default the
+smallest. Games go into matchweeks nobody has played in yet where both teams are free, then into
+matchweeks appended at the end; nothing already scheduled moves, so no result or match id
+changes. A week settled only by a withdrawal's forfeits counts as unplayed, so a newcomer taking a
+withdrawn team's place fills those weeks. A manual-schedule league refuses: add the games with
+`with_fixtures`, where the TO decides where they land.
+
 ## 8. Transformations (the composable API)
 
 The TO's "set up divisions, then apply home/away or BO3" maps to transforms that each return a

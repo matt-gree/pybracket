@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..models.match import Match
 from .base import StandingsContext
 
 __all__ = ["MiniLeagueTiebreaker"]
@@ -11,9 +10,8 @@ __all__ = ["MiniLeagueTiebreaker"]
 class MiniLeagueTiebreaker:
     """Relational tiebreaker: rank a tied cohort by a sub-table of only their mutual results.
 
-    Run as a terminal cohort reorder (never a scalar sort-key term). For a tied group it builds
-    a standings sub-table from just the matches played between members of the group and ranks by
-    match wins within it — the standard "results among the tied teams" tiebreaker.
+    Run on whoever is level when its turn in the chain comes, never as a score. A tied group is
+    ranked by match wins in just the matches played between its members — the standard "results among the tied teams" tiebreaker.
     """
 
     name = "mini_league"
@@ -27,15 +25,10 @@ class MiniLeagueTiebreaker:
         participant_id: Any,
         cohort: set[Any],
         ctx: StandingsContext,
-        matches: list[Match],
     ) -> float:
-        mutual = [
-            m
-            for m in matches
-            if m.participant1_id in cohort and m.participant2_id in cohort
-        ]
-        sub = StandingsContext(mutual, list(cohort))
-        return float(sub.wins.get(participant_id, 0))
+        return float(
+            sum(n for opp, n in ctx.wins_over.get(participant_id, {}).items() if opp in cohort)
+        )
 
     def to_spec(self) -> dict[str, Any]:
         return {"type": self.name}

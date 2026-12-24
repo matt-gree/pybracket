@@ -86,7 +86,7 @@ def test_pools_to_bracket_end_to_end() -> None:
     assert not is_phase_draftable(t, "cut")
 
     _play_phase(t, "pools")
-    assert phase_is_complete(t.phases[0])
+    assert phase_is_complete(t, "pools")
     assert is_phase_draftable(t, "cut")
 
     t = draft_phase(t, "cut")
@@ -113,7 +113,7 @@ def test_advance_phase_is_draft_plus_publish() -> None:
     t = advance_phase(t, "cut")
     assert t.phases[1].state is pb.BracketState.PUBLISHED
     _play_phase(t, "cut")
-    assert phase_is_complete(t.phases[1])
+    assert phase_is_complete(t, "cut")
 
 
 # --------------------------------------------------------------------------------------
@@ -143,7 +143,7 @@ def test_high_low_merge_ragged_sources() -> None:
     assert len(t.phases[1].brackets[0].participants) == 6
     t = publish_phase(t, "cut")
     _play_phase(t, "cut")
-    assert phase_is_complete(t.phases[1])
+    assert phase_is_complete(t, "cut")
 
 
 # --------------------------------------------------------------------------------------
@@ -161,11 +161,11 @@ def test_swiss_to_top_cut() -> None:
         ],
     )
     _play_phase(t, "swiss")
-    assert phase_is_complete(t.phases[0])
+    assert phase_is_complete(t, "swiss")
     t = advance_phase(t, "cut")
     assert len(t.phases[1].brackets[0].participants) == 4
     _play_phase(t, "cut")
-    assert phase_is_complete(t.phases[1])
+    assert phase_is_complete(t, "cut")
 
 
 # --------------------------------------------------------------------------------------
@@ -192,7 +192,7 @@ def test_three_stage_pools_pools_bracket() -> None:
     t = advance_phase(t, "cut")         # 2 groups * top 2 = 4
     assert len(t.phases[2].brackets[0].participants) == 4
     _play_phase(t, "cut")
-    assert phase_is_complete(t.phases[2])
+    assert phase_is_complete(t, "cut")
 
 
 # --------------------------------------------------------------------------------------
@@ -216,7 +216,7 @@ def test_grouped_elimination_phase() -> None:
     t = advance_phase(t, "final")
     assert len(t.phases[1].brackets[0].participants) == 4
     _play_phase(t, "final")
-    assert phase_is_complete(t.phases[1])
+    assert phase_is_complete(t, "final")
 
 
 # --------------------------------------------------------------------------------------
@@ -235,7 +235,7 @@ def test_qualifier_bracket_to_final() -> None:
     )
     assert [r.name for r in t.phases[0].brackets[0].rounds] == ["Round 1"]
     _play_phase(t, "qual")
-    assert phase_is_complete(t.phases[0])
+    assert phase_is_complete(t, "qual")
     # Exactly the 8 survivors advance.
     survivors = [r.participant_id for r in phase_results(t, "qual")[:8]]
     t = advance_phase(t, "final")
@@ -260,7 +260,7 @@ def test_double_elim_qualifier_phase_honors_survivors_config() -> None:
     assert qual.config["truncated_to"] == 4
     assert not any(m.bracket_side is pb.BracketSide.GRAND_FINAL for m in qual.matches)
     _play_phase(t, "qual")
-    assert phase_is_complete(t.phases[0])
+    assert phase_is_complete(t, "qual")
     assert pb.get_winner(t.phases[0].brackets[0]) is None
     survivors = [r.participant_id for r in phase_results(t, "qual")[:4]]
     t = advance_phase(t, "final")
@@ -589,12 +589,12 @@ def test_revert_unblocks_edit_and_unwind() -> None:
     # Now no live dependent: the advancement-changing edit is allowed.
     assert edit_changes_advancement(t, "pools", changing, 4) == []
     t2 = edit_phase_result(t, "pools", changing, 4)
-    assert phase_is_complete(t2.phases[0])
+    assert phase_is_complete(t2, "pools")
 
     # And a pure unwind is allowed, leaving the source incomplete.
     t3, signals = unwind_phase_result(t, "pools", changing)
     assert signals
-    assert not phase_is_complete(t3.phases[0])
+    assert not phase_is_complete(t3, "pools")
 
 
 def test_edit_with_no_dependents_built_is_allowed() -> None:
@@ -782,3 +782,86 @@ def test_phase_resolving_to_too_few_entrants_rejected() -> None:
     _play_phase(t, "pools")
     with pytest.raises(ValidationError):
         draft_phase(t, "cut")
+
+
+# --------------------------------------------------------------------------------------
+# Phase config: honored by the built brackets, normalized for serialization
+# --------------------------------------------------------------------------------------
+
+
+def test_phase_config_tiebreakers_reach_pool_brackets() -> None:
+    # 1 and 2 tie on wins; head-to-head (the default chain) favors 1, run diff favors 2.
+    # The configured chain must decide who qualifies, not the default one.
+    t = generate_tournament(
+        make_participants(4),
+        phases=[
+            PhaseSpec("pools", "round_robin",
+                      config={"tiebreakers": [pb.AccumulatedTiebreaker("runs", "diff")]}),
+        ],
+    )
+    b = t.phases[0].brackets[0]
+    assert b.config["tiebreakers"] == [
+        {"type": "accumulated", "input": "runs", "agg": "diff", "higher_is_better": True}
+    ]
+    for winner, loser, runs in [
+        (1, 2, (1, 0)), (3, 1, (1, 0)), (1, 4, (1, 0)),
+        (2, 3, (10, 0)), (2, 4, (10, 0)), (4, 3, (1, 0)),
+    ]:
+        mid = _match_between(b, winner, loser)
+        b = pb.report_result(b, mid, winner,
+                             stats={"runs": {winner: runs[0], loser: runs[1]}})
+    t.phases[0].brackets[0] = b
+    ranked = phase_results(t, "pools")
+    assert [r.participant_id for r in ranked[:2]] == [2, 1]
+
+
+def test_phase_config_tiebreaker_objects_serialize() -> None:
+    # Live Tiebreaker objects in a PhaseSpec config are normalized to spec dicts, so the
+    # tournament JSON round-trips instead of raising on the objects.
+    t = generate_tournament(
+        make_participants(8),
+        phases=[
+            PhaseSpec("swiss", "swiss",
+                      config={"rounds": 3,
+                              "tiebreakers": [pb.BuchholzTiebreaker(),
+                                              pb.AccumulatedTiebreaker("runs", "diff")]}),
+            PhaseSpec("cut", "single_elim",
+                      entrants=Qualification(sources=top("swiss", 4))),
+        ],
+    )
+    specs = t.phases[0].config["tiebreakers"]
+    assert all(isinstance(s, dict) for s in specs)
+    t2 = tournament_from_json(tournament_to_json(t))
+    assert t2.phases[0].config["tiebreakers"] == specs
+
+
+def test_swiss_phase_config_options_honored() -> None:
+    t = generate_tournament(
+        make_participants(8),
+        phases=[
+            PhaseSpec("swiss", "swiss",
+                      config={"rounds": 3, "pairing_method": "monrad", "allow_bye": False}),
+        ],
+    )
+    cfg = t.phases[0].brackets[0].config
+    assert cfg["pairing_method"] is pb.PairingMethod.MONRAD
+    assert cfg["allow_bye"] is False
+
+
+def test_league_phase_divisions_config_rejected() -> None:
+    with pytest.raises(ValidationError, match="groups"):
+        generate_tournament(
+            make_participants(8),
+            phases=[PhaseSpec("season", "league", config={"divisions": 2})],
+        )
+
+
+def test_round_robin_phase_times_reaches_the_pools() -> None:
+    t = generate_tournament(
+        make_participants(8),
+        phases=[PhaseSpec("pools", "round_robin", groups=2, config={"times": 2})],
+    )
+    for bracket in t.phases[0].brackets:
+        # 4 per pool, double cycle: C(4,2) * 2 = 12 matches over 6 rounds.
+        assert len(bracket.matches) == 12
+        assert len(bracket.rounds) == 6

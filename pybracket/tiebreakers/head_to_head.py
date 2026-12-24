@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..models.match import Match
 from .base import StandingsContext
 
 __all__ = ["HeadToHeadTiebreaker"]
@@ -11,8 +10,8 @@ __all__ = ["HeadToHeadTiebreaker"]
 class HeadToHeadTiebreaker:
     """Relational tiebreaker: rank a tied cohort by net head-to-head record among its members.
 
-    Run as a terminal cohort reorder (never a scalar sort-key term) — head-to-head only means
-    something *among the tied participants*, and can be cyclic, so it cannot be a global score.
+    Run on whoever is level when its turn in the chain comes. Head-to-head only means something
+    *among the tied participants*, and can be cyclic, so it cannot be a global score.
     ``score`` still exposes the net record against all faced opponents for callers that want it.
     """
 
@@ -26,7 +25,6 @@ class HeadToHeadTiebreaker:
         participant_id: Any,
         cohort: set[Any],
         ctx: StandingsContext,
-        matches: list[Match],
     ) -> float:
         return float(
             sum(

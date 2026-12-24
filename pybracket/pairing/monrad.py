@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..errors import ValidationError
 from ..models.participant import Participant
+from .matching import pair_fewest_rematches
 
 __all__ = [
     "monrad_pairings",
     "rank_participants",
     "assign_bye",
-    "pair_adjacent_with_backtrack",
 ]
 
 
@@ -34,28 +35,6 @@ def assign_bye(
     return ranked[:-1], bye_id
 
 
-def pair_adjacent_with_backtrack(
-    order: list[Any], played: set[frozenset[Any]]
-) -> list[tuple[Any, Any]] | None:
-    """Pair an ordered list, each player with its nearest non-rematch partner; backtrack."""
-
-    def solve(remaining: list[Any]) -> list[tuple[Any, Any]] | None:
-        if not remaining:
-            return []
-        x = remaining[0]
-        for idx in range(1, len(remaining)):
-            y = remaining[idx]
-            if frozenset((x, y)) in played:
-                continue
-            rest = remaining[1:idx] + remaining[idx + 1 :]
-            sub = solve(rest)
-            if sub is not None:
-                return [(x, y), *sub]
-        return None
-
-    return solve(order)
-
-
 def monrad_pairings(
     participants: list[Participant],
     scores: dict[Any, float],
@@ -68,12 +47,8 @@ def monrad_pairings(
     bye_id: Any | None = None
     if len(ranked) % 2 == 1:
         if not allow_bye:
-            raise ValueError("Odd number of players but byes are disabled.")
+            raise ValidationError("Odd number of players but byes are disabled.")
         ranked, bye_id = assign_bye(ranked, had_bye)
 
     order = [p.id for p in ranked]
-    pairings = pair_adjacent_with_backtrack(order, played)
-    if pairings is None:
-        # No rematch-free pairing exists; fall back to nearest-neighbour ignoring history.
-        pairings = [(order[i], order[i + 1]) for i in range(0, len(order), 2)]
-    return pairings, bye_id
+    return pair_fewest_rematches(order, played), bye_id
