@@ -129,12 +129,22 @@ A season is three separate questions, each answered by one pure step in `pybrack
    way. The season is the shortest that works unless `rounds` sets it.
 3. **Where** (`venues.py`). Each team's matches 1 and 2, 3 and 4, and so on are one home and one
    away. That is always possible, since the matches joined this way form lines and even loops, and
-   it rules out three in a row. A return match always swaps hosts, which comes first, so a few home
-   and away seasons (mostly odd divisions of 13 or more) keep a run of three.
+   it rules out three in a row. A return match always swaps hosts, which comes first and can bring
+   runs of three back.
 
-   Where that leaves runs of three, `runs.py` trades whole rounds of the same kind (which never breaks
-   a schedule) and hosts together until they are gone or nearly so. Seasons with four or more
-   divisions playing home and away keep a few.
+   Then `runs.py` goes after each run that is left. It first levels everyone's home and away totals,
+   which can always be done, then turns round loops of matches (A hosts B, B hosts C, C hosts A), so
+   that no total moves. Where no choice of hosts would do, matches trade rounds as well: everything
+   linked to one match across two rounds changes places together, so nobody is ever double-booked.
+
+**How good it is.** Measured against a SAT solver, which can prove that something is impossible.
+Of 1,092 one-division seasons of 4 to 8 teams, given barely enough rounds, 294 were refused: the solver proved 280 of them
+impossible, found none that could have been done, and ran out of time on 14. About 18,000 random
+seasons of 4 to 12 teams with a match every round had no run of three between them, and nor do 56
+shapes with 3 to 6 teams in each of 4 to 8 divisions. Under 2% of 2,000 seasons with conferences,
+tiers and per-pair rules mixed at random kept one. The one real league tried that does is MLS's: two conferences of 15, everyone at home and away in them plus 6 others, leaves 4 teams of 30
+with one. Most seasons take well under a tenth of a second, 40 teams about 0.2, and an 82-match season
+for 30 teams about 5.
 
 **Which rule applies** to a pair: `exactly`, then `between` for their two divisions, then `division`,
 `conference` or `others`. A pair in `exactly` counts towards a `Pick` and towards `matches`.
@@ -146,9 +156,25 @@ the order of `next_season` and `tournament_placements`. Who plays whom is still 
 **Uneven numbers of matches** are now easy to ask for, and a table of total wins then favours whoever
 plays more. `rank_by="average"` ranks per match, and `schedule_report` suggests it when it matters.
 
-**Not built: playoff seats by conference.** A `Qualification` can take the top of each division, or
-the best runners-up across all of them, but not "the next three in this conference who didn't win
-their division". That needs a new kind of `SlotRef`.
+**Playoff seats by conference** are ordinary slot references: `best_of_place(..., conference=0)` for
+the division winners and `wild_cards(..., conference=0)` for the next best. See MULTISTAGE_DESIGN.md §3.
+
+**Points taken away** (`adjust_points`) are kept in `config["adjustments"]`, one row per team, and are
+added to what the table ranks on first. No match changes. Later Swiss pairings go by results, so they
+don't move either.
+
+**Series length by matchup** (`set_best_of(..., matchup_overrides=, pair_overrides=)`) uses the same
+names as `Matchups`. Matches made later in the season, by a late entry, a split or `with_fixtures`,
+follow it too.
+
+**Records inside a division or conference** (`RecordTiebreaker`, or `within=` on an
+`AccumulatedTiebreaker`) and **points for how a match was won** (`PointsSystem(scores=, decided_in=)`)
+are in SCORING_DESIGN.md §5 and §6.
+
+**Split seasons and reseeded playoffs** are phases, not league options: see MULTISTAGE_DESIGN.md §4.
+
+**Known gaps:** one table over two half seasons (each phase keeps its own records), and a tiebreaker
+on record against opponents the tied teams have in common.
 
 The same participants, options and seed always give the same schedule, and only the shape of the
 league matters, not who is in it.

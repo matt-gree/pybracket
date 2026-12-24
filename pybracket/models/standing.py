@@ -36,3 +36,11 @@ class Standing:
     no_show: bool = False
     # In a table ended early: they left most of their matches unplayed (or the caller said so), so
     # they rank below everyone else. See SettlePolicy.
+    adjustment: float = 0.0
+    adjustment_reason: str | None = None
+    # What the organizer added or took away with adjust_points, and why. Already counted in
+    # ``points`` where the table has them. Without points it moves the rank and leaves ``wins`` as
+    # the matches really won.
+    decided_in: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Matches (won, lost) by how they were decided, for every ``decided_in`` label reported: an
+    # "OTL" column is ``decided_in["overtime"][1]``. They are in ``wins`` and ``losses`` as well.

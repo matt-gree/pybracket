@@ -409,6 +409,7 @@ class Edit:
         advancement_type: AdvancementType | str = AdvancementType.RESULT,
         metadata: dict[str, Any] | None = None,
         stats: dict[str, Any] | None = None,
+        decided_in: str | None = None,
     ) -> Match:
         """Validate and record one match-level result, and advance it."""
         advancement_type = AdvancementType.coerce(advancement_type)
@@ -420,7 +421,7 @@ class Edit:
         _require_playable(m, self.matches)
         _require_no_game_log(m)
         loser_id = _loser_to(m, winner_id)
-        _attach(m, metadata, stats)
+        _attach(m, metadata, stats, decided_in)
         self.decide(m, winner_id, loser_id, advancement_type)
         return m
 
@@ -500,6 +501,7 @@ class Edit:
         stats: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         mode: Any | None = None,
+        decided_in: str | None = None,
     ) -> None:
         """Log one game of a series, and settle the match if that game decided it."""
         _require_playable(m, self.matches, "series is already decided; unwind it first")
@@ -513,6 +515,7 @@ class Edit:
                 loser_id=loser_id,
                 stats=_normalize_stats(stats, m.participant1_id, m.participant2_id),
                 metadata=dict(metadata) if metadata else {},
+                decided_in=decided_in or None,
             )
         )
         self._settle_series(m)
@@ -638,7 +641,7 @@ class Edit:
         signals = self.reopen(match_id)
         _own(signals, match_id).games = tuple(m.games)
         drop_games(self.b, m)
-        m.stats = {}
+        m.stats, m.decided_in = {}, None
         return signals
 
     def edit(
@@ -648,6 +651,7 @@ class Edit:
         advancement_type: AdvancementType | str | None = None,
         metadata: dict[str, Any] | None = None,
         stats: dict[str, Any] | None = None,
+        decided_in: str | None = None,
     ) -> list[UnwindSignal]:
         """Correct a match-level result. Only a different outcome reaches the matches after it."""
         m = self.match(match_id)
@@ -662,7 +666,8 @@ class Edit:
             raise InvalidResultError("A double forfeit has no winner, so pass winner_id=None.")
         was_both_out = m.advancement_type is AdvancementType.DOUBLE_FORFEIT
         changed = winner_id != m.winner_id or both_out != was_both_out
-        if m.games and (changed or stats is not None or advancement_type is not None):
+        given = (stats, advancement_type, decided_in)
+        if m.games and (changed or any(x is not None for x in given)):
             raise InvalidResultError(
                 f"Match {match_id} was reported game by game; correct the game with edit_game()."
             )
@@ -674,7 +679,7 @@ class Edit:
                         "advancement_type must be RESULT, FORFEIT, or WALKOVER, and needs a winner."
                     )
                 m.advancement_type = kind
-            _attach(m, metadata, stats)
+            _attach(m, metadata, stats, decided_in)
             return []
         guard_ended(self.b, match_id)
         guard_stale_swiss(self.b, match_id)
@@ -685,7 +690,8 @@ class Edit:
             self.report_draw(match_id, metadata, stats)
         else:
             self.report(
-                match_id, winner_id, advancement_type or AdvancementType.RESULT, metadata, stats
+                match_id, winner_id, advancement_type or AdvancementType.RESULT, metadata, stats,
+                decided_in,
             )
         return signals
 
@@ -697,6 +703,7 @@ class Edit:
         stats: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         mode: Any | None = None,
+        decided_in: str | None = None,
     ) -> list[UnwindSignal]:
         """Correct one logged game. Only a different match outcome reaches the matches after it."""
         m = self.match(match_id)
@@ -708,11 +715,14 @@ class Edit:
         loser_id = _loser_to(m, winner_id)
         ended_early, led = _ended_early(m, self.draws), _leader(m)
         if winner_id != game.winner_id:
-            game.winner_id, game.loser_id, game.stats = winner_id, loser_id, {}
+            game.winner_id, game.loser_id = winner_id, loser_id
+            game.stats, game.decided_in = {}, None
         if stats is not None:
             game.stats = _normalize_stats(stats, m.participant1_id, m.participant2_id)
         if metadata is not None:
             game.metadata = {**game.metadata, **metadata}
+        if decided_in is not None:
+            game.decided_in = decided_in or None
         if mode is not None:
             _play_mode(self.b, m, number - 1, mode)
 
@@ -847,11 +857,18 @@ def _loser_to(m: Match, winner_id: Any) -> Any:
     return m.participant2_id if winner_id == m.participant1_id else m.participant1_id
 
 
-def _attach(m: Match, metadata: dict[str, Any] | None, stats: dict[str, Any] | None) -> None:
+def _attach(
+    m: Match,
+    metadata: dict[str, Any] | None,
+    stats: dict[str, Any] | None,
+    decided_in: str | None = None,
+) -> None:
     if metadata is not None:
         m.metadata = {**m.metadata, **metadata}
     if stats is not None:
         m.stats = _normalize_stats(stats, m.participant1_id, m.participant2_id)
+    if decided_in is not None:
+        m.decided_in = decided_in or None  # an empty label takes the old one off
 
 
 def _normalize_stats(
@@ -883,6 +900,7 @@ def report_result_unrecorded(
     advancement_type: AdvancementType | str = AdvancementType.RESULT,
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
+    decided_in: str | None = None,
 ) -> Bracket:
     """``report_result`` without the history entry — for callers that record their own act.
 
@@ -893,7 +911,7 @@ def report_result_unrecorded(
     """
     _require_live(bracket, match_id)
     edit = Edit(copy.deepcopy(bracket))
-    edit.report(match_id, winner_id, advancement_type, metadata, stats)
+    edit.report(match_id, winner_id, advancement_type, metadata, stats, decided_in)
     return edit.finish()
 
 
@@ -905,6 +923,8 @@ def report_result(
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     audit: Audit | None = None,
+    *,
+    decided_in: str | None = None,
 ) -> Bracket:
     """Report a match result directly, returning a new bracket with the result advanced.
 
@@ -912,11 +932,14 @@ def report_result(
     ``stats`` are stored on ``Match.stats`` (same per-id shape as ``report_game``). To track
     each game of a best-of-N series, use ``report_game`` instead.
 
+    ``decided_in`` is how it was won, in your own words (``"extra innings"``). Every table counts
+    them, and a :class:`~pybracket.PointsSystem` can score them differently.
+
     ``metadata`` is scratch stored on the *match*; ``audit`` is who/when/why for the *act*, and
     lands in the bracket's history. See AUDIT_LOG_DESIGN.md.
     """
     b = report_result_unrecorded(
-        bracket, match_id, winner_id, advancement_type, metadata, stats
+        bracket, match_id, winner_id, advancement_type, metadata, stats, decided_in
     )
     record_result(b, _require_match(b, match_id), audit)
     return b
@@ -932,6 +955,7 @@ class MatchResult:
     metadata: dict[str, Any] | None = None
     stats: dict[str, Any] | None = None
     audit: Audit | None = None
+    decided_in: str | None = None
 
 
 def report_results(bracket: Bracket, results: Iterable[MatchResult]) -> Bracket:
@@ -946,7 +970,9 @@ def report_results(bracket: Bracket, results: Iterable[MatchResult]) -> Bracket:
     edit = Edit(copy.deepcopy(bracket))
     for r in results:
         guard_ended(edit.b, r.match_id)
-        m = edit.report(r.match_id, r.winner_id, r.advancement_type, r.metadata, r.stats)
+        m = edit.report(
+            r.match_id, r.winner_id, r.advancement_type, r.metadata, r.stats, r.decided_in
+        )
         record_result(edit.b, m, r.audit)
     return edit.finish()
 
@@ -961,9 +987,14 @@ def record_result(b: Bracket, m: Match, audit: Audit | None = None) -> None:
             "winner_id": m.winner_id,
             "loser_id": m.loser_id,
             "advancement_type": m.advancement_type.value,
+            **_how(m.decided_in),
         },
         audit=audit,
     )
+
+
+def _how(decided_in: str | None) -> dict[str, str]:
+    return {} if decided_in is None else {"decided_in": decided_in}
 
 
 def report_game(
@@ -974,6 +1005,7 @@ def report_game(
     stats: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
     mode: Any | None = None,
+    decided_in: str | None = None,
     audit: Audit | None = None,
 ) -> Bracket:
     """Report one game of a best-of-N series, returning a new bracket.
@@ -990,12 +1022,15 @@ def report_game(
     game counts as the next one in ``match.modes_left``. Pass ``mode`` when they played another:
     it is marked off, the rest keep their order, and a mode with no game left raises. The deciding
     game of a level ``play_all`` series has no planned mode, so any is accepted.
+
+    ``decided_in`` is how this game was won (``"extra innings"``). The one that settles the match
+    says how the match was decided, as in :func:`report_result`.
     """
     _require_live(bracket, match_id)
 
     edit = Edit(copy.deepcopy(bracket))
     m = edit.match(match_id)
-    edit.game(m, winner_id, stats, metadata, mode)
+    edit.game(m, winner_id, stats, metadata, mode, decided_in)
     b = edit.finish()
     record_game(b, m, winner_id, audit)
     return b
@@ -1009,6 +1044,7 @@ def edit_result(
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     *,
+    decided_in: str | None = None,
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Correct a reported result, clearing later matches only if the outcome changes.
@@ -1025,13 +1061,13 @@ def edit_result(
 
     ``stats`` replace the old ones, which are dropped anyway if the winner changes, and
     ``metadata`` keys are merged in. ``advancement_type`` is kept unless given, and is ``RESULT``
-    for a new winner. A series reported game by game is corrected with :func:`edit_game`. In a
+    for a new winner. ``decided_in`` works like ``stats``, and ``""`` takes a label off. A series reported game by game is corrected with :func:`edit_game`. In a
     Swiss event with later rounds paired, a changed outcome needs ``edit_swiss_result``; without
     one, the pairings already made stand.
     """
     _require_not_draft(bracket)
     edit = Edit(copy.deepcopy(bracket))
-    signals = edit.edit(match_id, winner_id, advancement_type, metadata, stats)
+    signals = edit.edit(match_id, winner_id, advancement_type, metadata, stats, decided_in)
     b, m = edit.finish(), edit.match(match_id)
     assert m.advancement_type is not None  # still has a result
     record(
@@ -1042,6 +1078,7 @@ def edit_result(
             "winner_id": m.winner_id,
             "loser_id": m.loser_id,
             "advancement_type": m.advancement_type.value,
+            **_how(m.decided_in),
             "cascaded": [s.match_id for s in signals if s.match_id != match_id],
         },
         audit=audit,
@@ -1058,11 +1095,12 @@ def edit_game(
     stats: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
     mode: Any | None = None,
+    decided_in: str | None = None,
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Correct one game of a series, clearing later matches only if the match's outcome changes.
 
-    ``stats`` and ``metadata`` work as in :func:`edit_result`, on the game. ``mode`` swaps in one
+    ``stats``, ``metadata`` and ``decided_in`` work as in :func:`edit_result`, on the game. ``mode`` swaps in one
     of ``match.modes_left`` for the mode the game was recorded as.
 
     A new winner may leave the series undecided, which reopens the match with its games intact, or
@@ -1071,7 +1109,7 @@ def edit_game(
     """
     _require_not_draft(bracket)
     edit = Edit(copy.deepcopy(bracket))
-    signals = edit.edit_game(match_id, game_number, winner_id, stats, metadata, mode)
+    signals = edit.edit_game(match_id, game_number, winner_id, stats, metadata, mode, decided_in)
     b = edit.finish()
     record(
         b,
@@ -1156,7 +1194,10 @@ def record_game(b: Bracket, m: Match, winner_id: Any, audit: Audit | None = None
         b,
         "report_game",
         target=m.id,
-        data={"game_number": len(m.games), "winner_id": winner_id, "decided": m.winner_id},
+        data={
+            "game_number": len(m.games), "winner_id": winner_id, "decided": m.winner_id,
+            **_how(m.games[-1].decided_in),
+        },
         audit=audit,
     )
 
@@ -1353,7 +1394,7 @@ def _unwind_match_cascade(
                     UnwindSignal(target.id, dict(target.metadata), tuple(target.games))
                 )
                 drop_games(b, target)
-                target.stats = {}
+                target.stats, target.decided_in = {}, None
             elif cleared and target.is_grand_final_reset:
                 target.status = MatchStatus.PENDING
                 target.winner_id = None
@@ -1364,7 +1405,7 @@ def _unwind_match_cascade(
                         UnwindSignal(target.id, dict(target.metadata), tuple(target.games))
                     )
                     drop_games(b, target)
-                target.stats = {}
+                target.stats, target.decided_in = {}, None
 
         # Unwinding the grand final's first set re-opens a reset that had settled to
         # NOT_NEEDED (no participants were ever placed there, so nothing was "cleared").
@@ -1395,7 +1436,7 @@ def _unwind_match_cascade(
         # Downstream matches lose their series too; the entry match's games are the caller's.
         if cur.id != entry_id:
             drop_games(b, cur)
-            cur.stats = {}
+            cur.stats, cur.decided_in = {}, None
 
     return signals, visited
 

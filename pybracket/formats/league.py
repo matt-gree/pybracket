@@ -20,7 +20,7 @@ from ..models.season import Calendar, Matchups, Pick
 from ..models.standing import Standing
 from ..scheduling.matchups import season_matchups, strength_places
 from ..scheduling.rounds import SPARE_ROUNDS, Placed, schedule_rounds
-from ..scheduling.runs import break_up_runs
+from ..scheduling.runs import trade_rounds
 from ..scheduling.venues import choose_hosts
 from ..seeding.pool_seeding import pool_sizes, snake_pool_assignment
 from ..tiebreakers.base import Tiebreaker
@@ -321,7 +321,7 @@ def _generated_fixtures(
     if homes:
         div = {pid: d for d, roster in enumerate(rosters) for pid in roster}
         across = [div[m.first] != div[m.second] for m in placed]
-        placed, hosts = break_up_runs(placed, hosts, calendar, across, seed=matchups.seed)
+        placed, hosts = trade_rounds(placed, hosts, calendar, across, seed=matchups.seed)
     out: list[list[tuple[Any, Any]]] = [[] for _ in range(max(m.round for m in placed))]
     for m, host in zip(placed, hosts, strict=True):
         out[m.round - 1].append((host, m.second if host == m.first else m.first))
@@ -591,6 +591,28 @@ def league_schedule(bracket: Bracket) -> list[ScheduledRound]:
         ScheduledRound(number=n, fixtures=by_round[n], name=names.get(n, f"Round {n}"))
         for n in sorted(by_round)
     ]
+
+
+def reverse_fixtures(league: Bracket, last: Bracket) -> None:
+    """Play ``last``'s season again in the same order with the venues swapped, in place.
+
+    For the second half of a split season, so that over the year everyone hosts everyone they meet
+    as often as they visit. Nothing changes unless both have exactly the same matches to play, which
+    they don't if somebody left or the first half's fixtures were redrawn.
+    """
+    played = [[(away, home) for home, away in r] for r in recover_fixtures(last)]
+
+    def meetings(fixtures: list[list[tuple[Any, Any]]]) -> Counter[frozenset[Any]]:
+        return Counter(frozenset(match) for r in fixtures for match in r)
+
+    if meetings(played) != meetings(recover_fixtures(league)):
+        return
+    division_of = {pid: d for d, ids in enumerate(league_divisions(league)) for pid in ids}
+    best_of = league.config.get("best_of", 1)
+    league.matches = _build_round_matches(label_divisions(played, division_of), best_of, IdGen())
+    league.rounds = rounds_for(league.matches, league.config)
+    league.config["rearranged"] = True  # so a rebuild keeps this order
+    settle_initial(league)
 
 
 def recover_fixtures(bracket: Bracket) -> list[list[tuple[Any, Any]]]:

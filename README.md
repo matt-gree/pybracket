@@ -82,7 +82,7 @@ Every function takes a bracket and returns a new one. The old one is never chang
 | Change the field before play | `with_participants`, `reseed`, `publish_bracket` |
 | Settle a tie | `cutoff_ties`, `play_tiebreak`, `break_tie`, `set_phase_tiebreakers` |
 | Change the field during play | `add_participant`, `enter_participant`, `withdraw`, `reinstate`, `substitute`, `rename_participant` |
-| Set the rules | `set_best_of`, `PointsSystem`, the `...Tiebreaker` classes, the league `with_*` functions |
+| Set the rules | `set_best_of`, `PointsSystem`, `adjust_points`, the `...Tiebreaker` classes, the league `with_*` functions |
 | Chain formats | `generate_tournament`, `PhaseSpec`, `Qualification`, `advance_phase`, `fill_phase` (pool by pool), `tournament_placements` |
 | Store it | `bracket_to_json`, `bracket_from_json`, `check_invariants`, `bracket_changes`, `match_rows` |
 
@@ -186,6 +186,21 @@ The chain runs in the order you list it, each tiebreaker separating only players
 left level. Listing head to head before run difference, the other way round from above, is a
 different rule.
 
+In a league, `RecordTiebreaker("division")` and `RecordTiebreaker("conference")` go by the share of
+matches won inside each, and `AccumulatedTiebreaker("runs", within="division")` adds up only those.
+
+**Points for how it was won.** Say it when you report the result, in your own words, and give the
+label (or a series score) its own points as `(winner, loser)`:
+
+```python
+points = pb.PointsSystem(win=2, loss=0, decided_in={"extra innings": (2, 1)})  # a point for the loser
+points = pb.PointsSystem(win=3, loss=0, scores={(2, 1): (2, 1)})               # 2-0 is worth 3-0
+b = pb.report_result(b, 12, winner_id=4, decided_in="extra innings")
+```
+
+Every table counts the labels (`standing.decided_in["extra innings"]` is `(won, lost)`), with or
+without points for them.
+
 See [SCORING_DESIGN.md](SCORING_DESIGN.md).
 
 ### Team nights (Triple Play, two against two)
@@ -257,7 +272,20 @@ pb.conference_standings(league, 0)                                      # one co
 ```
 
 **Tables** rank on wins (or points). When some play more matches than others, `rank_by="average"`
-ranks on wins (or points) per match instead.
+ranks on wins (or points) per match instead. Dock a team, or give it a bonus, with a reason the table
+shows. The results stay, and 0 takes it back:
+
+```python
+league = pb.adjust_points(league, 7, -3, reason="No-shows in weeks 3 and 5")
+```
+
+**Series length** can go by who is meeting:
+
+```python
+league = pb.set_best_of(league, 3,
+    matchup_overrides={"division": 5},     # or "conference", "others", or two division numbers
+    pair_overrides={(1, 2): 7})            # rivals
+```
 
 **When** (`Calendar`). A round is whatever you play by: a week, a day, a slot on the night. `label`
 names it. `rounds` sets the length (otherwise it is as short as possible), `per_round` allows more
@@ -385,6 +413,36 @@ A published phase is never rebuilt in place: `revert_phase` it first, which disc
 overall. For "every pool's top two and the two best thirds", add
 `pb.best_of_place("pools", 3, 2)`. Players from different pools are compared on their place, then
 their record per match (pools can differ in size), then their seed.
+
+`wild_cards` takes the next best whatever place they came, and `conference` keeps to one conference.
+An NFL-style bracket is four division winners and three wild cards, one bracket per conference:
+
+```python
+pb.PhaseSpec("east", "single_elim", entrants=pb.Qualification(
+    pb.best_of_place("season", 1, 4, conference=0) + pb.wild_cards("season", 3, conference=0)))
+```
+
+**Reseeding after every round**, so the best team left always plays the worst one left, is a phase
+per round, each feeding the next. `reseeded` writes them out: this makes `"east round 1"`,
+`"east round 2"` and the final, `"east"`:
+
+```python
+phases = [season, *pb.reseeded("east", seven_seats, teams=7)]
+```
+
+**A split season** is two league phases feeding a final. `group_assignment="same"` keeps the
+divisions, and plays the first half's matches again with the venues swapped. `spares` says who comes
+in if one team wins both halves:
+
+```python
+pb.PhaseSpec("fall", "league", group_assignment="same", config=rules,
+             entrants=pb.Qualification(pb.all_of("spring"))),
+pb.PhaseSpec("final", "single_elim", entrants=pb.Qualification(
+    [pb.place("spring", 1), pb.place("fall", 1)], spares=pb.places("fall", 2, 8))),
+```
+
+`group_assignment` can also be the groups themselves, `[[1, 4, 5], [2, 3, 6]]`, for a league whose
+divisions are already set or pools you draw yourself.
 
 #### Keeping pool-mates apart
 

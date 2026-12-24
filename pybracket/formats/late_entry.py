@@ -33,6 +33,7 @@ from ..models.round import Round
 from ..models.season import Calendar, Pick
 from ..models.series import apply_series, series_for
 from ..naming.round_names import round_robin_round_name
+from ..series import play_as_set
 from .base import make_match
 from .league import (
     _conference_of,
@@ -288,6 +289,7 @@ def _rebuild_rounds(b: Bracket) -> None:
     """Rounds follow the matches. Names carry "Final" on the last, so they are all renamed."""
     if b.format == "league":
         b.rounds = rounds_for(b.matches, b.config)
+        play_as_set(b, ())
         return
     by_round: dict[int, list[int]] = {}
     for m in b.matches:

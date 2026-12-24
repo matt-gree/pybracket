@@ -10,6 +10,7 @@ from .mtg import (
     OpponentGameWinPercentage,
     OpponentMatchWinPercentage,
 )
+from .record import RecordTiebreaker
 from .standings import (
     default_tiebreakers,
     deserialize_tiebreakers,
@@ -30,6 +31,7 @@ __all__ = [
     "MiniLeagueTiebreaker",
     "OpponentGameWinPercentage",
     "OpponentMatchWinPercentage",
+    "RecordTiebreaker",
     "StatTiebreaker",
     "WinCountTiebreaker",
     "default_tiebreakers",

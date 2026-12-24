@@ -24,6 +24,7 @@ class Game:
     # Blessed channel the ranking engine reads: {stat_name: {participant_id: value}}.
     metadata: dict[str, Any] = field(default_factory=dict)
     # Caller's per-game scratch (timestamps, raw scores, …). The engine never reads it.
+    decided_in: str | None = None  # how it was won, as the caller's own label ("extra innings")
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Game:
         # See models/_copy.py: copy what this model owns, share only immutable values.

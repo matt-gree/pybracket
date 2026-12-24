@@ -587,7 +587,7 @@ def _swap_entrants_after(
             m.loser_id = None
             m.advancement_type = None
             drop_games(b, m)
-            m.stats = {}
+            m.stats, m.decided_in = {}, None
             m.status = MatchStatus.READY
     return signals
 
@@ -774,6 +774,7 @@ def edit_swiss_result(
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     *,
+    decided_in: str | None = None,
     audit: Audit | None = None,
 ) -> tuple[Bracket, list[UnwindSignal]]:
     """Correct a reported Swiss result, applying ``policy`` to the rounds paired after it.
@@ -788,7 +789,9 @@ def edit_swiss_result(
     pair = _entrants(m)
     round_number = m.round_number
     b, signals = unwind_result_unguarded(bracket, match_id)
-    b = report_result_unrecorded(b, match_id, new_winner_id, advancement_type, metadata, stats)
+    b = report_result_unrecorded(
+        b, match_id, new_winner_id, advancement_type, metadata, stats, decided_in
+    )
     b, extra = _apply_edit_policy(b, round_number, policy, pair)
     signals = signals + extra
     record(b, "edit_swiss_result", target=match_id,

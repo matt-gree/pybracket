@@ -187,12 +187,10 @@ def _truncated_placements(bracket: Bracket) -> list[Placement]:
         for m in bracket.matches
         if m.status is MatchStatus.COMPLETED and not m.metadata.get("consolation")
     ]
-    last_round = max((m.round_number for m in played), default=0)
-
-    survivors = [
+    survivors = [  # a bye in the last round is as good as a win
         m.winner_id
-        for m in played
-        if m.round_number == last_round and m.winner_id is not None
+        for m in bracket.matches
+        if m.next_winner_match_id is None and m.winner_id is not None
     ]
     survivors.sort(key=lambda pid: seed_of.get(pid, 0))
     placements: list[Placement] = [

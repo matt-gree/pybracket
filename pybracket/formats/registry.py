@@ -8,6 +8,7 @@ generator parameter works in all of them without being listed again.
 
 from __future__ import annotations
 
+import copy
 import inspect
 from collections.abc import Callable
 from difflib import get_close_matches
@@ -145,7 +146,7 @@ def build(
     state: BracketState,
     arrange: Arrange | None = None,
     pool_index: int | None = None,
-    divisions: int | None = None,
+    divisions: int | list[list[Any]] | None = None,
 ) -> Bracket:
     """Build one of a tournament phase's brackets from the phase's stored ``config``.
 
@@ -212,6 +213,8 @@ def rebuild(bracket: Bracket, participants: list[Participant], **overrides: Any)
                 new.config[name] = kept.only(ids) if name in ("matchups", "calendar") else kept
         new.config["rearranged"] = True
         new.config.pop("manual_schedule", None)
+    if kept_points := [row for row in bracket.config.get("adjustments", ()) if row[0] in ids]:
+        new.config["adjustments"] = copy.deepcopy(kept_points)
     if "best_of" not in overrides:
         carry_series(new, bracket)
     return new

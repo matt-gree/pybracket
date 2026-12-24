@@ -59,9 +59,12 @@ def test_invalid_survivors_rejected(bad: int) -> None:
         pb.generate_single_elim(make_participants(16), survivors=bad)
 
 
-def test_survivors_requires_power_of_two_field() -> None:
+def test_survivors_with_byes() -> None:
+    # Seeds 1 to 4 rest while the other eight play for the last four places.
+    bracket = simulate(pb.generate_single_elim(make_participants(12), survivors=8))
+    assert [p.participant_id for p in pb.get_placements(bracket)][:8] == list(range(1, 9))
     with pytest.raises(pb.ValidationError):
-        pb.generate_single_elim(make_participants(12), survivors=8)  # 12 -> byes
+        pb.generate_double_elim(make_participants(12), survivors=8)
 
 
 def test_survivors_incompatible_with_third_place() -> None:

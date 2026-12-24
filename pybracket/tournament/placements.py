@@ -92,7 +92,7 @@ def _ordered(t: Tournament, phase_order: list[str] | None) -> list[Phase]:
         return [by_id[pid] for pid in phase_order]
     depth: dict[str, int] = {}
     for phase in t.phases:  # a phase only references earlier ones
-        sources = phase.entrants.sources if phase.entrants is not None else []
+        sources = phase.entrants.refs if phase.entrants is not None else []
         depth[phase.id] = 1 + max((depth[s.phase] for s in sources), default=-1)
     index = {p.id: i for i, p in enumerate(t.phases)}
     return sorted(t.phases, key=lambda p: (-depth[p.id], index[p.id]))

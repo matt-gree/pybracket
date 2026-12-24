@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any
 
 from .advancement.engine import Edit, guard_ended, open_for_play, settle_initial
@@ -327,6 +328,46 @@ def set_tiebreakers(
     else:
         b.config.pop("tiebreakers", None)
     record(b, "set_tiebreakers", data={"tiebreakers": specs or None}, audit=audit)
+    return b
+
+
+def adjust_points(
+    bracket: Bracket,
+    participant_id: Any,
+    amount: float,
+    *,
+    reason: str | None = None,
+    audit: Audit | None = None,
+) -> Bracket:
+    """Take points off a player or team in a table, or give them some, at any time.
+
+    For no-shows, rule breaks and bonuses::
+
+        league = pb.adjust_points(league, 7, -3, reason="No-shows in weeks 3 and 5")
+
+    ``amount`` is in points where the table has a points system, and in wins where it doesn't. It
+    is everything they are owed, not one more on top: calling again replaces it, and 0 takes it
+    back. No result changes, and nor do later Swiss pairings, which go by results. The table shows
+    it as ``Standing.adjustment``.
+    """
+    if bracket.format not in STANDINGS_FORMATS:
+        raise BracketStateError(f"A {bracket.format} has no table to adjust.")
+    if all(p.id != participant_id for p in bracket.participants):
+        raise ParticipantNotFoundError(
+            f"Participant {participant_id!r} is not in this bracket.",
+            participant_id=participant_id,
+        )
+    if not math.isfinite(amount):
+        raise ValidationError(f"amount must be a number of points, got {amount!r}.")
+    b = copy.deepcopy(bracket)
+    kept = [row for row in b.config.get("adjustments", ()) if row[0] != participant_id]
+    if amount:
+        kept.append([participant_id, amount, reason])
+    b.config.pop("adjustments", None)
+    if kept:
+        b.config["adjustments"] = kept
+    record(b, "adjust_points", target=participant_id,
+           data={"amount": amount, "reason": reason}, audit=audit)
     return b
 
 

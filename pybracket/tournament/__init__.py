@@ -37,7 +37,7 @@ from .phases import (
 )
 from .placements import tournament_placements
 from .qualifying import phase_results
-from .ties import break_tie, cutoff_ties, set_phase_tiebreakers
+from .ties import adjust_phase_points, break_tie, cutoff_ties, set_phase_tiebreakers
 from .wiring import (
     all_of,
     best_of_place,
@@ -45,8 +45,10 @@ from .wiring import (
     phase_is_complete,
     place,
     places,
+    reseeded,
     top,
     top_of_each_group,
+    wild_cards,
 )
 
 __all__ = [
@@ -56,6 +58,7 @@ __all__ = [
     "cutoff_ties",
     "break_tie",
     "set_phase_tiebreakers",
+    "adjust_phase_points",
     "enter_participant",
     "preview_phase",
     "publish_phase",
@@ -78,6 +81,8 @@ __all__ = [
     "all_of",
     "top",
     "top_of_each_group",
+    "wild_cards",
+    "reseeded",
     "places",
     "place",
     "best_of_place",

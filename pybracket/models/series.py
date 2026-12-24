@@ -61,12 +61,16 @@ class Series:
 def series_for(config: dict[str, Any], match: Match) -> Series | None:
     """The series ``config["series"]`` assigns to a match, or None if no call ever set one.
 
-    Precedence is most specific first: a ``(side, round)`` override, then a round override (every
-    side), then the default.
+    Precedence is most specific first: the two players' own, a ``(side, round)`` override, a round
+    override (every side), the kind of matchup in a league, then the default.
     """
     spec = config.get("series")
     if not spec:
         return None
+    pair = {match.participant1_id, match.participant2_id}
+    for first, second, entry in spec.get("pairs", []):
+        if pair == {first, second}:
+            return Series.from_spec(entry)
     side = match.bracket_side.value
     for s, number, entry in spec.get("sides", []):
         if s == side and int(number) == match.round_number:
@@ -74,7 +78,28 @@ def series_for(config: dict[str, Any], match: Match) -> Series | None:
     for number, entry in spec.get("rounds", []):
         if int(number) == match.round_number:
             return Series.from_spec(entry)
+    if listed := spec.get("matchups"):
+        kinds = _matchup_kinds(config, match)
+        found = {(tuple(sorted(key)) if isinstance(key, (list, tuple)) else key): entry
+                 for key, entry in listed}
+        for kind in kinds:
+            if kind in found:
+                return Series.from_spec(found[kind])
     return Series.from_spec(spec["default"])
+
+
+def _matchup_kinds(config: dict[str, Any], match: Match) -> tuple[Any, ...]:
+    """What a league calls a match: its two divisions' numbers, then ``"division"`` and so on."""
+    rosters = config.get("divisions") or []
+    of = [
+        next((d for d, roster in enumerate(rosters) if pid in roster), 0)
+        for pid in (match.participant1_id, match.participant2_id)
+    ]
+    divisions = tuple(sorted(of))
+    if of[0] == of[1]:
+        return divisions, "division"
+    together = any(set(of) <= set(group) for group in config.get("conferences") or [])
+    return divisions, "conference" if together else "others"
 
 
 def apply_series(match: Match, series: Series) -> None:

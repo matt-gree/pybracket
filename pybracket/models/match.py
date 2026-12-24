@@ -46,6 +46,9 @@ class Match:
     bye_credit: ByeCredit | None = None
     # Set only on *awarded* byes (requested half-point byes, late-entry credit): what this
     # bye scores for its recipient. None = structural bye, scored by the format's default.
+    decided_in: str | None = None
+    # How a match reported in one go was won, as the caller's own label ("extra innings"), for a
+    # points system that scores it differently. Read ``how_decided``, which covers a game log too.
 
     def __repr__(self) -> str:
         """One line with what matters: ``<Match 5: winners round 2, 1 vs 4, ready>``."""
@@ -75,6 +78,17 @@ class Match:
         w1 = sum(1 for g in self.games if g.winner_id == p1)
         w2 = sum(1 for g in self.games if g.winner_id == p2)
         return (w1, w2)
+
+    @property
+    def how_decided(self) -> str | None:
+        """The ``decided_in`` label of the result: its last game's, if reported game by game.
+
+        A ``play_all`` series is won on all its games, so its last one alone doesn't decide it.
+        """
+        if not self.games:
+            return self.decided_in
+        whole = self.play_all and self.best_of > 1
+        return None if whole else self.games[-1].decided_in
 
     @property
     def modes_left(self) -> list[Any]:

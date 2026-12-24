@@ -14,16 +14,17 @@ from ..errors import (
     ValidationError,
 )
 from ..events import record
+from ..formats.league import reverse_fixtures
 from ..formats.registry import build, phase_config
 from ..models.audit import Audit
 from ..models.bracket import Bracket
 from ..models.enums import BracketState, TiePolicy
 from ..models.participant import Participant
-from ..models.tournament import ALL_PLACES, Phase, PhaseSpec, Tournament
+from ..models.tournament import ALL_PLACES, Phase, PhaseSpec, SlotRef, Tournament
 from ..seeding.apart import keep_apart, seat_apart, seat_by_record
 from ..seeding.pool_seeding import repair_first_round, snake_pool_assignment
 from ..utils.validation import validate_participants
-from .qualifying import Field, awaiting_ids, resolve, seats_one_bracket
+from .qualifying import Field, Source, awaiting_ids, resolve, seats_one_bracket
 from .wiring import find_phase, guard_tournament_ended, is_phase_draftable
 
 __all__ = [
@@ -79,17 +80,30 @@ def _build_brackets(
     state: BracketState,
     *,
     avoid_rematches: Field | None = None,
+    rosters: list[list[Any]] | None = None,
     audit: Audit | None = None,
 ) -> list[Bracket]:
     reseeded = _reseed(seed_order)
     if len(reseeded) < 2:
         raise ValidationError(
             f"Phase {phase.id!r} resolved to {len(reseeded)} entrants; need at least 2."
+            + (f" {reseeded[0].id!r} earned every place in it, so they have won it already, or "
+               "list who comes in instead with Qualification(spares=...)."
+               if len(reseeded) == 1 and len(seed_order) > 1 else "")
         )
     if phase.format == "league":
         # A league owns its own divisions internally (one bracket), so cross-division games can
         # exist; ``groups`` is the division count, not a request for separate per-group brackets.
-        brackets = [build("league", reseeded, phase.config, state=state, divisions=phase.groups)]
+        brackets = [
+            build("league", reseeded, phase.config, state=state, divisions=rosters or phase.groups)
+        ]
+    elif rosters:
+        by_id = {p.id: p for p in reseeded}
+        brackets = [
+            build(phase.format, [by_id[pid] for pid in roster], phase.config, state=state,
+                  pool_index=i)
+            for i, roster in enumerate(rosters)
+        ]
     elif phase.groups > 1:
         brackets = [
             build(phase.format, group, phase.config, state=state, pool_index=i)
@@ -144,6 +158,7 @@ def generate_tournament(
             config = phase_config(spec.format, spec.config)
         except ValidationError as exc:
             raise ValidationError(f"Phase {spec.id!r}: {exc}") from None
+        groups, assignment = _grouping(spec, built)
         if spec.entrants is None:
             if i != 0:
                 raise ValidationError(
@@ -151,16 +166,16 @@ def generate_tournament(
                 )
             phase = Phase(
                 id=spec.id, format=spec.format, config=config,
-                entrants=None, groups=spec.groups,
-                group_assignment=spec.group_assignment,
+                entrants=None, groups=groups, group_assignment=assignment,
                 brackets=[], state=BracketState.PUBLISHED,
             )
             by_seed = sorted(participants, key=lambda p: p.seed)
             phase.brackets = _build_brackets(
-                by_seed, phase, BracketState.PUBLISHED, audit=audit
+                by_seed, phase, BracketState.PUBLISHED, rosters=_rosters(None, phase, by_seed),
+                audit=audit,
             )
         else:
-            for ref in spec.entrants.sources:
+            for ref in spec.entrants.refs:
                 if ref.phase not in seen:
                     raise ValidationError(
                         f"Phase {spec.id!r} references {ref.phase!r}, which is not an "
@@ -168,8 +183,7 @@ def generate_tournament(
                     )
             phase = Phase(
                 id=spec.id, format=spec.format, config=config,
-                entrants=spec.entrants, groups=spec.groups,
-                group_assignment=spec.group_assignment,
+                entrants=spec.entrants, groups=groups, group_assignment=assignment,
                 brackets=[], state=BracketState.DRAFT,
             )
         seen.add(spec.id)
@@ -178,6 +192,76 @@ def generate_tournament(
     t = Tournament(phases=built, participants=copy.deepcopy(list(participants)), config={})
     record(t, "generate_tournament", data={"phases": ids}, audit=audit)
     return t
+
+
+def _grouping(spec: PhaseSpec, earlier: list[Phase]) -> tuple[int, str | list[list[Any]]]:
+    """How many groups a phase has and how they are filled, checked."""
+    chosen = spec.group_assignment
+    if isinstance(chosen, str):
+        if chosen not in ("snake", "same"):
+            raise ValidationError(
+                f"Phase {spec.id!r}: group_assignment is 'snake', 'same' or a list of rosters; "
+                f"got {chosen!r}."
+            )
+        if chosen == "snake":
+            return spec.groups, chosen
+        if spec.entrants is None:
+            raise ValidationError(f"Phase {spec.id!r}: the first phase has no groups to keep.")
+        from_ids = {ref.phase for ref in spec.entrants.refs}
+        counts = {p.groups for p in earlier if p.id in from_ids}
+        if len(counts) != 1:
+            raise ValidationError(
+                f"Phase {spec.id!r} can't keep its groups: the phases it draws from have "
+                f"{sorted(counts)} groups."
+            )
+        [count] = counts
+        made = "same"
+    else:
+        rosters = [list(roster) for roster in chosen]
+        listed = [pid for roster in rosters for pid in roster]
+        if twice := sorted({pid for pid in listed if listed.count(pid) > 1}, key=str):
+            raise ValidationError(f"Phase {spec.id!r}: {twice!r} are in more than one group.")
+        count, made = len(rosters), rosters  # type: ignore[assignment]
+    if spec.groups not in (1, count):
+        raise ValidationError(
+            f"Phase {spec.id!r} has groups={spec.groups}, but its group_assignment makes {count}."
+        )
+    return count, made
+
+
+def _rosters(
+    t: Tournament | None, phase: Phase, entrants: list[Participant]
+) -> list[list[Any]] | None:
+    """Who goes in which group, best seed first, or ``None`` to deal them out by seed."""
+    if phase.group_assignment == "snake":
+        return None
+    group_of: dict[Any, int] = {}
+    if isinstance(phase.group_assignment, list):
+        group_of = {pid: g for g, roster in enumerate(phase.group_assignment) for pid in roster}
+    elif t is not None and phase.entrants is not None:
+        for phase_id in {ref.phase: None for ref in phase.entrants.refs}:
+            source = Source(t, phase_id)
+            for g in range(source.group_count):
+                for pid in source.members(g):
+                    if group_of.setdefault(pid, g) != g:
+                        raise ValidationError(
+                            f"Phase {phase.id!r} can't keep its groups: {pid!r} was in different "
+                            "ones."
+                        )
+    if lost := [p.id for p in entrants if p.id not in group_of]:
+        raise ValidationError(f"Phase {phase.id!r} has no group for {lost!r}.")
+    return [[p.id for p in entrants if group_of[p.id] == g] for g in range(phase.groups)]
+
+
+def _first_half(t: Tournament, phase: Phase) -> Bracket | None:
+    """The league this one plays over again, for the second half of a split season."""
+    assert phase.entrants is not None
+    sources = {ref.phase for ref in phase.entrants.refs}
+    if phase.format != "league" or phase.group_assignment != "same" or len(sources) != 1:
+        return None
+    first = find_phase(t, sources.pop())
+    same = first.format == "league" and first.config == phase.config
+    return first.brackets[0] if same else None
 
 
 def _with_phase(t: Tournament, phase_id: str, builder: Any) -> Tournament:
@@ -243,9 +327,13 @@ def draft_phase(
     if new_seed_order is None and _parts_swiss(phase, qualified) and not qualified.waiting:
         entrants = _swiss_apart(entrants, phase, qualified)
     waiting = set(qualified.waiting) if new_seed_order is None else set()
+    rosters = _rosters(t, phase, entrants)
     brackets = _build_brackets(
-        entrants, phase, BracketState.DRAFT, avoid_rematches=avoid, audit=audit
+        entrants, phase, BracketState.DRAFT, avoid_rematches=avoid,
+        rosters=rosters, audit=audit,
     )
+    if (last := _first_half(t, phase)) is not None:
+        reverse_fixtures(brackets[0], last)
     for b in brackets:
         if here := [p.id for p in b.participants if p.id in waiting]:
             b.config["awaiting"] = here
@@ -400,16 +488,37 @@ def _require_fillable(phase: Phase) -> None:
             f"Phase {phase.id!r} lets players choose opponents, so it can't open before "
             "everyone in it is known."
         )
+    if phase.group_assignment != "snake" or phase.entrants.spares:
+        why = "has spares" if phase.entrants.spares else "keeps its players in set groups"
+        raise ValidationError(
+            f"Phase {phase.id!r} {why}, so it can't open before everyone in it is known."
+        )
     refs = phase.entrants.sources
-    for name in {r.phase for r in refs}:
-        placed = {r.place for r in refs if r.phase == name and r.group is not None}
-        nth = {r.place for r in refs if r.phase == name and r.nth is not None}
-        overall = any(r.phase == name and r.group is None and r.nth is None for r in refs)
-        if (overall and (placed or nth)) or placed & nth or (nth and ALL_PLACES in placed):
+    for i, a in enumerate(refs):
+        if clash := next((b for b in refs[:i] if _may_overlap(a, b)), None):
             raise ValidationError(
-                f"Phase {phase.id!r} can take the same player from {name!r} two ways, so it "
-                "can't open before everyone in it is known."
+                f"Phase {phase.id!r} can take the same player from {clash.phase!r} two ways, so "
+                "it can't open before everyone in it is known."
             )
+
+
+def _may_overlap(a: SlotRef, b: SlotRef) -> bool:
+    """Whether two references of different kinds could turn out to be the same player."""
+    if a.phase != b.phase or None not in (a.conference, b.conference) and (
+        a.conference != b.conference
+    ):
+        return False
+    if a.group is not None and b.group is not None:
+        return False
+    if a.nth is not None and b.nth is not None:
+        return a.place == b.place and a.conference != b.conference
+    of_place = [r for r in (a, b) if r.group is not None or r.nth is not None]
+    if len(of_place) == 2:
+        return a.place == b.place or ALL_PLACES in (a.place, b.place)
+    if len(of_place) == 1:  # against places in a table, which may leave out the top few
+        [placed], [table] = of_place, [r for r in (a, b) if r is not of_place[0]]
+        return placed.place == ALL_PLACES or placed.place > table.after
+    return (a.conference, a.after) != (b.conference, b.after)
 
 
 def _tie_message(phase_id: str, qualified: Field) -> str:
@@ -417,6 +526,7 @@ def _tie_message(phase_id: str, qualified: Field) -> str:
         f"{list(tie.participant_ids)!r} are level for {tie.seats} "
         f"{'place' if tie.seats == 1 else 'places'} from {tie.phase!r}"
         + (f" group {tie.group}" if tie.group is not None else "")
+        + (f" conference {tie.conference}" if tie.conference is not None else "")
         for tie in qualified.ties
     ]
     return (

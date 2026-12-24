@@ -23,7 +23,7 @@ def test_a_row() -> None:
         "participant1_id": 1, "participant2_id": 4, "winner_id": None, "loser_id": None,
         "advancement_type": None, "best_of": 3, "games_won1": 0, "games_won2": 1,
         "modes_left": ("off", "big"),
-        "next_winner_match_id": 3, "next_loser_match_id": 4,
+        "next_winner_match_id": 3, "next_loser_match_id": 4, "decided_in": None,
     }
     json.dumps(asdict(row))
 
@@ -34,7 +34,7 @@ def test_the_columns_are_a_contract() -> None:
         "phase", "group", "match_id", "side", "round_number", "round_name", "status",
         "participant1_id", "participant2_id", "winner_id", "loser_id", "advancement_type",
         "best_of", "games_won1", "games_won2", "modes_left",
-        "next_winner_match_id", "next_loser_match_id",
+        "next_winner_match_id", "next_loser_match_id", "decided_in",
     ]
 
 

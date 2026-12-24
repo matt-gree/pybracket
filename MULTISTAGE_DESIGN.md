@@ -118,11 +118,18 @@ class SlotRef:
     place: int                  # 1-based finishing position
     group: int | None = None    # which group/pool within the phase, or None = overall standing
     nth: int | None = None      # with group None: the nth best of those who came `place`-th
+    conference: int | None = None  # only this conference of a league
+    after: int = 0              # leave out the top so many of every group, then count places
 ```
 
 `best_of_place("pools", 3, 2)` writes the two best thirds as `nth` 1 and 2. Ranking across groups
 goes by place in the group, then average tiebreaker scores per match (groups can differ in size),
-then seed. A divisioned league is one bracket, so its overall ranking is its table.
+then seed. A divisioned league is one bracket, so its overall ranking is its table, and teams from
+different divisions are compared on that table too.
+
+`wild_cards("season", 3, conference=0)` is `after=1`, places 1 to 3: the best three in conference 0 who
+didn't win their division. Seeds go to the winners first, then the wild cards. A tie for a division
+holds up its conference's wild cards, because whoever loses it joins them.
 
 This is the promotion of pools' `_placeholder` to a first-class, serializable object. When a
 source phase completes, a `SlotRef` resolves to a `Participant`; before that, it renders as a
@@ -146,7 +153,18 @@ A boundary needs both *which* slots and *how they seed* into the target:
 class Qualification:
     sources: list[SlotRef]        # ragged is fine: 8 from high + 4 from low
     seeding: str = "snake"        # 'snake' | 'rank' | 'manual'  (library recommends; TO overrides)
+    spares: list[SlotRef] = []    # who comes in when one player earns two of the sources
 ```
+
+**Spares.** One player can earn two places from different phases, such as both halves of a season.
+They keep the one listed first, and the first spare who isn't in already takes the other. Without
+spares the phase is one player smaller. Which spares are needed isn't known until every source is
+finished, so a phase with spares can't open early.
+
+**Reseeding is wiring too.** `reseeded(name, sources, teams)` returns a phase per round, each a
+single elimination with `survivors` set to stop it after one round, and each fed by `top(previous,
+n)` with `seeding="rank"`. Co-survivors rank by seed, so the next round pairs the best left with the
+worst left. There is no second way to reseed inside a bracket.
 
 `seeding`:
 
@@ -167,7 +185,7 @@ class Phase:
     config: dict[str, Any]                       # the format's own kwargs
     entrants: Qualification | list[Participant]  # list = phase 0 (seeded from the field)
     groups: int = 1
-    group_assignment: str = "snake"              # how entrants split into groups (pools)
+    group_assignment: str | list = "snake"       # 'snake' by seed, 'same' as before, or rosters
     brackets: list[Bracket] = field(default_factory=list)
     state: BracketState = BracketState.DRAFT
 
@@ -237,6 +255,13 @@ Per-phase state reuses `BracketState` (`DRAFT` → `PUBLISHED` → `COMPLETE`).
       ▲        draft_phase      │                                                     │
       └──────────────────────── revert_phase ◀──────────────────────────────────────┘
 ```
+
+**Groups that hold.** `group_assignment="same"` keeps everyone in the group they had in the phase
+they come from, and a list of rosters sets the groups by hand. A league that keeps the groups of an
+earlier league with the same `config` is the second half of a split season: `reverse_fixtures` gives
+it the first half's matches in the same order, venues swapped, so nobody hosts the same opponent in
+both. If the matches would differ (somebody left, or the first half was redrawn), it is scheduled
+from scratch. Neither can open early, because placeholders have no group.
 
 ## 7. Seeding at a merge
 
@@ -443,7 +468,8 @@ A phase with no dependents is simply **terminal** — the tournament ends there.
 `generate_single_elim(..., survivors=N)` build a truncated bracket: `build_standard_bracket`
 gained a `max_rounds` cap, so only the rounds needed to leave `N` co-survivors are emitted
 (their matches have no next pointer). `survivors` must be a power of two with
-`2 <= survivors < field`, requires a power-of-two field (no byes), and is incompatible with
+`2 <= survivors < field`; where the field isn't a power of two the top seeds have byes, and count
+as survivors if they rest in the last round played. It is incompatible with
 `third_place_match` / `bye_rounds` / `protected_seeds`. A dedicated `_truncated_placements`
 ranks the survivors at the top (`"Top N"`, ordered by seed) with everyone else placed by the
 round they lost.
@@ -459,7 +485,7 @@ final and reset), and severs pointers into dropped matches so kept matches becom
 `_truncated_de_placements` ranks co-survivors in two tiers — winners-bracket survivors (no
 losses) ahead of losers-bracket survivors (one loss), seed-ordered within each tier, all
 labelled `"Top N"` — with everyone else ranked by the LB round they exited in (later = better).
-Same restrictions: power-of-two field, no `bye_rounds` / `protected_seeds`.
+Restrictions: power-of-two field, no `bye_rounds` / `protected_seeds`.
 
 Both record `config["truncated_to"] = N` and make `get_winner` return `None`. In a `Tournament`,
 set it via the phase `config` (`PhaseSpec("qual", "double_elim", config={"survivors": 4})`); the

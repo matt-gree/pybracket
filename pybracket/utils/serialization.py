@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Callable
 from typing import Any
@@ -191,13 +192,16 @@ def _coerce_bracket_stat_ids(bracket: Bracket) -> None:
 
 
 def _game_to_dict(g: Game) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "number": g.number,
         "winner_id": g.winner_id,
         "loser_id": g.loser_id,
         "stats": _stats_to_dict(g.stats),
         "metadata": dict(g.metadata),
     }
+    if g.decided_in is not None:
+        out["decided_in"] = g.decided_in
+    return out
 
 
 def _game_from_dict(d: dict[str, Any]) -> Game:
@@ -207,6 +211,7 @@ def _game_from_dict(d: dict[str, Any]) -> Game:
         loser_id=d.get("loser_id"),
         stats=_stats_from_dict(d.get("stats", {})),
         metadata=dict(d.get("metadata", {})),
+        decided_in=d.get("decided_in"),
     )
 
 
@@ -237,6 +242,8 @@ def _match_to_dict(m: Match) -> dict[str, Any]:
     }
     if m.bye_credit is not None:
         out["bye_credit"] = m.bye_credit.value
+    if m.decided_in is not None:
+        out["decided_in"] = m.decided_in
     if m.play_all:
         out["play_all"] = True
     if m.game_plan:
@@ -264,6 +271,7 @@ def _match_from_dict(d: dict[str, Any]) -> Match:
         metadata=dict(d.get("metadata", {})),
         games=[_game_from_dict(g) for g in d.get("games", [])],
         stats=_stats_from_dict(d.get("stats", {})),
+        decided_in=d.get("decided_in"),
         play_all=bool(d.get("play_all", False)),
         game_plan=[as_label(g) for g in d.get("game_plan", [])],
     )
@@ -397,22 +405,35 @@ def _loaded_seq(data: dict[str, Any], history: list[Event]) -> int:
 
 
 def _slotref_to_dict(s: SlotRef) -> dict[str, Any]:
-    out = {"phase": s.phase, "place": s.place, "group": s.group}
-    return out if s.nth is None else {**out, "nth": s.nth}
+    out: dict[str, Any] = {"phase": s.phase, "place": s.place, "group": s.group}
+    if s.nth is not None:
+        out["nth"] = s.nth
+    if s.conference is not None:
+        out["conference"] = s.conference
+    if s.after:
+        out["after"] = s.after
+    return out
 
 
 def _slotref_from_dict(d: dict[str, Any]) -> SlotRef:
-    return SlotRef(phase=d["phase"], place=d["place"], group=d.get("group"), nth=d.get("nth"))
+    return SlotRef(
+        phase=d["phase"], place=d["place"], group=d.get("group"), nth=d.get("nth"),
+        conference=d.get("conference"), after=d.get("after", 0),
+    )
 
 
 def _qualification_to_dict(q: Qualification) -> dict[str, Any]:
-    return {"sources": [_slotref_to_dict(s) for s in q.sources], "seeding": q.seeding}
+    out = {"sources": [_slotref_to_dict(s) for s in q.sources], "seeding": q.seeding}
+    if q.spares:
+        out["spares"] = [_slotref_to_dict(s) for s in q.spares]
+    return out
 
 
 def _qualification_from_dict(d: dict[str, Any]) -> Qualification:
     return Qualification(
         sources=[_slotref_from_dict(s) for s in d["sources"]],
         seeding=d.get("seeding", "snake"),
+        spares=[_slotref_from_dict(s) for s in d.get("spares", [])],
     )
 
 
@@ -422,7 +443,7 @@ def _phase_to_dict(p: Phase, include_events: bool = True) -> dict[str, Any]:
         "format": p.format,
         "config": _config_to_dict(p.config),
         "groups": p.groups,
-        "group_assignment": p.group_assignment,
+        "group_assignment": copy.deepcopy(p.group_assignment),
         "state": p.state.value,
         "entrants": None if p.entrants is None else _qualification_to_dict(p.entrants),
         "brackets": [bracket_to_dict(b, include_events=include_events) for b in p.brackets],
@@ -440,7 +461,7 @@ def _phase_from_dict(
         config=_config_from_dict(d.get("config", {})),
         entrants=None if entrants is None else _qualification_from_dict(entrants),
         groups=d.get("groups", 1),
-        group_assignment=d.get("group_assignment", "snake"),
+        group_assignment=copy.deepcopy(d.get("group_assignment", "snake")),
         brackets=[
             bracket_from_dict(b, events=given.get((d["id"], i)))
             for i, b in enumerate(d.get("brackets", []))

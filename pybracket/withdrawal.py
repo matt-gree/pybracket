@@ -345,7 +345,7 @@ def _apply(
                 UnwindSignal(m.id, {**m.metadata, "withdrawal": "series_voided"}, tuple(m.games))
             )
             drop_games(b, m)
-            m.stats = {}
+            m.stats, m.decided_in = {}, None
 
     touched = [m.id for m in _unplayed(b, pid)]
     p = get_participant(b, pid)

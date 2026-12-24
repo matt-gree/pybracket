@@ -45,7 +45,7 @@ def build_single_elim(
 
     ``survivors`` truncates the bracket into a *qualifier bracket*: play only enough rounds to
     leave exactly that many co-survivors (a power of two, ``2 <= survivors < field``), who then
-    advance with no champion crowned. Incompatible with ``third_place_match`` and with byes.
+    advance with no champion crowned. Incompatible with ``third_place_match``.
     """
     size = len(ordered_slots)
     max_rounds: int | None = None
@@ -56,13 +56,10 @@ def build_single_elim(
                 "third_place_match cannot be combined with survivors: a truncated qualifier "
                 "bracket has no final."
             )
-        if any(s is None for s in ordered_slots):
+        field = sum(s is not None for s in ordered_slots)
+        if survivors < 2 or survivors >= field or (survivors & (survivors - 1)) != 0:
             raise ValidationError(
-                "survivors (truncation) requires a full power-of-two field with no byes."
-            )
-        if survivors < 2 or survivors >= size or (survivors & (survivors - 1)) != 0:
-            raise ValidationError(
-                f"survivors must be a power of two with 2 <= survivors < field size ({size}); "
+                f"survivors must be a power of two with 2 <= survivors < field size ({field}); "
                 f"got {survivors}."
             )
         full_rounds = size.bit_length() - 1
@@ -142,8 +139,9 @@ def generate_single_elim(
 
     ``survivors`` truncates the bracket into a qualifier bracket that stops once that many
     co-survivors remain (a power of two, ``2 <= survivors < field``), crowning no champion.
-    Requires a power-of-two field (no byes) and cannot be combined with ``bye_rounds``,
-    ``protected_seeds``, or ``third_place_match``.
+    In a field that isn't a power of two the top seeds have byes, so 7 players and
+    ``survivors=4`` is seed 1 resting while 2 v 7, 3 v 6 and 4 v 5 play. Cannot be combined with
+    ``bye_rounds``, ``protected_seeds``, or ``third_place_match``.
 
     ``bye_rounds`` maps a seed number to the number of *rounds* that seed skips before its
     first match. ``None`` (the default) keeps the classic behaviour: the field is rounded up

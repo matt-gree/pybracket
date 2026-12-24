@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
 from ..models.enums import REAL_RESULTS, AdvancementType, ByeCredit, MatchStatus
@@ -32,7 +33,11 @@ class StandingsContext:
         participant_ids: list[Any],
         points_system: PointsSystem | None = None,
         bye_scores_win: bool = False,
+        scopes: Mapping[str, Mapping[Any, int]] | None = None,
     ) -> None:
+        self.matches = matches
+        self.scopes = scopes or {}  # {"division": {participant id: its division}, ...}
+        self._within: dict[str, StandingsContext] = {}
         self.participant_ids = list(participant_ids)
         self.points_system = points_system
         self.bye_scores_win = bye_scores_win
@@ -51,15 +56,52 @@ class StandingsContext:
         self.count: dict[Any, int] = dict.fromkeys(participant_ids, 0)
         self.stat_for: dict[Any, dict[str, float]] = {pid: {} for pid in participant_ids}
         self.stat_against: dict[Any, dict[str, float]] = {pid: {} for pid in participant_ids}
+        self.decided_in: dict[Any, dict[str, tuple[int, int]]] = {pid: {} for pid in participant_ids}
+        # What a result was worth beyond a plain win or loss, for how it was won.
+        self.extra: dict[Any, float] = dict.fromkeys(participant_ids, 0.0)
         self._ingest(matches)
         self.points: dict[Any, float] = {
             pid: points_system.points_for(self.wins[pid], self.draws[pid], self.losses[pid])
+            + self.extra[pid]
             for pid in participant_ids
         } if points_system is not None else dict.fromkeys(participant_ids, 0.0)
 
     def matches_played(self, pid: Any) -> int:
         """Matches with a result, byes that scored included."""
         return self.wins[pid] + self.losses[pid] + self.draws[pid]
+
+    def within(self, scope: str | None) -> StandingsContext:
+        """The same table over only the matches played inside a ``"division"`` or ``"conference"``.
+
+        A table that has none is all one division, so every match counts.
+        """
+        place = self.scopes.get(scope or "")
+        if scope is None or place is None:
+            return self
+        if scope not in self._within:
+            inside = [
+                m for m in self.matches
+                if m.participant1_id in place
+                and place[m.participant1_id] == place.get(m.participant2_id)
+            ]
+            self._within[scope] = StandingsContext(
+                inside, self.participant_ids, self.points_system, self.bye_scores_win
+            )
+        return self._within[scope]
+
+    def _note_how(self, m: Match, known: set[Any]) -> None:
+        """Count how a won match was decided, and what that was worth."""
+        won, lost = self.points_system.points_of(m) if self.points_system else (0.0, 0.0)
+        for pid, points, plain, counts in (
+            (m.winner_id, won, "win", (1, 0)), (m.loser_id, lost, "loss", (0, 1))
+        ):
+            if pid not in known:
+                continue
+            if self.points_system is not None:
+                self.extra[pid] += points - getattr(self.points_system, plain)
+            if (label := m.how_decided) is not None:
+                w, n = self.decided_in[pid].get(label, (0, 0))
+                self.decided_in[pid][label] = (w + counts[0], n + counts[1])
 
     def _bump_adv(self, pid: Any, adv: AdvancementType) -> None:
         counts = self.adv_counts[pid]
@@ -111,6 +153,7 @@ class StandingsContext:
                     self.head_to_head[loser][winner] = (
                         self.head_to_head[loser].get(winner, 0) - 1
                     )
+            self._note_how(m, known)
             self._accumulate(m, known)
 
     def _ingest_draw(self, m: Match, known: set[Any]) -> None:

@@ -227,7 +227,8 @@ class Bracket:
     #                 tiebreakers (list[str]), allow_bye (bool),
     #                 accelerated_rounds (int)
     #   round_robin:  times (int; 2 = every pair meets twice)
-    #   any standings format: points_system (PointsSystem)
+    #   any standings format: points_system (PointsSystem: win, draw, loss, and (winner, loser)
+    #                 points by series score, `scores`, or by reported label, `decided_in`)
     #   pools:        num_pools (int), advancement_count (int),
     #                 bracket_format (str), snake_shuffle (bool)
     #   gauntlet:     style ('single' | 'dual'), opponent_choice (bool),
@@ -340,12 +341,19 @@ def play_tiebreak(bracket: Bracket, participant_ids, *, best_of=1) -> Bracket
 def cancel_tiebreak(bracket: Bracket) -> Bracket
 def set_tiebreakers(bracket: Bracket, tiebreakers) -> Bracket
 
+# Points taken off somebody in a table, or given to them (0 takes it back):
+def adjust_points(bracket: Bracket, participant_id, amount, *, reason=None) -> Bracket
+def adjust_phase_points(t: Tournament, phase_id, participant_id, amount, *, reason=None) -> Tournament
+
 def revert_phase(t: Tournament, phase_id: str) -> Tournament    # tear a dependent back to DRAFT
 def phase_results(t: Tournament, phase_id: str, group: int | None = None) -> list[Ranked]
 
 # SlotRef constructors for a Qualification's sources (spec = "phase" or "phase#group"):
 all_of(spec) / top(spec, n) / top_of_each_group(phase, n) / places(spec, lo, hi) / place(spec, p)
 best_of_place(phase, p, n)               # the best n of those who finished p-th in their group
+wild_cards(phase, n, after=1)            # the next best n once every group's top `after` are in
+# top, best_of_place and wild_cards take conference= for one conference of a league
+reseeded(name, sources, teams) -> list[PhaseSpec]    # a playoff reseeded after every round
 ```
 
 ### Result Reporting
@@ -474,6 +482,10 @@ def set_best_of(
     bracket: Bracket,
     best_of: int,                        # Set globally
     round_overrides: dict[int, int] | None = None,  # {round_number: best_of}
+    *,
+    side_overrides=None,                 # {("winners", -1): best_of}
+    matchup_overrides=None,              # league: {"division": best_of, (0, 1): best_of}
+    pair_overrides=None,                 # league, round robin: {(id, id): best_of}
 ) -> Bracket
 # Can only be called in DRAFT state or before a round begins.
 ```

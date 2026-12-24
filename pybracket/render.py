@@ -71,7 +71,7 @@ def _versus(m: Match, names: dict[Any, str], awaiting: list[str] | None = None) 
     score = "{}-{}".format(*m.series_score) if m.games else "vs"
     result = ""
     if m.winner_id is not None:
-        result = f" → {names.get(m.winner_id, '?')}"
+        result = f" → {names.get(m.winner_id, '?')}" + (f" ({m.how_decided})" if m.how_decided else "")
     elif m.status is MatchStatus.COMPLETED:
         both_out = m.advancement_type is AdvancementType.DOUBLE_FORFEIT
         result = " → both forfeit" if both_out else " → draw"
@@ -137,6 +137,7 @@ def _table(b: Bracket, standings: list[Standing], names: dict[Any, str]) -> str:
     for s in standings:
         name = names.get(s.participant_id, "?") + (" (out)" if s.withdrawn else "")
         name += " (no-show)" if s.no_show else ""
+        name += f" ({s.adjustment:+g})" if s.adjustment else ""
         row = [str(s.rank), name, str(s.wins), str(s.losses)]
         rows.append(row + ([str(s.draws)] if draws else []) + ([f"{s.points:g}"] if points else []))
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]

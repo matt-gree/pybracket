@@ -7,15 +7,15 @@ whose pool is unfinished, or whose finishers are level across the cut, has nobod
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any
 
 from ..advancement.placement import get_placements
 from ..advancement.queries import is_complete
 from ..errors import BracketStateError, ValidationError
-from ..formats.league import division_standings
+from ..formats.league import division_standings, league_conferences
 from ..models.bracket import Bracket
 from ..models.enums import STANDINGS_FORMATS, AdvancementType
 from ..models.participant import Participant
@@ -47,14 +47,17 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Seat:
-    """One finishing position. ``group`` is ``None`` for a place across all of a phase's groups:
-    the ``place``-th overall or, with ``nth``, the n-th best of those who finished ``place``-th."""
+    """One finishing position. ``group`` is ``None`` for a place across a phase's groups, or those
+    of one ``conference``: the ``place``-th overall, the ``place``-th of those outside the top
+    ``after`` of their group or, with ``nth``, the n-th best of those who finished ``place``-th."""
 
     phase: str
     phase_index: int
     group: int | None
     place: int
     nth: int | None = None
+    conference: int | None = None
+    after: int = 0
 
     @property
     def uid(self) -> int:
@@ -62,20 +65,29 @@ class Seat:
         within = 1000 * (0 if self.group is None else self.group + 1) + self.place
         if self.nth is not None:
             within = 500_000 + 1000 * self.place + self.nth
+        if self.conference is not None or self.after:  # a range of its own, still within 32 bits
+            place = self.place if self.nth is None else 1000 * self.place + self.nth
+            conference = 0 if self.conference is None else self.conference + 1
+            within = 1_000_000_000 + 100_000 * conference + 10_000 * self.after + place
         return -((self.phase_index + 1) * 1_000_000 + within)
 
     @property
     def label(self) -> str:
+        where = self.phase if self.conference is None else f"{self.phase} C{self.conference}"
         if self.nth is not None:
-            return f"{self.phase} {ordinal(self.place)}s#{self.nth}"
-        return f"{self.phase} #{self.place}" if self.group is None else (
-            f"{self.phase} G{self.group}#{self.place}"
-        )
+            return f"{where} {ordinal(self.place)}s#{self.nth}"
+        if self.after:
+            return f"{where} wild card #{self.place}"
+        if self.group is not None:
+            return f"{where} G{self.group}#{self.place}"
+        return f"{where} #{self.place}" if self.conference is None else f"{where}#{self.place}"
 
     def placeholder(self) -> Participant:
         stats = {
             "origin_phase": self.phase, "origin_group": self.group, "origin_place": self.place,
-            **({"origin_nth": self.nth} if self.nth is not None else {}), "placeholder": True,
+            **({"origin_nth": self.nth} if self.nth is not None else {}),
+            **({"origin_conference": self.conference} if self.conference is not None else {}),
+            **({"origin_after": self.after} if self.after else {}), "placeholder": True,
         }
         return Participant(id=self.uid, seed=self.place, name=self.label, stats=stats)
 
@@ -112,6 +124,10 @@ def awaiting_ids(phase: Phase) -> set[Any]:
 # --------------------------------------------------------------------------------------
 
 
+# Cohorts best first, each a run of ``(place, who)`` that nothing separates.
+Ranking = list[list[tuple[int, Participant]]]
+
+
 class Source:
     """One earlier phase, read group by group. A cohort is a run of finishers who are level.
 
@@ -132,7 +148,7 @@ class Source:
         self.gone = {p.id for p in self.known.values() if p.withdrawn} - set(keep)
         self.orders: list[list[Any]] = t.config.get("tie_orders", {}).get(phase_id, [])
         self._groups: dict[int, list[list[Participant]]] = {}
-        self._across: list[list[tuple[int, Participant]]] | None = None
+        self._across: dict[int | None, Ranking] = {}
 
     @property
     def group_count(self) -> int:
@@ -152,9 +168,21 @@ class Source:
             return list(self.league.config["divisions"][group])
         return [p.id for p in self.phase.brackets[group].participants]
 
-    def leavers(self, group: int | None) -> list[Participant]:
+    def within(self, conference: int | None) -> list[int]:
+        """The groups of a conference, or all of them."""
+        if conference is None:
+            return list(range(self.group_count))
+        conferences = [] if self.league is None else league_conferences(self.league)
+        if not 0 <= conference < len(conferences):
+            raise ValidationError(
+                f"Phase {self.phase.id!r} has no conference {conference} (it has "
+                f"{len(conferences)})."
+            )
+        return conferences[conference]
+
+    def leavers(self, groups: Iterable[int]) -> list[Participant]:
         """Those who withdrew, best seed first."""
-        gone = [self.known[pid] for pid in self.members(group) if pid in self.gone]
+        gone = [self.known[pid] for g in groups for pid in self.members(g) if pid in self.gone]
         return sorted(gone, key=lambda p: p.seed)
 
     def size(self, group: int | None) -> int:
@@ -163,7 +191,7 @@ class Source:
             return sum(self.size(g) for g in range(self.group_count))
         if self.finished(group):
             return len(self.finishers(group))
-        return len(self.members(group)) - len(self.leavers(group))
+        return len(self.members(group)) - len(self.leavers([group]))
 
     def cohorts(self, group: int) -> list[list[Participant]]:
         """A finished group's finishers in order, those who are level kept together."""
@@ -174,34 +202,50 @@ class Source:
     def finishers(self, group: int) -> list[Participant]:
         return [p for cohort in self.cohorts(group) for p in cohort]
 
-    def across(self) -> list[list[tuple[int, Participant]]]:
+    def across(self, conference: int | None = None) -> Ranking:
         """Every group's finishers as one ranking, as cohorts of ``(place in group, who)``.
 
         By place first, so no runner-up is above a pool winner. Those who finished in the same
-        place are compared on their records per match, since pools can differ in size.
+        place are compared on their records per match, since pools can differ in size, or on the
+        table they share if they are a league's divisions.
         """
-        if self._across is None:
-            self._across = self._rank_across()
-        return self._across
+        if conference not in self._across:
+            self._across[conference] = self._rank_across(self.within(conference))
+        return self._across[conference]
 
-    def overall(self) -> list[list[tuple[int, Participant]]]:
-        """:meth:`across`, except that a league's divisions already share one table."""
+    def overall(self, conference: int | None = None, after: int = 0) -> Ranking:
+        """:meth:`across`, except that a league's divisions already share one table.
+
+        ``after`` leaves out the top so many of each group.
+        """
+        groups = self.within(conference)
         if self.league is None:
-            return self.across()
-        rows = [(s.participant_id, s.rank) for s in get_standings(self.league)]
-        return _places(self._separate(self._level(rows)))
+            return [cohort for cohort in self.across() if cohort[0][0] > after]
+        top = {p.id for g in groups for p in self.finishers(g)[:after]} if after else set()
+        return _places(
+            self._on_table([pid for g in groups for pid in self.members(g) if pid not in top])
+        )
 
-    def _rank_across(self) -> list[list[tuple[int, Participant]]]:
+    def _on_table(self, ids: list[Any]) -> list[list[Participant]]:
+        assert self.league is not None
+        rows = [(s.participant_id, s.rank) for s in get_standings(self.league, ids)]
+        return self._separate(self._level(rows))
+
+    def _rank_across(self, groups: list[int]) -> Ranking:
         scores: dict[Any, tuple[float, ...]] = {}
-        for b in self.phase.brackets:
+        for b in self.phase.brackets if self.league is None else ():
             if b.format in STANDINGS_FORMATS:
                 scores.update(average_scores(b))
         bands: dict[int, list[Participant]] = {}
-        for g in range(self.group_count):
+        for g in groups:
             for i, p in enumerate(self.finishers(g), start=1):
                 bands.setdefault(i, []).append(p)
-        out: list[list[tuple[int, Participant]]] = []
+        out: Ranking = []
         for place, band in sorted(bands.items()):
+            if self.league is not None:
+                shared = self._on_table([p.id for p in band])
+                out += [[(place, p) for p in cohort] for cohort in shared]
+                continue
             ranked = sorted(band, key=lambda p: (tuple(-x for x in scores.get(p.id, ())), p.seed))
             level = [list(run) for _, run in groupby(ranked, key=lambda p: scores.get(p.id, ()))]
             out += [[(place, p) for p in cohort] for cohort in self._separate(level)]
@@ -254,21 +298,55 @@ def resolve(
     withdrew, so that whoever is drawn against it has a forfeit rather than nobody.
     """
     assert phase.entrants is not None
-    sources: dict[str, Source] = {}
-    given: list[Seat] = []
-    for ref in phase.entrants.sources:
-        if ref.phase not in sources:
-            sources[ref.phase] = Source(t, ref.phase, keep=seated or ())
-        found = _expand(ref, sources[ref.phase], strict=seated is None)
-        given += [s for s in found if s not in given]
+    known: dict[str, Source] = {}
 
+    def seats(refs: list[SlotRef]) -> list[Seat]:
+        out: list[Seat] = []
+        for ref in refs:
+            if ref.phase not in known:
+                known[ref.phase] = Source(t, ref.phase, keep=seated or ())
+            found = _expand(ref, known[ref.phase], strict=seated is None)
+            out += [s for s in found if s not in out]
+        return out
+
+    given = seats(phase.entrants.sources)
+    spares = [] if blank else [s for s in seats(phase.entrants.spares) if s not in given]
+    while True:
+        out = _resolve_seats(phase, given, known, seed_ties, blank, seated is not None)
+        second = _earned_twice(out, given) if spares else None
+        if second is None:
+            return out
+        given = [s for s in given if s != second] + [spares.pop(0)]
+
+
+def _earned_twice(out: Field, given: list[Seat]) -> Seat | None:
+    """A seat whose holder already has one listed before it."""
+    holders: set[Any] = set()
+    for s in given:
+        if s in out.who:
+            if out.who[s].id in holders:
+                return s
+            holders.add(out.who[s].id)
+    return None
+
+
+def _resolve_seats(
+    phase: Phase,
+    given: list[Seat],
+    known: dict[str, Source],
+    seed_ties: bool,
+    blank: bool,
+    use_leavers: bool,
+) -> Field:
+    assert phase.entrants is not None
+    sources = {s.phase: known[s.phase] for s in given}
     # A single bracket starts from pure seeding, and keeps pool-mates apart by its own shape.
     rotate = phase.entrants.seeding == "snake" and not seats_one_bracket(phase)
     out = Field(seats=_seed_order(given, phase.entrants.seeding, rotate))
     for phase_id, source in sources.items():
         if not blank:
             mine = [s for s in given if s.phase == phase_id]
-            _name(out, source, mine, seed_ties, use_leavers=seated is not None)
+            _name(out, source, mine, seed_ties, use_leavers)
     for s in given:
         if s in out.who:
             continue
@@ -297,16 +375,24 @@ def _name_opponents(out: Field, swiss: Bracket) -> None:
 def _expand(ref: SlotRef, source: Source, *, strict: bool) -> list[Seat]:
     """The seats a reference stands for."""
     def seat(group: int | None, place: int, nth: int | None = None) -> Seat:
-        return Seat(ref.phase, source.index, group, place, nth)
+        return Seat(ref.phase, source.index, group, place, nth, ref.conference, ref.after)
 
     if ref.nth is not None:
-        deep_enough = [g for g in range(source.group_count) if source.size(g) >= ref.place]
+        deep_enough = [g for g in source.within(ref.conference) if source.size(g) >= ref.place]
         if strict and not 1 <= ref.nth <= len(deep_enough):
             raise ValidationError(
                 f"No {seat(None, ref.place, ref.nth).label!r}: {len(deep_enough)} of "
                 f"{ref.phase!r}'s groups have a {ordinal(ref.place)} place."
             )
         return [seat(None, ref.place, ref.nth)]
+    if ref.conference is not None or ref.after:
+        inside = source.within(ref.conference)
+        sizes = [source.size(g) if strict else len(source.members(g)) for g in inside]
+        size = sum(max(0, n - ref.after) for n in sizes)
+        if strict and ref.place != ALL_PLACES and not 1 <= ref.place <= size:
+            raise ValidationError(f"No {seat(None, ref.place).label!r}: there are only {size}.")
+        ks = range(1, size + 1) if ref.place == ALL_PLACES else [ref.place]
+        return [seat(None, k) for k in ks]
     groups: list[int | None] = [ref.group]
     if ref.group == EACH_GROUP:
         groups = list(range(source.group_count))
@@ -341,7 +427,9 @@ def _seed_order(given: list[Seat], seeding: str, rotate: bool) -> list[Seat]:
     deepest = max((len(seats) for seats in ranked), default=0)
     order = qualifier_seed_order(ranked, deepest, snake_shuffle=rotate)
     across = [s for s in given if s.group is None]
-    return order + sorted(across, key=lambda s: (s.phase_index, s.place, s.nth or 0))
+    return order + sorted(
+        across, key=lambda s: (s.phase_index, s.after, s.place, s.nth or 0, s.conference or 0)
+    )
 
 
 def _name(
@@ -358,34 +446,40 @@ def _name(
     for s in in_groups:
         if s.group in settled:
             _pick(named, s, source.finishers(s.group or 0), s.place)
-    rankings = []
+    rankings: dict[tuple[bool, int | None, int], Ranking] = {}
     if source.finished():
-        if overall:
-            rankings.append(source.overall())
-            flat = [p for cohort in rankings[-1] for _, p in cohort]
-            for s in overall:
-                _pick(named, s, flat, s.place)
-        if of_place:
-            rankings.append(source.across())
-            for s in of_place:
-                level = [p for cohort in rankings[-1] for place, p in cohort if place == s.place]
-                _pick(named, s, level, s.nth or 1)
+        for s in overall:
+            key = (False, s.conference, s.after)
+            if key not in rankings:
+                rankings[key] = source.overall(s.conference, s.after)
+            _pick(named, s, [p for cohort in rankings[key] for _, p in cohort], s.place)
+        for s in of_place:
+            rankings[True, s.conference, 0] = ranking = source.across(s.conference)
+            level = [p for cohort in ranking for place, p in cohort if place == s.place]
+            _pick(named, s, level, s.nth or 1)
 
     through = {p.id for p in named.values()}
     if use_leavers:  # a seat with nobody left to earn it goes to somebody who withdrew
         for s in seats:
             decided = source.finished(s.group) and s not in named
-            spare = [p for p in source.leavers(s.group) if p not in named.values()]
+            groups = source.within(s.conference) if s.group is None else [s.group]
+            spare = [p for p in source.leavers(groups) if p not in named.values()]
             if decided and spare:
                 named[s] = spare[0]
     unsure: set[Any] = set()
     compared = bool(rankings) and (source.league is None or bool(of_place))
     for g in settled:
-        if compared or any(s.group == g for s in in_groups):
-            _find_ties(out, phase_id, g, _places(source.cohorts(g)), through, unsure)
+        ranking = _places(source.cohorts(g))
+        if not compared and not any(s.group == g for s in in_groups):
+            # Inside a division, all that matters is who finished high enough not to need a wild card.
+            cuts = {s.after for s in overall if g in source.within(s.conference)}
+            ranking = [c for c in ranking if any(c[0][0] <= n < c[0][0] + len(c) - 1 for n in cuts)]
+        _find_ties(out, CutoffTie(phase_id, g, 0, (), 0), ranking, through, unsure)
     unsettled_pool = bool(unsure)
-    for ranking in rankings:
-        _find_ties(out, phase_id, None, ranking, through, unsure)
+    for (_, conference, _), ranking in rankings.items():
+        _find_ties(
+            out, CutoffTie(phase_id, None, 0, (), 0, conference), ranking, through, unsure
+        )
 
     for s, p in named.items():
         # A tie inside a pool can change who is compared across pools, so those seats all wait.
@@ -395,7 +489,8 @@ def _name(
         for i, p in enumerate(source.finishers(g)):
             out.pool_of[p.id], out.rank_of[p.id] = (phase_id, g), i
     if source.league is not None:  # one table, so meeting your own division again is no rematch
-        out.pool_of.update({named[s].id: s for s in overall if s in named})
+        shared = overall + [s for s in of_place if s.conference is not None]
+        out.pool_of.update({named[s].id: s for s in shared if s in named})
 
 
 def _pick(
@@ -405,8 +500,8 @@ def _pick(
         named[seat] = ranked[place - 1]
 
 
-def _places(cohorts: list[list[Participant]]) -> list[list[tuple[int, Participant]]]:
-    out: list[list[tuple[int, Participant]]] = []
+def _places(cohorts: list[list[Participant]]) -> Ranking:
+    out: Ranking = []
     place = 1
     for cohort in cohorts:
         out.append([(place, p) for p in cohort])
@@ -415,19 +510,15 @@ def _places(cohorts: list[list[Participant]]) -> list[list[tuple[int, Participan
 
 
 def _find_ties(
-    out: Field,
-    phase_id: str,
-    group: int | None,
-    ranking: Sequence[Sequence[tuple[int, Participant]]],
-    through: set[Any],
-    unsure: set[Any],
+    out: Field, where: CutoffTie, ranking: Ranking, through: set[Any], unsure: set[Any]
 ) -> None:
+    """Report each cohort only some of which goes through, as a tie like ``where``."""
     for cohort in ranking:
         ids = [p.id for _, p in cohort]
         seats = sum(pid in through for pid in ids)
         if 0 < seats < len(ids):
             unsure.update(ids)
-            tie = CutoffTie(phase_id, group, cohort[0][0], tuple(ids), seats)
+            tie = replace(where, place=cohort[0][0], participant_ids=tuple(ids), seats=seats)
             # The same players level inside their pool and across pools are one tie, not two.
             if not any(set(x.participant_ids) == set(ids) for x in out.ties):
                 out.ties.append(tie)
@@ -443,7 +534,7 @@ def referencing_phases(t: Tournament, phase_id: str) -> list[Phase]:
     return [
         p
         for p in t.phases
-        if p.entrants is not None and any(s.phase == phase_id for s in p.entrants.sources)
+        if p.entrants is not None and any(s.phase == phase_id for s in p.entrants.refs)
     ]
 
 

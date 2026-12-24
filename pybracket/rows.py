@@ -40,6 +40,7 @@ class MatchRow:
     modes_left: tuple[Any, ...]  # planned modes still to play, next first
     next_winner_match_id: int | None
     next_loser_match_id: int | None
+    decided_in: str | None = None  # how it was won, as reported ("extra innings")
 
 
 def match_rows(
@@ -102,6 +103,7 @@ def match_rows(
                 modes_left=tuple(m.modes_left),
                 next_winner_match_id=m.next_winner_match_id,
                 next_loser_match_id=m.next_loser_match_id,
+                decided_in=m.how_decided if m.winner_id is not None else None,
             )
         )
     return rows

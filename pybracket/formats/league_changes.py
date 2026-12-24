@@ -24,6 +24,7 @@ from ..models.participant import Participant
 from ..models.season import Calendar, Matchups
 from ..scheduling.rounds import Placed, schedule_rounds
 from ..scheduling.venues import choose_hosts
+from ..series import play_as_set
 from ..tiebreakers.standings import get_standings
 from .base import IdGen
 from .league import (
@@ -187,9 +188,10 @@ def split_league(
         fixtures[new.round - from_round].append((host, away))
     division_of = {pid: d for d, roster in enumerate(rosters) for pid in roster}
     ids = IdGen(start=max((m.id for m in b.matches), default=0) + 1)
-    b.matches = [m for m in b.matches if m.id not in dropped] + _build_round_matches(
+    new_matches = _build_round_matches(
         label_divisions(fixtures, division_of), int(b.config.get("best_of", 1)), ids, from_round
     )
+    b.matches = [m for m in b.matches if m.id not in dropped] + new_matches
     # Anyone who withdrew keeps their place at the foot of the last group.
     rosters[-1] += [p.id for p in b.participants if p.id in gone]
     b.config["divisions"] = rosters
@@ -202,7 +204,12 @@ def split_league(
         b.config.pop(name, None)
     b.config["double"] = False
     b.config["matchups"] = Matchups(division=times)
+    if "series" in b.config:  # these are new divisions, so what was set for the old ones is over
+        kept = [row for row in b.config["series"].pop("matchups", ()) if isinstance(row[0], str)]
+        if kept:
+            b.config["series"]["matchups"] = kept
     _rearranged(b, plan)
+    play_as_set(b, new_matches)
     settle_initial(b)
     record(b, "split_league", data={"from_round": from_round, "sizes": sizes}, audit=audit)
     return b
@@ -368,3 +375,4 @@ def _rearranged(b: Bracket, calendar: Calendar | None = None) -> None:
     if calendar is not None and calendar != Calendar():
         b.config["calendar"] = calendar
     b.rounds = rounds_for(b.matches, b.config)
+    play_as_set(b, ())

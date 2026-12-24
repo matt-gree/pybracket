@@ -20,6 +20,7 @@ from ..models.cross_division import CrossDivision
 from ..models.enums import PLAYED_RESULTS
 from ..models.points import PointsSystem
 from ..models.season import Calendar, Matchups
+from ..series import play_as_set
 from .base import IdGen
 from .league import (
     _build_round_matches,
@@ -209,8 +210,10 @@ def with_fixtures(
 
     kept = [m for m in b.matches if m.round_number < from_round]
     tail = label_divisions(fixtures, division_of)
-    b.matches = kept + _build_round_matches(tail, best_of, id_gen, from_round)
+    new = _build_round_matches(tail, best_of, id_gen, from_round)
+    b.matches = kept + new
     b.rounds = rounds_for(b.matches, b.config)
+    play_as_set(b, new)
 
     settle_initial(b)
     record(b, "with_fixtures", data={"from_round": from_round}, audit=audit)

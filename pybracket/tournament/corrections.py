@@ -101,6 +101,7 @@ def _apply_edit(
     metadata: dict[str, Any] | None,
     stats: dict[str, Any] | None,
     game: int | None,
+    decided_in: str | None,
     swiss_policy: SwissEditPolicy | str | None = None,
     audit: Audit | None = None,
 ) -> tuple[Tournament, list[UnwindSignal]]:
@@ -111,19 +112,22 @@ def _apply_edit(
     bracket = phase.brackets[group]
     if game is not None:
         phase.brackets[group], signals = edit_game(
-            bracket, match_id, game, new_winner_id, stats=stats, metadata=metadata, audit=audit
+            bracket, match_id, game, new_winner_id, stats=stats, metadata=metadata,
+            decided_in=decided_in, audit=audit,
         )
     elif bracket.format == "swiss" and swiss_policy is not None:
         phase.brackets[group], signals = edit_swiss_result(
             bracket, match_id, new_winner_id, swiss_policy,
-            advancement_type or AdvancementType.RESULT, metadata, stats, audit=audit,
+            advancement_type or AdvancementType.RESULT, metadata, stats,
+            decided_in=decided_in, audit=audit,
         )
     else:
         m = get_match(bracket, match_id)
         if m is not None and m.winner_id != new_winner_id:
             guard_stale_swiss(bracket, match_id, _PHASE_SWISS_REMEDY)
         phase.brackets[group], signals = edit_result(
-            bracket, match_id, new_winner_id, advancement_type, metadata, stats, audit=audit
+            bracket, match_id, new_winner_id, advancement_type, metadata, stats,
+            decided_in=decided_in, audit=audit,
         )
     return new_t, signals
 
@@ -139,6 +143,7 @@ def edit_changes_advancement(
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     game: int | None = None,
+    decided_in: str | None = None,
     swiss_policy: SwissEditPolicy | str | None = None,
 ) -> list[str]:
     """Live dependent phases that this edit would invalidate (empty = safe to apply).
@@ -156,7 +161,7 @@ def edit_changes_advancement(
         return []
     new_t, _ = _apply_edit(
         t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, stats, game,
-        swiss_policy,
+        decided_in, swiss_policy,
     )
     return disturbed_phases(t, new_t, phase_id)
 
@@ -172,6 +177,7 @@ def edit_phase_result(
     metadata: dict[str, Any] | None = None,
     stats: dict[str, Any] | None = None,
     game: int | None = None,
+    decided_in: str | None = None,
     swiss_policy: SwissEditPolicy | str | None = None,
     audit: Audit | None = None,
 ) -> Tournament:
@@ -192,7 +198,7 @@ def edit_phase_result(
     blocked = edit_changes_advancement(
         t, phase_id, match_id, new_winner_id,
         group=group, advancement_type=advancement_type, metadata=metadata, stats=stats, game=game,
-        swiss_policy=swiss_policy,
+        decided_in=decided_in, swiss_policy=swiss_policy,
     )
     if blocked:
         raise BracketStateError(
@@ -201,7 +207,7 @@ def edit_phase_result(
         )
     new_t, _ = _apply_edit(
         t, phase_id, match_id, new_winner_id, group, advancement_type, metadata, stats, game,
-        swiss_policy, audit,
+        decided_in, swiss_policy, audit,
     )
     record(new_t, "edit_phase_result", target=phase_id,
            data={"group": group, "match_id": match_id, "new_winner_id": new_winner_id,

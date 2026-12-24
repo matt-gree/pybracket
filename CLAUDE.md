@@ -53,7 +53,7 @@ Roughly bottom-up:
   early. `placements.py`: one ranking for the event.
 - **operations.py** — who is in a bracket: `reseed`, `with_participants` (reshape the field
   pre-play, any format), `add_participant` (late entry; a table's scheduling is
-  `formats/late_entry.py`, an elimination's takes an open bye), `set_tiebreakers`, `rename_participant`, `publish_bracket`.
+  `formats/late_entry.py`, an elimination's takes an open bye), `set_tiebreakers`, `adjust_points`, `rename_participant`, `publish_bracket`.
 - **tiebreak.py** — `play_tiebreak` / `cancel_tiebreak`: extra matches that only order a tie.
 - **series.py** — `set_best_of`, and `carry_series`, which keeps it when a bracket is rebuilt.
 - **ending.py** — `end_bracket` / `resume_bracket`, for a bracket that won't be finished,
@@ -86,7 +86,7 @@ for logic, do not modify.
   shared between versions on purpose: frozen, and never mutated once appended.
 - **The ranking engine never reads `Match`/`Game` metadata.** Metadata is caller scratch
   (including the league schedule: `home_id`/`away_id`/`division`). The blessed
-  channels the engine *does* read are `Match.stats` / `Game.stats` and `AdvancementType` — a
+  channels the engine *does* read are `Match.stats` / `Game.stats`, `decided_in` and `AdvancementType` — a
   draw is a real result (`AdvancementType.DRAW`), not metadata.
 - A league with divisions is **one bracket with division labels** (not separate per-group
   brackets), so cross-division games can span divisions; per-division tables filter that bracket.

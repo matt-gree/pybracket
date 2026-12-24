@@ -11,15 +11,15 @@ It follows that when teams meet once, nobody plays three in a row at home or awa
 home and away totals differ by more than one. Teams that meet again swap venues each time. That
 comes first and can clash with the rule. Pairing matches only within one trip round the opponents
 suits a full home and away season, and pairing straight through suits one with a few rematches, so
-both are tried, and a search then removes any run of three that is left where it can.
+both are tried. ``runs.py`` then breaks up any run of three that is left.
 """
 
 from __future__ import annotations
 
-import random
 from collections.abc import Sequence
-from math import log
 from typing import Any
+
+from .runs import break_up_runs
 
 __all__ = ["choose_hosts"]
 
@@ -31,16 +31,16 @@ def choose_hosts(
 ) -> list[Any]:
     """The host of each match. ``matches`` are ``(first, second, round)`` in the order played, and
     ``hosted`` gives the ones already decided, by position."""
-    hosts, strain = _hosts(matches, hosted, seed, by_leg=True)
+    hosts, strain = _hosts(matches, hosted, by_leg=True)
     if strain >= _THREE:
-        straight, less = _hosts(matches, hosted, seed, by_leg=False)
+        straight, less = _hosts(matches, hosted, by_leg=False)
         if less < strain:
-            return straight
-    return hosts
+            hosts, strain = straight, less
+    return break_up_runs(matches, hosts, hosted, seed) if strain >= _THREE else hosts
 
 
 def _hosts(
-    matches: Sequence[tuple[Any, Any, Any]], hosted: dict[int, Any], seed: int, *, by_leg: bool
+    matches: Sequence[tuple[Any, Any, Any]], hosted: dict[int, Any], *, by_leg: bool
 ) -> tuple[list[Any], float]:
     """One way to choose, and how lopsided its worst parts are."""
     n = len(matches)
@@ -77,8 +77,7 @@ def _hosts(
 
     at_home = {t: [(matches[i][0] == t) != flip[i] for i in mine] for t, mine in turns.items()}
     place = {t: {i: k for k, i in enumerate(mine)} for t, mine in turns.items()}
-    unit = [tuple(same) for same in meetings.values() if not any(i in hosted for i in same)]
-    _settle(matches, list(groups.values()), unit, at_home, place, random.Random(seed))
+    _settle(matches, list(groups.values()), at_home, place)
     hosts = [a if at_home[a][place[a][i]] else b for i, (a, b, _) in enumerate(matches)]
     return hosts, sum(v for v in map(_strain, at_home.values()) if v >= _THREE)
 
@@ -124,51 +123,27 @@ def _strain(row: list[bool]) -> float:
 def _settle(
     matches: Sequence[tuple[Any, Any, Any]],
     groups: list[list[int]],
-    pairs: list[tuple[int, ...]],
     at_home: dict[Any, list[bool]],
     place: dict[Any, dict[int, int]],
-    rng: random.Random,
 ) -> None:
-    """Flip whole groups to break up back-to-backs, then anything at all if threes are left."""
+    """Flip whole groups while that breaks up back-to-backs."""
 
     def flip(which: Sequence[int]) -> None:
         for i in which:
             for t in matches[i][:2]:
                 at_home[t][place[t][i]] ^= True
 
-    def attempt(which: Sequence[int], slack: float = 0.0) -> float | None:
-        """Flip these if it helps (or hurts by less than ``slack``), and say what changed."""
+    def attempt(which: Sequence[int]) -> bool:
+        """Flip these if it helps."""
         teams = {t for i in which for t in matches[i][:2]}
         before = sum(_strain(at_home[t]) for t in teams)
         flip(which)
         change = sum(_strain(at_home[t]) for t in teams) - before
-        if change < slack - 1e-9:
-            return change
+        if change < -1e-9:
+            return True
         flip(which)
-        return None
+        return False
 
     for _ in range(20):
-        if not [g for g in groups if attempt(g) is not None]:
+        if not [g for g in groups if attempt(g)]:
             break
-
-    def threes() -> bool:
-        return any(_strain(row) >= _THREE for row in at_home.values())
-
-    if not threes() or not pairs:
-        return
-    best = {t: list(row) for t, row in at_home.items()}
-    moves = [*pairs, *groups]
-    now = least = sum(map(_strain, best.values()))
-    steps = min(12000, 150 * len(pairs))
-    for step in range(steps):
-        heat = 1.2 * _THREE * (1 - step / steps) ** 2
-        change = attempt(rng.choice(moves), slack=-heat * log(rng.random() or 1e-12))
-        if change is None:
-            continue
-        now += change
-        if now < least - 1e-9:
-            least, best = now, {t: list(row) for t, row in at_home.items()}
-            if not threes():
-                break
-    for t, row in best.items():
-        at_home[t][:] = row

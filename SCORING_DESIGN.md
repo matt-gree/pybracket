@@ -98,8 +98,9 @@ someone other than the leader.
 
 Overrides target a round on every side (`round_overrides={n: ...}`) or one side's round
 (`side_overrides={(side, n): ...}`, a negative `n` counting back from that side's last round), so
-a double elimination's winners final and grand final can be best-of-3 without touching round 1.
-Most specific wins. The setting is kept in `config["series"]`, which is how Swiss rounds paired
+a double elimination's winners final and grand final can be best-of-3 without touching round 1. In a
+league, `matchup_overrides={"division": 5}` goes by who is meeting and `pair_overrides={(1, 2): 7}` by
+name. Most specific wins: pair, side, round, two divisions, kind of matchup, default. The setting is kept in `config["series"]`, which is how Swiss rounds paired
 later, and a late entrant's fixtures, are played the same way. A match whose series would change
 after it began (a result or a game logged) is refused.
 
@@ -143,6 +144,12 @@ which is why win-count, game-differential, and run-differential are the *same* m
   `generate_league(points=)`, `generate_swiss(points=)`, `generate_round_robin(points=)` — and a
   `PhaseSpec` carries it as `config["points_system"]` (object or spec dict) for any standings
   format. Swiss additionally *pairs* by points when one is set.
+- **A win can depend on how it was won.** `scores={(2, 1): (2, 1)}` gives `(winner, loser)` points by
+  series score, and `decided_in={"overtime": (2, 1)}` by a label. The label is the caller's, given to
+  `report_result` or `report_game` as `decided_in=`, and like `stats` it is a channel the ranking
+  engine reads. In a series the last game's label counts, except in a `play_all` series. A label
+  comes before a score, and a result neither lists is a plain win and loss, as every forfeit is.
+  `Standing.decided_in` counts every label, listed or not, so a misspelt one shows up.
 - Draws are valid only for standings formats and only when `draws_allowed`; elimination refuses
   them (§2).
 
@@ -172,6 +179,10 @@ tiebreakers = [
 
 - **Aggregations** (`agg`) the library provides by default: `for` (Σ own), `against` (Σ opp),
   `diff` (`for − against`), `count`, `avg` (`for / count`). The caller picks per input.
+- **Inside a division or conference:** `within="division"` counts only the matches between two of its
+  teams, and `RecordTiebreaker(within)` is the share of those won, a draw counting half. The scopes come
+  from the league's stored rosters (`StandingsContext.within`), never from match metadata. Adjusted
+  points don't count here, since no match was changed.
 - **Multiple inputs** and **explicit order** are just the list — position = priority. The
   existing `WinCountTiebreaker` / `StatTiebreaker` remain valid chain members (the former is
   `Accumulated("wins","for")`; `StatTiebreaker` still reads `Participant.stats` for
@@ -188,6 +199,8 @@ tiebreakers = [
   `metadata["tiebreak_set"]`. They are left out of every total and are applied last, set by set, each
   separating only players still level after the one before. So nobody outside the tie moves, and a
   later set can't lift its winner past somebody already ahead of them.
+- **Taking points away:** `adjust_points` adds to (or takes from) what the table ranks on first, points
+  or else wins, with a reason. The matches and every other tiebreaker stay as they were.
 
 ## 7. Re-derivation / correctness
 

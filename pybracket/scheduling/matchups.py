@@ -439,36 +439,49 @@ class _Drift:
         return total
 
 
+    def change(self, team: int, old: int, new: int) -> float:
+        """What :meth:`of` would gain or lose for ``team`` meeting ``new`` in place of ``old``."""
+        faced, per_div, div = self.faced[team], self.per_div[team], self.book.div
+        shift = self.lean[new] - self.lean[old]
+        out = 0.01 * shift * (2 * faced + shift)
+        if div[old] != div[new]:
+            if div[old] != div[team]:
+                out += _SPREAD / 2 * (1 - 2 * per_div[div[old]])
+            if div[new] != div[team]:
+                out += _SPREAD / 2 * (1 + 2 * per_div[div[new]])
+        return out
+
+
 def _improve(chosen: set[Meeting], group: set[Meeting], keep: set[Meeting], drift: _Drift) -> None:
     """Swap opponents between two meetings for as long as that makes the whole draw better."""
+    cost = drift.cost
     for _ in range(60):
         better = False
         pairs = sorted(chosen - keep)
         for i, first in enumerate(pairs):
             if first not in chosen:
                 continue
+            a, b = first
             for second in pairs[i + 1 :]:
-                if second not in chosen or first not in chosen:
-                    continue
-                a, b = first
                 c, d = second
-                teams = (a, b, c, d)
-                if len(set(teams)) < 4:
+                if a in second or b in second or second not in chosen:
                     continue
-                for new in ((_pair(a, c), _pair(b, d)), (_pair(a, d), _pair(b, c))):
-                    if any(p in chosen or p not in group for p in new):
+                for x, y in ((c, d), (d, c)):  # a meets x, and b meets y
+                    new = (_pair(a, x), _pair(b, y))
+                    if new[0] in chosen or new[1] in chosen or not group.issuperset(new):
                         continue
-                    before = drift.of(teams) + drift.cost(first) + drift.cost(second)
-                    for pair, sign in ((first, -1), (second, -1), (new[0], 1), (new[1], 1)):
-                        drift.add(pair, sign)
-                    after = drift.of(teams) + drift.cost(new[0]) + drift.cost(new[1])
-                    if after < before - 1e-9:
+                    change = cost(new[0]) + cost(new[1]) - cost(first) - cost(second)
+                    change += drift.change(a, b, x) + drift.change(b, a, y)
+                    change += drift.change(x, y, a) + drift.change(y, x, b)
+                    if change < -1e-9:
                         chosen -= {first, second}
                         chosen |= set(new)
+                        for pair, sign in ((first, -1), (second, -1), (new[0], 1), (new[1], 1)):
+                            drift.add(pair, sign)
                         better = True
                         break
-                    for pair, sign in ((new[0], -1), (new[1], -1), (first, 1), (second, 1)):
-                        drift.add(pair, sign)
+                if first not in chosen:
+                    break
         if not better:
             return
 

@@ -21,6 +21,7 @@ from .mtg import (
     OpponentGameWinPercentage,
     OpponentMatchWinPercentage,
 )
+from .record import RecordTiebreaker
 from .stat_tiebreaker import StatTiebreaker
 from .win_count import WinCountTiebreaker
 
@@ -62,8 +63,11 @@ def deserialize_tiebreakers(
                     input=spec["input"],
                     agg=spec.get("agg", "diff"),
                     higher_is_better=bool(spec.get("higher_is_better", True)),
+                    within=spec.get("within"),
                 )
             )
+        elif kind == "record":
+            chain.append(RecordTiebreaker(spec.get("within")))
         elif kind == "mini_league":
             chain.append(MiniLeagueTiebreaker())
         elif kind == "opp_match_win_pct":
@@ -88,15 +92,17 @@ def _points_system(bracket: Bracket) -> PointsSystem | None:
     return PointsSystem.coerce(bracket.config.get("points_system"))
 
 
+def _primary(bracket: Bracket) -> Tiebreaker:
+    """What a table ranks on first: points when there is a PointsSystem, else match wins."""
+    if _points_system(bracket) is not None:
+        return AccumulatedTiebreaker("points", "for")
+    return WinCountTiebreaker()
+
+
 def _build_chain(bracket: Bracket) -> list[Tiebreaker]:
     specs = bracket.config.get("tiebreakers")
     chain = deserialize_tiebreakers(specs, bracket.participants)
-    # Primary sort: points when a PointsSystem is configured, else match wins (today's behaviour).
-    primary: Tiebreaker = (
-        AccumulatedTiebreaker("points", "for")
-        if _points_system(bracket) is not None
-        else WinCountTiebreaker()
-    )
+    primary = _primary(bracket)
     if not any(tb.name == primary.name for tb in chain):
         chain = [primary, *chain]
     return chain
@@ -117,6 +123,8 @@ def get_standings(
     by their full record against everyone they played; the rest of the field is ignored.
 
     A league made with ``rank_by="average"`` is ranked on wins (or points) per match.
+
+    Points taken away or given with :func:`~pybracket.adjust_points` count, and each row says so.
 
     A bracket ended early is ranked by the :class:`~pybracket.SettlePolicy` it was ended with, and
     its no-shows come last. Where that ranks by average, ``tiebreaker_scores`` holds averages, and
@@ -170,6 +178,19 @@ def _table(bracket: Bracket, pids: list[Any], average: bool = False) -> list[Sta
     return table + last
 
 
+def _scopes(bracket: Bracket) -> dict[str, dict[Any, int]]:
+    """Which division and which conference each player is in, where the table has them."""
+    out: dict[str, dict[Any, int]] = {}
+    rosters = bracket.config.get("divisions")
+    if isinstance(rosters, list):
+        out["division"] = {pid: d for d, roster in enumerate(rosters) for pid in roster}
+        if conferences := bracket.config.get("conferences"):
+            out["conference"] = {
+                pid: c for c, group in enumerate(conferences) for d in group for pid in rosters[d]
+            }
+    return out
+
+
 def _rank(
     bracket: Bracket, pids: list[Any], matches: list[Match], average: bool
 ) -> list[Standing]:
@@ -179,6 +200,7 @@ def _rank(
         pids,
         points_system=_points_system(bracket),
         bye_scores_win=bracket.format == "swiss",
+        scopes=_scopes(bracket),
     )
     chain = _build_chain(bracket)
     scalars = [tb for tb in chain if not isinstance(tb, RelationalTiebreaker)]
@@ -186,6 +208,15 @@ def _rank(
     score_map: dict[Any, dict[str, float]] = {
         pid: {tb.name: tb.score(pid, ctx) for tb in scalars} for pid in pids
     }
+    adjusted = {
+        pid: (amount, reason)
+        for pid, amount, reason in bracket.config.get("adjustments", ()) if pid in score_map
+    }
+    first, in_points = _primary(bracket).name, _points_system(bracket) is not None
+    for pid, (amount, _) in adjusted.items():
+        score_map[pid][first] += amount
+        if in_points:
+            ctx.points[pid] += amount
     if average:
         for pid in pids:
             for tb in scalars:
@@ -234,6 +265,9 @@ def _rank(
                         )
                     },
                     withdrawn=pid in withdrawn_ids,
+                    adjustment=adjusted.get(pid, (0.0, None))[0],
+                    adjustment_reason=adjusted.get(pid, (0.0, None))[1],
+                    decided_in=ctx.decided_in[pid],
                 )
             )
         rank += len(group)
@@ -259,6 +293,8 @@ def _sample(tb: Tiebreaker, pid: Any, ctx: StandingsContext) -> int:
     A score that isn't a sum (a percentage, a rating the caller supplied) is left alone.
     """
     n = 1
+    if isinstance(tb, AccumulatedTiebreaker):
+        ctx = ctx.within(tb.within)
     if isinstance(tb, WinCountTiebreaker):
         n = ctx.matches_played(pid)
     elif isinstance(tb, AccumulatedTiebreaker) and tb.agg in ("for", "against", "diff"):
